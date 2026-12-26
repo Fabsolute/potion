@@ -1,0 +1,30 @@
+module Main {
+    pure function count_if(xs: list<int>, test: (int) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    pure function multiply_by(factor: int): (int) => int -> (x) => x * factor;
+
+    pure function report(prices: list<int>, percent: int): (list<int>, list<int>, int) {
+        return (
+            List.map(prices, (price) => price - price * percent / 100),
+            List.map(prices, multiply_by(3)),
+            count_if(prices, (price) => price > 30),
+        );
+    }
+
+    export function main(): ((list<int>, list<int>, int), int) {
+        const prices = [25, 35, 45];
+        const noisy = count_if(prices, (price) => {
+            IO.println("looking at ${price}");
+            return price < 30;
+        });
+        return (report(prices, 20), noisy);
+    }
+}

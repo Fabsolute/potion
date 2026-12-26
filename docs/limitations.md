@@ -2,7 +2,10 @@
 
 Potion is young. Things that do not exist yet:
 
-- Generic functions (also with constraints) cannot be pure. Built-in types cannot
+- Pure functions cannot have constraints on their type parameters. A generic
+  pure function, and one that takes or returns a function, runs in Rust
+  only when pure code calls it
+  ([why](pure-functions.md#lambdas-and-function-values)). Built-in types cannot
   implement interfaces (lists, maps and streams implement only the lib's
   `Iterable`). A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
@@ -11,7 +14,7 @@ Potion is young. Things that do not exist yet:
 - Guards can only call the lib functions the BEAM allows in guards
   (`List.length`, `Map.size`, ...), not other functions.
 - No generic union operations: a union value is taken apart with `match`,
-  `?` or `let ... else`.
+  `?`, `??` or `let ... else`.
 - `atom`, `string`, `bytes` and lists only support `==` and `!=` as
   operators; the rest is the [lib](language.md#the-lib) (`List`, `Map`,
   `String`, `Bytes`, ...) or Erlang and Elixir functions through `extern`.
@@ -19,8 +22,8 @@ Potion is young. Things that do not exist yet:
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
-  unions, structs, lists, recursive types, loops, `match` and JSON, but not yet
-  maps, lambdas, streams, `try`, `defer` or `bytes[...]` patterns (see
+  unions, structs, lists, recursive types, lambdas, loops, `match` and JSON, but not yet
+  maps, `Iterable` values, `try`, `defer` or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be
@@ -71,8 +74,8 @@ Potion is young. Things that do not exist yet:
   `bool`, `string`, `bytes` and lists of these, and Erlang or Elixir code reaches them only through an exported
   pure function. A wrong declaration is found when cargo builds the NIF,
   not by `potion check` or the editor.
-- Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
-  and `Map.get_or` do not.
+- `unchecked m[k]` raises `{badkey, Key}` for a missing key; `Map.get` and
+  `Map.get_or` do not.
 
 Behaviour to be aware of:
 

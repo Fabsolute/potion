@@ -1,0 +1,10 @@
+struct Search(text: string, page: int = 1, size: list<#small | #large>, sold_out: bool, below: Option<int>);
+
+module Main {
+    export function main(): list<Result<Search, map<string, string>>> {
+        return [
+            Json.decode_texts<Search>({"text": ["tea"], "size": ["small", "large"], "below": [""]}),
+            Json.decode_texts<Search>({"text": ["tea"], "page": ["two"], "size": ["huge"]}),
+        ];
+    }
+}

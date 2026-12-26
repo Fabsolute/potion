@@ -1,0 +1,4 @@
+[{"type":"say","text":"hi"},{"type":"quit"}]
+they said hello
+they left
+error: type: expected "quit" or "say", found "shout"

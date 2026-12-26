@@ -108,7 +108,7 @@ module ByteCases {
 
     export function by_map(p: bytes, m: map<atom, int>): Option<bytes> {
         return match (p) {
-            bytes[bytes(x, m.size), ..._] -> (#ok, x),
+            bytes[bytes(x, unchecked m.size), ..._] -> (#ok, x),
             _ -> #none,
         };
     }

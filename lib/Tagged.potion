@@ -1,0 +1,15 @@
+namespace Json;
+
+/// A struct whose JSON says which struct it is, so that a union of several
+/// can be read:
+///
+///     struct Say(text: string): Json.Tagged<#say>;     // {"type":"say","text":"hi"}
+///     struct Quit(): Json.Tagged<#quit>;               // {"type":"quit"}
+///
+///     Json.decode<Say | Quit>(text)
+///
+/// The tag is written first, always, and reading the struct needs it (it may
+/// stand anywhere). Its key is `type`, or the second argument:
+/// `Json.Tagged<#say, #kind>`. The structs of a union have different tags
+/// under one key.
+interface Tagged<Tag, Key = #type> for T {}

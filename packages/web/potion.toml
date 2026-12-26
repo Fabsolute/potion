@@ -3,7 +3,7 @@ name = "potion_web"
 version = "0.1.0"
 
 [package]
-description = "JSON APIs for Potion: requests, replies, routes to controllers, and a web server on Bandit."
+description = "Web servers for Potion: JSON APIs, HTML pages and forms, routes to controllers, on Bandit."
 licenses = ["Apache-2.0"]
 
 [dependencies]

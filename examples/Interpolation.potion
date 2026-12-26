@@ -30,7 +30,7 @@ module Interpolation {
 
     // An `Option` is taken apart first: it could be `#none`.
     export function greeting(name: Option<string>, visits: int): string {
-        const who = Option.unwrap_or(name, "guest");
+        const who = name ?? "guest";
         return "Hello ${String.upper(who)}! Visit ${visits + 1}, a ${day(visits)}, costs $5 (\${not a value})";
     }
 

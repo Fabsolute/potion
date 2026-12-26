@@ -1,0 +1,35 @@
+module Main {
+    function price(prices: map<string, int>, drink: string): int {
+        if (!Map.has_key(prices, drink)) {
+            return 0;
+        }
+        return prices[drink];
+    }
+
+    function total(prices: map<string, int>, drinks: list<string>): int {
+        return List.sum([d in drinks if Map.has_key(prices, d) -> prices[d]]);
+    }
+
+    function count(words: list<string>): map<string, int> {
+        let counts: map<string, int> = {};
+        for (const word in words) {
+            if (Map.has_key(counts, word)) {
+                counts[word] += 1;
+            } else {
+                counts[word] = 1;
+            }
+        }
+        return counts;
+    }
+
+    function sure(prices: map<string, int>, drink: string): int -> unchecked prices[drink];
+
+    export function main() {
+        const prices = {"tea": 25, "coffee": 35};
+        IO.println("${price(prices, "tea")}, ${price(prices, "juice")}");
+        IO.println("total: ${total(prices, ["tea", "juice", "coffee"])}");
+        IO.println("teas: ${Map.get(count(["tea", "coffee", "tea"]), "tea") ?? 0}");
+        IO.println("sure: ${sure(prices, "coffee")}");
+        IO.println("juice: ${sure(prices, "juice")}");
+    }
+}

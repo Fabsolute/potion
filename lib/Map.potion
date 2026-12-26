@@ -44,7 +44,7 @@ module Map {
     function values_of<K, V>(m: map<K, V>, ks: list<K>): list<V> {
         return match (ks) {
             [] -> [],
-            [k, ...rest] -> [m[k], ...values_of(m, rest)],
+            [k, ...rest] -> [unchecked m[k], ...values_of(m, rest)],
         };
     }
 

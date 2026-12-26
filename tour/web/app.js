@@ -4,7 +4,7 @@
 const KEYWORDS = new Set(
   ("after as assert break call cast const continue defer else export extern elixir false for function idle_timeout if in inline interface " +
     "let manual match migrate module namespace native partial pattern pure raise receive receives return rust server spawn spawn_link struct " +
-    "supervisor test true try type unchecked use while").split(" "),
+    "supervisor true try type unchecked use while").split(" "),
 );
 const TYPES = new Set("atom bool bytes float int int64 json list map number pid ref regex stream string task unknown void".split(" "));
 // A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
@@ -13,6 +13,11 @@ const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*(?:"[a-z]*)?)|(")|(#(?:"[^"\n]
 const REGEX_PART = /(\\.|\[\^?\]?(?:\\.|[^\]\\])*\])|(\(\?(?:<?[=!]|:|P?<\w+>)|\{\d+(?:,\d*)?\}|[()|*+?^$.])/g;
 // Text up to the string's end, a `${`, or the line's end.
 const STRING_TEXT = /(?:\\.|\$(?!\{)|[^"\\\n$])*/y;
+// The same in `sql"..."` and `html"..."`, which may span lines, and in `"""`.
+const LINES_TEXT = /(?:\\[^]|\$(?!\{)|[^"\\$])*/y;
+const BLOCK_TEXT = /(?:\\[^]|\$(?!\{)|"(?="""|(?!""))|[^"\\$])*/y;
+// The sigils whose text has `${...}`.
+const SIGILS = new Set(["sql", "html"]);
 
 function span(kind, text) {
   const s = document.createElement("span");
@@ -29,8 +34,8 @@ function paint(code) {
 }
 
 /** Paints from `at` on and gives where it stopped: at the code's end or, in a
- *  string's `${...}`, before its `}` or the line's end. */
-function paintCode(code, at, out, inHole) {
+ *  string's `${...}`, before its `}` or, if that is on `oneLine`, the line's end. */
+function paintCode(code, at, out, inHole, oneLine) {
   const token = new RegExp(TOKEN);
   let end = at;
   let depth = 0;
@@ -38,7 +43,7 @@ function paintCode(code, at, out, inHole) {
   for (let m; (m = token.exec(code)); ) {
     const [text, comment, sigil, quote, atom, number, annotation, word, mark] = m;
     if (mark) {
-      if (inHole && (mark === "\n" || (mark === "}" && depth === 0))) {
+      if (inHole && ((oneLine && mark === "\n") || (mark === "}" && depth === 0))) {
         out.append(code.slice(end, m.index));
         return m.index;
       }
@@ -57,7 +62,7 @@ function paintCode(code, at, out, inHole) {
       continue;
     }
     let kind = comment ? "comment" : atom ? "atom" : number ? "number" : annotation ? "keyword" : null;
-    if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
+    if (word) kind = KEYWORDS.has(word) || (word === "test" && /^\s*"/.test(code.slice(m.index + 4))) || (SIGILS.has(word) && code[m.index + word.length] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
     end = m.index + text.length;
@@ -87,20 +92,23 @@ function paintRegex(text, out) {
 /** Paints the string that starts at `start`, the code in its `${...}` as
  *  code, and gives where it ends. */
 function paintString(code, start, out) {
+  const quotes = code.startsWith('"""', start) ? '"""' : '"';
+  const oneLine = quotes === '"' && !SIGILS.has(/(?<![\w.])\w*$/.exec(code.slice(Math.max(0, start - 5), start))?.[0]);
+  const text = quotes === '"""' ? BLOCK_TEXT : oneLine ? STRING_TEXT : LINES_TEXT;
   let from = start;
-  let at = start + 1;
+  let at = start + quotes.length;
   for (;;) {
-    STRING_TEXT.lastIndex = at;
-    at += STRING_TEXT.exec(code)[0].length;
+    text.lastIndex = at;
+    at += text.exec(code)[0].length;
     if (!code.startsWith("${", at)) {
-      if (code[at] === '"') at++;
+      if (code.startsWith(quotes, at)) at += quotes.length;
       // (A lone `\` at the line's end is left for the caller.)
       out.append(span("t-string", code.slice(from, at)));
       return at;
     }
     if (at > from) out.append(span("t-string", code.slice(from, at)));
     out.append(span("t-hole", "${"));
-    at = paintCode(code, at + 2, out, true);
+    at = paintCode(code, at + 2, out, true, oneLine);
     if (code[at] !== "}") return at;
     out.append(span("t-hole", "}"));
     from = ++at;

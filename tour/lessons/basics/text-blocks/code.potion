@@ -1,0 +1,16 @@
+module Main {
+    function letter(name: string, items: int): string {
+        return """
+            Dear ${name},
+
+            your "tea box" is on its way:
+              - ${items} ${items == 1 ? "tea" : "teas"}
+              - a cup
+            """;
+    }
+
+    export function main() {
+        IO.println(letter("Ada", 3));
+        IO.println("""She said "thank you".""");
+    }
+}

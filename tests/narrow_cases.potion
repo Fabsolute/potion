@@ -1,0 +1,123 @@
+// Narrowing, compiled as ordinary and as pure functions (`PURE`, `NAME`).
+struct Person(name: string, email: string | #none = #none, age: int | #none = #none);
+
+PURE module NAME {
+    export function early(port: int | #none): int {
+        if (port == #none) { return 80; }
+        return port + 1;
+    }
+    export function fallback(p: int | #none): int {
+        let port = p;
+        if (port == #none) { port = 80; }
+        return port + 1;
+    }
+    export function cond(p: int | #none): int { return p == #none ? 0 : p + 1; }
+    export function both(p: int | #none, q: int | #none): int {
+        if (p != #none && q != #none) { return p + q; }
+        if (p == #none || p > 5) { return 0; }
+        return p;
+    }
+    export function biggest(xs: list<int>): int | #none {
+        let best: int | #none = #none;
+        for (const x in xs) {
+            if (best == #none || x > best) { best = x; }
+        }
+        return best;
+    }
+    export function next(): int | #none { return 3; }
+    export function wait(): int {
+        let x = next();
+        while (x == #none) { x = next(); }
+        return x + 1;
+    }
+    export function arms(p: int | #none): int { return match (p) { #none -> 0, n -> n + 1 }; }
+    export function same(p: int | #none): int { return match (p) { #none -> 0, _ -> p + 1 }; }
+    export function opt(p: Option<int>): int {
+        if (p == #none) { return 0; }
+        const Ok(n) = p;
+        return n;
+    }
+    export function lam(p: int | #none): () => int {
+        let port = p;
+        if (port == #none) { port = 80; }
+        const f = () => (port as const) + 1;
+        port = #none;
+        return f;
+    }
+    export function reuse(): int {
+        let port: int | #none = #none;
+        port = 80;
+        const a = port + 1;
+        port = #none;
+        return match (port) { #none -> a, n: int -> n };
+    }
+    export function again(p: int | #none): bool {
+        if (p == #none) { return false; }
+        return p != #none;
+    }
+
+    export function mail(user: Person): string {
+        if (user.email == #none) { return "none"; }
+        return "to ${user.email}";
+    }
+    export function fill(u: Person): int {
+        let user = u;
+        if (user.age == #none) { user.age = 18; }
+        user.name = "x";
+        return user.age + 1;
+    }
+    export function pick(user: Person): int { return match (user.age) { #none -> 0, n -> n + 1 }; }
+    export function pick2(user: Person): int { return match (user.age) { #none -> 0, _ -> user.age + 1 }; }
+    export function total(xs: list<int | #none>): list<int> { return [x in xs if x != #none -> x]; }
+    export function status(s: #idle | #busy | int): int {
+        if (s == #idle || s == #busy) { return 0; }
+        return s + 1;
+    }
+    export function typed(): int {
+        let x: int | #none = 5;
+        const y = x + 1;
+        x = #none;
+        x = match (y) { 3 -> 4, _ -> 5 };
+        return x + y;
+    }
+    export function copy(p: int | #none): int | #none {
+        if (p == #none) { return 1; }
+        let c = p;
+        const d = c + 1;
+        c = #none;
+        c = d;
+        return c;
+    }
+    export function unopt(): int {
+        let r: Option<int> = Ok(3);
+        const a = r ?? 0;
+        r = #none;
+        const b = r ?? 7;
+        if (r == #none) { r = Ok(4); }
+        const Ok(n) = r;
+        return a + b + n;
+    }
+    export function kinds(x: int | string | #none): string {
+        return match (x) { n: int -> "i${n + 1}", #none -> "none", s -> "s${s}" };
+    }
+    export function iflet(x: int | #none): int {
+        if (const n: int = x) { return n; } else { }
+        return 0;
+    }
+    export function loops(xs: list<int>): int | #none {
+        let best: int | #none = #none;
+        for (const x in xs) {
+            if (best == #none || x > best) { best = x; }
+        }
+        return best;
+    }
+
+    export function fill_int(p: int | #none): int { let port = p; port ??= 80; return port + 1; }
+    export function field(u: Person): int { let user = u; user.age ??= 3; user.age += 1; return user.age * 2; }
+    export function known(): int { let port: int | #none = #none; port ??= 80; return port; }
+    export function need(p: int | #none): int { let port = p; port ??= raise "no port"; return port; }
+    export function three(x: int | string | #none): int { return match (x) { #none -> 0, "a" -> 1, n: int if n > 5 -> n, s: string -> 2, rest -> rest + 100 }; }
+    export function dropped(x: int | string | #none): int | string { return match (x) { #none -> 0, r -> r }; }
+    export function copied(x: int | #none): int | #none { if (x == #none) { return 9; } let y = x; const z = y * 2; y = #none; y ??= z; return y; }
+    export function after_none(x: int | string | #none): int { if (x == #none) { return 0; } return match (x) { n: int -> n, s -> s == "abc" ? 3 : 4 }; }
+}

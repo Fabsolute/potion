@@ -60,6 +60,9 @@ enum Spec {
     Option(Box<Spec>),
     Atoms(Vec<String>),
     Struct(Vec<Field>),
+    /// Several structs, told apart by the text at a key: each one's text
+    /// and description, in the order of the union's members.
+    Tagged(String, Vec<(String, Spec)>),
     Union(Vec<Spec>),
     Rec(String, Box<Spec>),
     /// A field with annotations: what they check, after reading.
@@ -85,7 +88,10 @@ struct Rule {
 #[derive(Debug, Clone)]
 struct Field {
     key: String,
+    /// The field's name; for the tag of a `Json.Tagged<#say>` struct, which
+    /// is no field, the tag.
     name: String,
+    tag: bool,
     spec: Spec,
     default: Option<Expr>,
 }
@@ -115,6 +121,7 @@ fn resolve(s: &mut Spec, env: &mut Vec<(String, Vec<u8>, String)>) {
     match s {
         Spec::List(d) | Spec::Option(d) | Spec::Check(d, _) => resolve(d, env),
         Spec::Struct(fields) => fields.iter_mut().for_each(|f| resolve(&mut f.spec, env)),
+        Spec::Tagged(_, ds) => ds.iter_mut().for_each(|(_, d)| resolve(d, env)),
         Spec::Union(ds) => ds.iter_mut().for_each(|d| resolve(d, env)),
         Spec::Rec(id, d) => {
             // (A union cannot hold the type it defines with nothing in
@@ -172,14 +179,28 @@ fn spec(e: &Expr) -> Result<Spec, String> {
                     ExprKind::Tuple(d) => Some(d[1].clone()),
                     _ => None,
                 };
+                let (name, tag) = match &fv[1].kind {
+                    ExprKind::Tuple(t) => (&t[1], true),
+                    _ => (&fv[1], false),
+                };
                 fields.push(Field {
                     key: text_of(&fv[0]).ok_or("a key")?.to_string(),
-                    name: atom_of(&fv[1]).ok_or("a field")?.to_string(),
+                    name: atom_of(name).ok_or("a field")?.to_string(),
+                    tag,
                     spec: spec(&fv[2])?,
                     default,
                 });
             }
             Spec::Struct(fields)
+        }
+        ("tagged", 3) => {
+            let ExprKind::List(ms) = &items[2].kind else { return bad() };
+            let mut out = Vec::new();
+            for m in ms {
+                let ExprKind::Tuple(mv) = &m.kind else { return bad() };
+                out.push((text_of(&mv[0]).ok_or("a tag")?.to_string(), spec(&mv[1])?));
+            }
+            Spec::Tagged(text_of(&items[1]).ok_or("a key")?.to_string(), out)
         }
         ("union", 2) => {
             let ExprKind::List(ds) = &items[1].kind else { return bad() };
@@ -267,7 +288,7 @@ fn expected(s: &Spec) -> String {
         Spec::Str => "string".into(),
         Spec::Null => "null".into(),
         Spec::List(_) => "array".into(),
-        Spec::Struct(_) => "object".into(),
+        Spec::Struct(_) | Spec::Tagged(..) => "object".into(),
         Spec::Option(d) => format!("{} or null", expected(d)),
         Spec::Atoms(names) => names.iter().map(|n| String::from_utf8_lossy(&escaped(n.as_bytes())).into_owned()).collect::<Vec<_>>().join(" or "),
         Spec::Union(ds) => ds.iter().map(expected).collect::<Vec<_>>().join(" or "),
@@ -286,7 +307,7 @@ fn kinds(s: &Spec) -> Vec<u8> {
         Spec::Str | Spec::Atoms(_) => vec![4],
         Spec::Null => vec![0],
         Spec::List(_) => vec![5],
-        Spec::Struct(_) => vec![6],
+        Spec::Struct(_) | Spec::Tagged(..) => vec![6],
         Spec::Option(d) => {
             let mut k = kinds(d);
             k.push(0);
@@ -298,15 +319,23 @@ fn kinds(s: &Spec) -> Vec<u8> {
     }
 }
 
+/// The structs among a union type's members (with their places), which a
+/// `Spec::Tagged` describes in this order.
+fn struct_members(t: &Type) -> Vec<(usize, Type)> {
+    members(t).into_iter().enumerate().filter(|(_, m)| matches!(m, Type::Struct(..))).collect()
+}
+
 /// The members of a union type, paired with its description's: atom
-/// literals (but `#null`) are one member, the others follow in order.
+/// literals (but `#null`) are one member, and so are several structs; the
+/// others follow in order.
 fn union_members(ds: &[Spec], t: &Type) -> Vec<(Spec, Type)> {
     let ms = members(t);
-    let others: Vec<Type> = ms.iter().filter(|m| !matches!(m, Type::AtomLit(a) if a != "null")).cloned().collect();
+    let tagged = ds.iter().any(|d| matches!(d, Spec::Tagged(..)));
+    let others: Vec<Type> = ms.iter().filter(|m| !matches!(m, Type::AtomLit(a) if a != "null") && !(tagged && matches!(m, Type::Struct(..)))).cloned().collect();
     let mut k = 0;
     ds.iter()
         .map(|d| match d {
-            Spec::Atoms(_) => (d.clone(), t.clone()),
+            Spec::Atoms(_) | Spec::Tagged(..) => (d.clone(), t.clone()),
             _ => {
                 let m = others[k].clone();
                 k += 1;
@@ -432,6 +461,18 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
             let mut code = format!("match {j} {{ J::Obj(kv) => {l}: {{ cx.charge(kv.len() * {})?; ", fields.len().max(1));
             let mut names = Vec::new();
             for f in fields {
+                if f.tag {
+                    let x = format!("x{}", fresh());
+                    write!(
+                        code,
+                        "match jfind(kv, {key}) {{ Some({x}) => {{ path.push(Seg::K(Str::lit({key}))); let r = {}; path.pop(); if let Err(e) = r {{ break {l} Err(e) }} }} None => {{ path.push(Seg::K(Str::lit({key}))); let e = jerr(path, {}, b\"nothing (the field is missing)\".to_vec()); path.pop(); break {l} Err(e) }} }} ",
+                        read(&f.spec, &Type::AtomLit(f.name.clone()), &x, gen)?,
+                        lit(expected(&f.spec).as_bytes()),
+                        key = lit(f.key.as_bytes()),
+                    )
+                    .unwrap();
+                    continue;
+                }
                 let ft = fs.iter().find(|(n, _)| *n == f.name).map(|(_, t)| t.clone()).ok_or(format!("a field `{}`", f.name))?;
                 let x = format!("x{}", fresh());
                 let key = format!("Seg::K(Str::lit({}))", lit(f.key.as_bytes()));
@@ -456,6 +497,22 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
             write!(code, "Ok({} {{ {} }}) }}, _ => {} }}", rust_type(t), names.join(", "), fail("object")).unwrap();
             code
         }
+        Spec::Tagged(key, ds) => {
+            let key = lit(key.as_bytes());
+            let wanted = lit(ds.iter().map(|(tag, _)| String::from_utf8_lossy(&escaped(tag.as_bytes())).into_owned()).collect::<Vec<_>>().join(" or ").as_bytes());
+            let mut arms = String::new();
+            for ((tag, d), (_, m)) in ds.iter().zip(struct_members(t)) {
+                write!(arms, "{} => match {} {{ Ok(x) => Ok({}), Err(e) => Err(e) }}, ", lit(tag.as_bytes()), read(d, &m, j, gen)?, conv("x", &m, t)).unwrap();
+            }
+            let wrong = |found: &str| format!("{{ path.push(Seg::K(Str::lit({key}))); let e = jerr(path, {wanted}, {found}); path.pop(); Err(e) }}");
+            format!(
+                "match {j} {{ J::Obj(kv) => match jfind(kv, {key}) {{ Some(J::Str(x)) => match x.bytes() {{ {arms}b => {} }}, Some(y) => {}, None => {} }}, _ => {} }}",
+                wrong("[&b\"\\\"\"[..], b, &b\"\\\"\"[..]].concat()"),
+                wrong("y.found().to_vec()"),
+                wrong("b\"nothing (the field is missing)\".to_vec()"),
+                fail("object")
+            )
+        }
         Spec::Union(ds) => {
             let pairs = union_members(ds, t);
             let mut arms = String::new();
@@ -463,7 +520,7 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
                 let pick = pairs.iter().position(|(d, _)| kinds(d).first() == Some(&kind)).or_else(|| pairs.iter().position(|(d, _)| kinds(d).contains(&kind)));
                 if let Some(k) = pick {
                     let (d, m) = &pairs[k];
-                    let value = if matches!(d, Spec::Atoms(_)) { "x".to_string() } else { conv("x", m, t) };
+                    let value = if matches!(d, Spec::Atoms(_) | Spec::Tagged(..)) { "x".to_string() } else { conv("x", m, t) };
                     write!(arms, "{kind} => match {} {{ Ok(x) => Ok({value}), Err(e) => Err(e) }}, ", read(d, m, j, gen)?).unwrap();
                 }
             }
@@ -551,6 +608,14 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
                 return Ok(code);
             }
             for (k, f) in fields.iter().enumerate() {
+                if f.tag {
+                    let mut head = b"{".to_vec();
+                    head.extend(escaped(f.key.as_bytes()));
+                    head.push(b':');
+                    head.extend(escaped(f.name.as_bytes()));
+                    write!(code, "let _ = s; o.extend_from_slice({}); ", lit(&head)).unwrap();
+                    continue;
+                }
                 let ft = fs.iter().find(|(n, _)| *n == f.name).map(|(_, t)| t.clone()).ok_or(format!("a field `{}`", f.name))?;
                 let mut head = if k == 0 { b"{".to_vec() } else { b",".to_vec() };
                 head.extend(escaped(f.key.as_bytes()));
@@ -560,17 +625,29 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
             code.push_str("o.push(b'}'); }");
             code
         }
+        Spec::Tagged(_, ds) => {
+            let mut arms = String::new();
+            for ((_, d), (i, m)) in ds.iter().zip(struct_members(t)) {
+                write!(arms, "{}(x) => {{ {} }} ", crate::rusttypes::variant(t, i), write(d, &m, "x")?).unwrap();
+            }
+            format!("match {v} {{ {arms}}}")
+        }
         Spec::Union(ds) => {
             let pairs = union_members(ds, t);
             let ms = members(t);
-            let others: Vec<usize> = (0..ms.len()).filter(|&i| !matches!(&ms[i], Type::AtomLit(a) if a != "null")).collect();
+            let tagged = ds.iter().find_map(|d| if let Spec::Tagged(_, ds) = d { Some(ds) } else { None });
+            let others: Vec<usize> = (0..ms.len()).filter(|&i| !matches!(&ms[i], Type::AtomLit(a) if a != "null") && !(tagged.is_some() && matches!(ms[i], Type::Struct(..)))).collect();
             let mut arms = String::new();
             for (i, m) in ms.iter().enumerate() {
                 let body = match m {
                     Type::AtomLit(a) if a != "null" => format!("o.extend_from_slice({});", lit(&escaped(a.as_bytes()))),
+                    Type::Struct(..) if tagged.is_some() => {
+                        let k = struct_members(t).iter().position(|(at, _)| *at == i).expect("a struct");
+                        write(&tagged.expect("structs")[k].1, m, "x")?
+                    }
                     _ => {
                         let k = others.iter().position(|&o| o == i).expect("a member");
-                        let (d, mt) = pairs.iter().filter(|(d, _)| !matches!(d, Spec::Atoms(_))).nth(k).expect("a member").clone();
+                        let (d, mt) = pairs.iter().filter(|(d, _)| !matches!(d, Spec::Atoms(_) | Spec::Tagged(..))).nth(k).expect("a member").clone();
                         write(&d, &mt, "x")?
                     }
                 };

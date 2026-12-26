@@ -1,0 +1,39 @@
+// Text of several lines: `"""` starts and ends it, `"` is an ordinary
+// character inside, and the closing line's indentation is taken off every
+// line. `${...}` and escapes are those of other strings; here a `${...}` may
+// span lines.
+
+module TextBlocks {
+    export function reminder(name: string, items: list<string>): string {
+        return """
+            Dear ${name},
+
+            your "tea box" is waiting:
+              ${match (items) {
+                [] -> "(nothing yet)",
+                [only] -> only,
+                [first, ...rest] -> "${first} and ${List.length(rest)} more",
+              }}
+            """;
+    }
+
+    // On one line: the text between the quotes, as it is.
+    export function answer(): string {
+        return """She said "yes".""";
+    }
+
+    // `\${` writes `${`, and `\"""` three quotes.
+    export function manual(): string {
+        return """
+            "Hello \${name}" puts a value into a string.
+            \""" starts a text of several lines.
+            """;
+    }
+
+    export function main(): void {
+        IO.println(reminder("Ada", ["green tea", "black tea", "cake"]));
+        IO.println(reminder("Bo", []));
+        IO.println(answer());
+        IO.println(manual());
+    }
+}

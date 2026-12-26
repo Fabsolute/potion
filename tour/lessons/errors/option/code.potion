@@ -9,7 +9,7 @@ module Main {
         return (
             List.first(numbers),
             List.first(none),
-            Option.unwrap_or(List.first(none), 0),
+            List.first(none) ?? 0,
             found,
         );
     }

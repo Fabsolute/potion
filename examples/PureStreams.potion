@@ -1,0 +1,58 @@
+// Streams in pure functions: `stream<T>`, the lib's `Stream` functions and
+// `for` over a stream or an `Iterable` struct run in Rust.
+//
+//     potion run examples/PureStreams.potion first_primes 5       [2,3,5,7,11]
+//     potion run examples/PureStreams.potion longest_below 20     {18,21}
+//     potion run examples/PureStreams.potion batches '[3,4,5,6,7]' 2
+
+// A pure `iterate`: a `for` in a pure function goes over the struct in Rust.
+struct Collatz(start: int): Iterable<int> {
+    export pure function iterate(c: Collatz): stream<int> ->
+        Stream.unfold(c.start, (n) => n == 0 ? #none : Ok((n, after(n))));
+
+    // The number after `n`; 0 after 1, the end.
+    pure function after(n: int): int -> n == 1 ? 0 : n % 2 == 0 ? n / 2 : 3 * n + 1;
+}
+
+module PureStreams {
+    /// An endless stream; only the numbers asked for are tested.
+    export pure function first_primes(count: int): list<int> ->
+        Stream.iterate(2, (n) => n + 1) |> Stream.filter(is_prime) |> Stream.take(count) |> Stream.to_list();
+
+    pure function is_prime(n: int): bool {
+        for (const d in Stream.iterate(2, (d) => d + 1)) {
+            if (d * d > n) {
+                return true;
+            }
+            if (n % d == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The start below `limit` with the longest Collatz sequence, and how
+    /// long it is.
+    export pure function longest_below(limit: int): (int, int) {
+        let best = (0, 0);
+        for (const start in 1..limit - 1) {
+            let steps = 0;
+            for (const _ in Collatz(start)) {
+                steps += 1;
+            }
+            const (_, most) = best;
+            if (steps > most) {
+                best = (start, steps);
+            }
+        }
+        return best;
+    }
+
+    /// The sum of each `size` numbers.
+    export pure function batches(xs: list<int>, size: int): list<int> ->
+        [batch in Stream.from(xs) |> Stream.chunk(size) -> List.reduce(batch, 0, (a, b) => a + b)];
+
+    /// A stream in the signature: ordinary code, Erlang and Elixir run this
+    /// one on the BEAM, with any stream; `first_primes` runs in Rust.
+    export pure function total(xs: stream<int>): int -> Stream.reduce(xs, 0, (a, b) => a + b);
+}

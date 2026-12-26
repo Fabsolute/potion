@@ -201,7 +201,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     // non-pure functions, but it must still compile.
     let checkers = Checkers::default();
     let pure_direct: HashSet<String> =
-        module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name)).map(|f| f.name.clone()).collect();
+        module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name) && !plan.direct.contains(&f.name)).map(|f| f.name.clone()).collect();
     // A `partial` declaration: each function's lines are in its own file.
     let mut file = 0;
     let file_attr = |k: u32, line: usize| {
@@ -214,8 +214,14 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
             forms.push(file_attr(file, f.span.line));
         }
         // A spec for every Potion function that exists under its own name on the BEAM.
-        if !f.pure || entries.contains(&f.name) {
+        if !f.pure || entries.contains(&f.name) || plan.direct.contains(&f.name) {
             forms.push(spec(f, &f.name));
+        }
+        if plan.direct.contains(&f.name) {
+            // It takes or gives functions, or is generic, so the BEAM runs
+            // its copy.
+            let (l, args) = wrapper_args(f);
+            forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &[local(l, &beam_name(&f.name), &args)])]));
         }
         if f.pure {
             // The BEAM copy: its calls go to other BEAM copies, or through the
@@ -224,7 +230,8 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
                 pure: true,
                 checkers: checkers.clone(),
                 via_nif: plan.via_nif.get(&f.name).cloned().unwrap_or_default(),
-                rust_nif: (!beam_fallback).then(|| nif_module.clone()),
+                rust_nif: (!beam_fallback || plan.higher.contains(&f.name) && !plan.rust_nifs.is_empty()).then(|| nif_module.clone()),
+                rust_or_body: beam_fallback,
                 ..Default::default()
             };
             let resumes = plan.resumes(&f.name);
@@ -242,8 +249,9 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
                 }
                 forms.extend(copy().function(f, &beam_name(&f.name)));
                 entries_at(&mut forms);
-            } else if plan.wide.contains(&f.name) {
+            } else if plan.beam.contains(&f.name) {
                 // `int`: when a number leaves 64 bits, the BEAM copy takes over.
+                // Or a function the BEAM always runs the copy of.
                 if entries.contains(&f.name) {
                     forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes, &checkers));
                 }
@@ -271,7 +279,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
         }
         // `greet/1` and `greet/2` for `greet(name, greeting = ..., another = ...)`:
         // each fills in the defaults it leaves out.
-        if !f.pure || entries.contains(&f.name) {
+        if !f.pure || entries.contains(&f.name) || plan.direct.contains(&f.name) {
             let l = f.span.line.max(1);
             let hidden = f.hidden_count();
             let given = f.params.len() - hidden;
@@ -462,7 +470,7 @@ fn spec(f: &Function, name: &str) -> String {
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" || n == "node" => format!("{{type,{l},atom,[]}}"),
-        Type::Native(n, _) if n == "regex" || n == "Sql" => format!("{{type,{l},tuple,any}}"),
+        Type::Native(n, _) if n == "regex" || n == "Sql" || n == "Html" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
@@ -930,6 +938,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
+        Type::Native(n, _) if n == "Html" => html_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
@@ -1012,6 +1021,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, v),
+        Type::Native(n, _) if n == "Html" => html_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
@@ -2467,6 +2477,18 @@ fn sql_test(l: usize, v: &str) -> String {
     op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
 }
 
+/// The atom a `Html` value is tagged with at run time: `{'$potion_html',
+/// Texts, Values}` (see [`crate::html`]).
+pub const HTML_TAG: &str = "$potion_html";
+
+/// A guard: `V` is a `Html` value.
+fn html_test(l: usize, v: &str) -> String {
+    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},3}}"));
+    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(HTML_TAG)));
+    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
+}
+
 /// The options `re:compile` takes for a regex's flags: Unicode always.
 pub fn regex_options(flags: &str) -> Vec<&'static str> {
     let mut out = vec!["unicode", "ucp"];
@@ -2523,7 +2545,13 @@ fn string_lit(s: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// An Erlang variable. A parameter of code written in place (see
+/// `FnGen::in_place`) may stand for the code of its argument instead, which
+/// is then the "name".
 fn var(l: usize, name: &str) -> String {
+    if name.starts_with('{') {
+        return name.to_string();
+    }
     format!("{{var,{l},{}}}", atom(name))
 }
 
@@ -2568,6 +2596,310 @@ fn if_bool(l: usize, cond: String, on_true: &[String], on_false: &[String]) -> S
 
 fn void(l: usize) -> String {
     format!("{{atom,{l},ok}}")
+}
+
+/// The `x` of an unchecked `erlang.element(1, (x,))`.
+pub fn retyped(c: &ExternCall) -> Option<&Expr> {
+    match c.args.as_slice() {
+        [Expr { kind: ExprKind::Int(n), .. }, Expr { kind: ExprKind::Tuple(items), .. }] if !c.check && c.module == "erlang" && c.function == "element" && n == "1" && items.len() == 1 => {
+            items.first()
+        }
+        _ => None,
+    }
+}
+
+/// Functions of Erlang that always return `ok`.
+fn gives_ok(module: &str, function: &str) -> bool {
+    matches!(
+        (module, function),
+        ("io", "put_chars" | "format" | "fwrite" | "nl") | ("lists", "foreach") | ("timer", "sleep") | ("gen_server", "cast" | "reply" | "stop")
+    )
+}
+
+/// The expressions as one: a `begin ... end` if there are several.
+fn block(l: usize, mut code: Vec<String>) -> String {
+    if code.len() == 1 { code.pop().expect("one") } else { format!("{{block,{l},[{}]}}", code.join(",")) }
+}
+
+/// The items of the list that `code`, a form `{tag,Line,[...]}`, ends in;
+/// `None` if it has another tag.
+fn form_items(code: &str, tag: &str) -> Option<Vec<String>> {
+    let list = code.strip_prefix('{')?.strip_prefix(tag)?.strip_prefix(',')?;
+    let list = list.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(",[")?.strip_suffix("]}")?;
+    let (mut items, mut depth, mut start, mut quote, mut escaped) = (Vec::new(), 0, 0, None, false);
+    for (i, b) in list.bytes().enumerate() {
+        match (quote, b) {
+            _ if escaped => escaped = false,
+            (Some(_), b'\\') => escaped = true,
+            (Some(q), _) if q == b => quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"') => quote = Some(b),
+            (None, b'{' | b'[' | b'(') => depth += 1,
+            (None, b'}' | b']' | b')') => depth -= 1,
+            (None, b',') if depth == 0 => {
+                items.push(list[start..i].to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < list.len() {
+        items.push(list[start..].to_string());
+    }
+    Some(items)
+}
+
+/// The expressions of a `begin ... end`, also of one at its end; other code is
+/// one expression.
+fn flat(code: String) -> Vec<String> {
+    match form_items(&code, "block") {
+        Some(mut items) => {
+            let last = items.pop().expect("a block is not empty");
+            items.extend(flat(last));
+            items
+        }
+        None => vec![code],
+    }
+}
+
+/// The parts of a binary `<<...>>` (none for other code).
+fn bin_elements(code: &str) -> Vec<String> {
+    form_items(code, "bin").unwrap_or_default()
+}
+
+/// The characters (as numbers) of a part of a binary that is a text.
+fn text_element(element: &str) -> Option<&str> {
+    let digits = |s: &str| s.trim_start_matches(|c: char| c.is_ascii_digit()).to_string();
+    let rest = element.strip_prefix("{bin_element,")?;
+    let rest = &rest[rest.len() - digits(rest).len()..];
+    let rest = rest.strip_prefix(",{string,")?;
+    let rest = &rest[rest.len() - digits(rest).len()..];
+    let (codes, flags) = rest.strip_prefix(",[")?.split_once(']')?;
+    let ascii = codes.split(',').all(|c| c.len() < 3 || (c.len() == 3 && c < "128"));
+    (flags == "},default,[utf8]}" || (flags == "},default,default}" && ascii)).then_some(codes)
+}
+
+/// `<<...>>` of these parts, texts next to each other as one.
+fn joined_binary(l: usize, elements: Vec<String>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut text = String::new();
+    let end = |text: &mut String, out: &mut Vec<String>| {
+        if !text.is_empty() {
+            let chars: String = text.split(',').filter_map(|c| char::from_u32(c.parse().ok()?)).collect();
+            out.extend(bin_elements(&binary_lit(l, &chars)));
+            text.clear();
+        }
+    };
+    for e in elements {
+        match text_element(&e) {
+            Some("") => {}
+            Some(codes) => {
+                if !text.is_empty() {
+                    text.push(',');
+                }
+                text.push_str(codes);
+            }
+            None => {
+                end(&mut text, &mut out);
+                out.push(e);
+            }
+        }
+    }
+    end(&mut text, &mut out);
+    if out.is_empty() {
+        return binary_lit(l, "");
+    }
+    format!("{{bin,{l},[{}]}}", out.join(","))
+}
+
+/// The text of a number, atom or bool known now, as `"${...}"` writes it.
+/// (Floats and unusual atoms are left to Erlang.)
+fn literal_text(code: &str) -> Option<String> {
+    let (tag, rest) = code.strip_prefix('{')?.split_once(',')?;
+    let value = rest.split_once(',')?.1.strip_suffix('}')?;
+    match tag {
+        "integer" if value.bytes().all(|b| b.is_ascii_digit()) => {
+            let short = value.trim_start_matches('0');
+            Some(if short.is_empty() { "0" } else { short }.to_string())
+        }
+        "atom" => {
+            let name = value.trim_matches('\'');
+            (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then(|| name.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Code that can be written any number of times, anywhere: a variable, a
+/// number, an atom, a text.
+fn is_simple(code: &str) -> bool {
+    ["{var,", "{integer,", "{float,", "{atom,", "{nil,"].iter().any(|t| code.starts_with(t))
+        || matches!(bin_elements(code).as_slice(), [e] if text_element(e).is_some())
+}
+
+/// Whether the code of `e` is such a literal.
+fn is_literal(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Atom(_) | ExprKind::Str(_))
+}
+
+/// The variables that `e` reads, and `_` if it has the place of a `|>`.
+fn free_names(e: &Expr) -> Vec<String> {
+    fn placeholder(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Placeholder => true,
+            ExprKind::Pipe(lhs, _) => placeholder(lhs),
+            _ => e.children().into_iter().any(placeholder),
+        }
+    }
+    let mut names = free_in(&[Stmt::Return { value: Some(e.clone()), span: e.span }]);
+    if placeholder(e) {
+        names.push("_".to_string());
+    }
+    names
+}
+
+fn free_in(body: &[Stmt]) -> Vec<String> {
+    Lambda { params: Vec::new(), ret: None, body: body.to_vec(), expr_body: false }.free()
+}
+
+/// How a piece of code uses the names around it, in the order it runs. Only
+/// the start of the code matters (see `FnGen::in_place`): from the first part
+/// that may run or not, or more than once, names are only counted.
+#[derive(Default)]
+struct Uses {
+    events: Vec<Event>,
+    /// The names it assigns.
+    assigned: std::collections::HashSet<String>,
+}
+
+enum Event {
+    /// Reads the name, once, here.
+    Use(String),
+    /// Reads it at some moment, any number of times (in a branch, a loop, a
+    /// lambda, a guard).
+    Elsewhere(String),
+    /// Does something that may be seen, or fail.
+    Runs,
+}
+
+impl Uses {
+    fn any(&self, name: &str) -> bool {
+        self.events.iter().any(|e| matches!(e, Event::Use(n) | Event::Elsewhere(n) if n == name))
+    }
+
+    /// Whether the code reads `name` once, whatever it does.
+    fn once(&self, name: &str) -> bool {
+        let mut uses = self.events.iter().filter(|e| matches!(e, Event::Use(n) | Event::Elsewhere(n) if n == name));
+        matches!((uses.next(), uses.next()), (Some(Event::Use(_)), None))
+    }
+
+    fn elsewhere(&mut self, names: Vec<String>) {
+        self.events.extend(names.into_iter().map(Event::Elsewhere));
+    }
+
+    fn stmts(&mut self, body: &[Stmt]) {
+        assigned(body, &mut self.assigned);
+        for (i, s) in body.iter().enumerate() {
+            match s {
+                Stmt::Expr { expr, .. } if !matches!(expr.kind, ExprKind::For(_)) => self.expr(expr),
+                Stmt::Return { value, .. } => value.iter().for_each(|v| self.expr(v)),
+                // A name declared here may hide one around it.
+                Stmt::Let { value, .. } => {
+                    self.expr(value);
+                    self.events.push(Event::Runs);
+                    return self.elsewhere(free_in(&body[i + 1..]));
+                }
+                _ => {
+                    self.events.push(Event::Runs);
+                    return self.elsewhere(free_in(&body[i..]));
+                }
+            }
+            self.events.push(Event::Runs);
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) => self.events.push(Event::Use(n.clone())),
+            ExprKind::Placeholder => self.events.push(Event::Use("_".to_string())),
+            _ if is_literal(e) => {}
+            ExprKind::Tuple(xs) | ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
+            ExprKind::StructLit(_, fields) => fields.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::ListCons(heads, tail) => heads.iter().chain([&**tail]).for_each(|x| self.expr(x)),
+            ExprKind::Template(pieces) => {
+                for p in pieces {
+                    if let TemplatePiece::Value(v) = p {
+                        self.expr(v);
+                    }
+                }
+            }
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => {
+                args.iter().for_each(|a| self.expr(a));
+                self.events.push(Event::Runs);
+            }
+            ExprKind::ExternCall(c) => {
+                c.args.iter().for_each(|a| self.expr(a));
+                self.events.push(Event::Runs);
+            }
+            ExprKind::Apply(f, args) => {
+                // A call of a lambda in a variable reads better than one in
+                // place.
+                self.elsewhere(free_names(f));
+                if !matches!(f.kind, ExprKind::Lambda(_) | ExprKind::Var(_)) {
+                    self.events.push(Event::Runs);
+                }
+                args.iter().for_each(|a| self.expr(a));
+                self.events.push(Event::Runs);
+            }
+            ExprKind::Pipe(lhs, call) => {
+                self.expr(lhs);
+                self.events.push(Event::Runs);
+                self.elsewhere(free_names(call));
+            }
+            ExprKind::Unary(_, x) | ExprKind::Cast(_, x) | ExprKind::ToFloat(x) | ExprKind::Field(x, _) => {
+                self.expr(x);
+                self.events.push(Event::Runs);
+            }
+            ExprKind::Binary(op, a, b) if !matches!(op, BinOp::And | BinOp::Or) => {
+                self.expr(a);
+                self.expr(b);
+                // `int` sums and comparisons cannot fail.
+                let fails = !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && !(matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && e.ty == Some(Type::Int));
+                if fails {
+                    self.events.push(Event::Runs);
+                }
+            }
+            // A lambda only reads its variables when it is made.
+            ExprKind::Lambda(l) => self.elsewhere(l.free()),
+            ExprKind::Match(value, arms) => {
+                self.expr(value);
+                self.events.push(Event::Runs);
+                let none = Expr::new(ExprKind::Int("0".to_string()), e.span);
+                self.elsewhere(free_names(&Expr::new(ExprKind::Match(Box::new(none), arms.clone()), e.span)));
+            }
+            ExprKind::Cond(c, a, b) => {
+                self.expr(c);
+                self.events.push(Event::Runs);
+                self.elsewhere(free_names(a));
+                self.elsewhere(free_names(b));
+            }
+            _ => {
+                self.events.push(Event::Runs);
+                self.elsewhere(free_names(e));
+            }
+        }
+    }
+}
+
+/// The names that `body` assigns, anywhere in it.
+fn assigned(body: &[Stmt], out: &mut std::collections::HashSet<String>) {
+    for s in body {
+        if let Stmt::Assign { name, .. } = s {
+            out.insert(name.clone());
+        }
+        s.blocks().into_iter().for_each(|b| assigned(b, out));
+    }
 }
 
 type Env = HashMap<String, String>;
@@ -2912,6 +3244,8 @@ struct FnGen {
     /// In a BEAM copy without `beam_fallback`: the module whose NIFs run the
     /// Rust functions it calls.
     rust_nif: Option<String>,
+    /// ... while that module is loaded, and their Potion bodies otherwise.
+    rust_or_body: bool,
     /// Compiling a guard: map reads use `map_get/2` and `int64` arithmetic is
     /// not checked (a guard cannot contain a `case`).
     in_guard: bool,
@@ -3200,8 +3534,10 @@ impl FnGen {
         match first {
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
             Stmt::Return { value: Some(value), .. } => {
-                let code = self.expr(value, &env);
-                vec![self.ret(line, code)]
+                let mut code = flat(self.expr(value, &env));
+                let value = code.pop().expect("a value");
+                code.push(self.ret(line, value));
+                code
             }
             Stmt::Return { value: None, .. } => vec![self.ret(line, void(line))],
             Stmt::Break { label, .. } | Stmt::Continue { label, .. } => {
@@ -3231,11 +3567,12 @@ impl FnGen {
                 }
             }
             Stmt::Assign { name, value, .. } => {
-                let val = self.expr(value, &env);
+                let mut body = flat(self.expr(value, &env));
+                let val = body.pop().expect("a value");
                 let v = self.fresh_var(name);
                 let mut env2 = env;
                 assign(&mut env2, name, &v);
-                let mut body = vec![format!("{{match,{line},{},{val}}}", var(line, &v))];
+                body.push(format!("{{match,{line},{},{val}}}", var(line, &v)));
                 body.extend(self.seq(rest, env2, conts, line));
                 body
             }
@@ -3263,11 +3600,12 @@ impl FnGen {
                 self.for_stmt(line, f, rest, env, conts)
             }
             Stmt::Let { name, value, .. } => {
-                let val = self.expr(value, &env);
+                let mut body = flat(self.expr(value, &env));
+                let val = body.pop().expect("a value");
                 let v = self.fresh_var(name);
                 let mut env2 = env;
                 bind(&mut env2, name, &v);
-                let mut body = vec![format!("{{match,{line},{},{val}}}", var(line, &v))];
+                body.push(format!("{{match,{line},{},{val}}}", var(line, &v)));
                 body.extend(self.seq(rest, env2, conts, line));
                 body
             }
@@ -3349,20 +3687,32 @@ impl FnGen {
             // nothing after it is copied in.
             Stmt::Expr { expr: e @ Expr { kind: ExprKind::Raise(_), .. }, .. } => vec![self.expr(e, &env)],
             Stmt::Expr { expr, .. } => {
-                let code = self.expr(expr, &env);
+                let mut body = flat(self.expr(expr, &env));
                 // A void Potion function returns `ok`, so a call of one at the
                 // very end of a void function is its value: a real tail call
                 // (a loop like `counter(n + 1);` runs in constant stack).
-                let at_end = rest.is_empty() && conts.iter().all(|k| k.stmts.is_empty() && k.after.is_none()) && self.loops.is_empty();
+                // So does the body of an inline one, and any `void` call of
+                // an Erlang function (as an expression it ends in `ok`).
+                let ends = rest.is_empty() && conts.iter().all(|k| k.stmts.is_empty() && k.after.is_none());
+                let at_end = self.loops.is_empty() && (ends || matches!(rest, [Stmt::Return { value: None, .. }, ..]));
                 let potion_call = match &expr.kind {
                     ExprKind::Call(name, _) => !self.pure_direct.contains(name),
                     ExprKind::RemoteCall(..) => true,
+                    ExprKind::Apply(f, _) => matches!(f.kind, ExprKind::Lambda(_)),
+                    ExprKind::ExternCall(c) => c.rust.is_none(),
                     _ => false,
                 };
-                if at_end && potion_call && expr.ty == Some(Type::Void) {
-                    return vec![code];
+                let ok = match &expr.ty {
+                    Some(Type::AtomLit(a)) => a == "ok",
+                    ty => *ty == Some(Type::Void),
+                };
+                if at_end && potion_call && ok {
+                    return body;
                 }
-                let mut body = vec![code];
+                // Nothing uses its value.
+                while body.last().is_some_and(|c| is_simple(c)) {
+                    body.pop();
+                }
                 body.extend(self.seq(rest, env, conts, line));
                 body
             }
@@ -3503,6 +3853,78 @@ impl FnGen {
     }
 
     /// `fun(P1, ...) -> <body> end`; the body may use the names around it.
+    /// The arguments `args` of code that is written in place of a call, for its
+    /// parameters (each with the name for its Erlang variable): what runs
+    /// before that code, and its environment. An argument goes where the
+    /// parameter is used if that changes nothing: a variable or a literal
+    /// everywhere, another one if it is used once and
+    /// - computing it later cannot be seen, or
+    /// - it would run at the same moment anyway: before anything the code does
+    ///   itself, and in the order of the arguments.
+    ///
+    /// The others are bound to a new variable, in order.
+    fn in_place(&mut self, l: usize, params: &[(&str, &str)], args: &[Expr], uses: &Uses, env: &Env) -> (Vec<String>, Env) {
+        let simple_env = |name: &String| env.get(name).is_none_or(|v| !v.starts_with('{') || is_simple(v));
+        // Arguments that run something, in order.
+        let mut ordered = Vec::new();
+        let mut movable = vec![false; args.len()];
+        for (i, a) in args.iter().enumerate() {
+            movable[i] = (unseen(a) || matches!(a.kind, ExprKind::Lambda(_))) && free_names(a).iter().all(simple_env);
+            let known = match &a.kind {
+                ExprKind::Var(n) | ExprKind::AsConst(n) => simple_env(n),
+                ExprKind::Placeholder => simple_env(&"_".to_string()),
+                _ => is_literal(a),
+            };
+            if !movable[i] && !known {
+                ordered.push(i);
+            }
+        }
+        // The last ones of them that the code uses first, in the same order.
+        let late = (0..ordered.len())
+            .find(|&from| {
+                let mut want = ordered[from..].iter().map(|&i| params[i].0).peekable();
+                ordered[from..].iter().all(|&i| uses.once(params[i].0))
+                    && uses.events.iter().all(|e| match e {
+                        _ if want.peek().is_none() => true,
+                        Event::Use(n) if want.peek() == Some(&n.as_str()) => want.next().is_some(),
+                        Event::Use(n) => !ordered[from..].iter().any(|&i| params[i].0 == n),
+                        Event::Elsewhere(_) => true,
+                        Event::Runs => false,
+                    })
+                    && want.peek().is_none()
+            })
+            .unwrap_or(ordered.len());
+        let late: Vec<usize> = ordered[late..].to_vec();
+        let mut env2 = env.clone();
+        let mut before = Vec::new();
+        for (i, (a, (name, base))) in args.iter().zip(params).enumerate() {
+            let used = uses.any(name);
+            let assigned = uses.assigned.contains(*name);
+            if !used && !assigned && movable[i] {
+                continue;
+            }
+            let code = self.expr(a, env);
+            let here = !assigned && (is_simple(&code) || late.contains(&i) || (movable[i] && uses.once(name)));
+            if here {
+                shadow(&mut env2, name, &code);
+                continue;
+            }
+            before.extend(flat(code));
+            if !used && !assigned {
+                continue;
+            }
+            let code = before.pop().expect("a value");
+            let v = self.fresh_var(base);
+            before.push(format!("{{match,{l},{},{code}}}", var(l, &v)));
+            if assigned {
+                bind(&mut env2, name, &v);
+            } else {
+                shadow(&mut env2, name, &v);
+            }
+        }
+        (before, env2)
+    }
+
     fn lambda_code(&mut self, l: usize, lam: &Lambda, env: &Env) -> String {
         let mut env2 = env.clone();
         let params: Vec<String> = lam
@@ -4198,7 +4620,10 @@ impl FnGen {
                     }
                     _ => self.fresh_tmp(),
                 };
-                c.guards.push(guard_test(l, ty, &var(l, &v)));
+                // (In `x ?? y` the arm before it took all other values.)
+                if !matches!(&**inner, Pattern::Name(n, _) if n == crate::ast::DEFAULT_VALUE) {
+                    c.guards.push(guard_test(l, ty, &var(l, &v)));
+                }
                 var(l, &v)
             }
             // What the `receive` loop returns when the time is up: its reference.
@@ -4614,6 +5039,7 @@ impl FnGen {
         let l = e.span.line;
         match &e.kind {
             ExprKind::TypeArgs(inner, _) => self.expr(inner, env),
+            ExprKind::Unchecked(inner, _) => self.expr(inner, env),
             // case Value of Tmp -> case <Tmp is a T> of true -> {ok, Tmp};
             //   false -> {error, <<"...">>} end end
             ExprKind::IsType(inner, ty) => {
@@ -4625,34 +5051,34 @@ impl FnGen {
                 format!("{{'case',{l},{value},[{{clause,{l},[{tv}],[],[{inner}]}}]}}", tv = var(l, &t), inner = if_bool(l, test, &[ok], &[error]))
             }
             ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
-            // begin V1 = <first value>, ..., <<"Hello ", (as text V1)/binary, ...>> end:
-            // the values run once each, left to right.
+            // <<"Hello ", (<first value> as text)/binary, ...>>: Erlang runs the
+            // values once each, left to right. Texts known now are joined.
             ExprKind::Template(pieces) => {
-                let mut body = Vec::new();
                 let mut elements = Vec::new();
                 for piece in pieces {
                     match piece {
-                        TemplatePiece::Text(text) => {
-                            let codes: Vec<String> = text.chars().map(|c| (c as u32).to_string()).collect();
-                            let utf8 = if text.is_ascii() { "default" } else { "[utf8]" };
-                            elements.push(format!("{{bin_element,{l},{{string,{l},[{}]}},default,{utf8}}}", codes.join(",")));
-                        }
+                        TemplatePiece::Text(text) => elements.extend(bin_elements(&binary_lit(l, text))),
                         TemplatePiece::Value(v) => {
-                            let x = var(l, &self.fresh_tmp());
-                            let code = self.expr(v, env);
-                            body.push(format!("{{match,{l},{x},{code}}}"));
+                            let x = self.expr(v, env);
                             let text = match v.ty.as_ref().expect("typed") {
                                 Type::String => x,
+                                _ if literal_text(&x).is_some() => binary_lit(l, &literal_text(&x).expect("a literal")),
                                 Type::Int | Type::Int64 => remote(l, "erlang", "integer_to_binary", &[x]),
                                 Type::Float => remote(l, "erlang", "float_to_binary", &[x, list_of(l, &[format!("{{atom,{l},short}}")])]),
                                 _ => remote(l, "erlang", "atom_to_binary", &[x, format!("{{atom,{l},utf8}}")]),
                             };
-                            elements.push(format!("{{bin_element,{l},{text},default,[binary]}}"));
+                            if pieces.len() == 1 {
+                                return text;
+                            }
+                            let inner = bin_elements(&text);
+                            if inner.is_empty() {
+                                elements.push(format!("{{bin_element,{l},{text},default,[binary]}}"));
+                            }
+                            elements.extend(inner);
                         }
                     }
                 }
-                body.push(format!("{{bin,{l},[{}]}}", elements.join(",")));
-                format!("{{block,{l},[{}]}}", body.join(","))
+                joined_binary(l, elements)
             }
             // begin V1 = <first value>, ..., {'$potion_sql', [<<"text">>,
             // {param, V1}, ...] ++ element(2, V2) ++ [...]} end: the values
@@ -4667,9 +5093,12 @@ impl FnGen {
                     match piece {
                         SqlPiece::Text(text, _) => run.push(binary_lit(l, text)),
                         SqlPiece::Value { value, merge, conv, .. } => {
-                            let x = var(l, &self.fresh_tmp());
-                            let code = self.expr(value, env);
-                            body.push(format!("{{match,{l},{x},{code}}}"));
+                            let mut x = self.expr(value, env);
+                            if !x.starts_with("{var,") {
+                                let v = var(l, &self.fresh_tmp());
+                                body.push(format!("{{match,{l},{v},{x}}}"));
+                                x = v;
+                            }
                             if *merge {
                                 if !run.is_empty() {
                                     segments.push(list_of(l, &std::mem::take(&mut run)));
@@ -4692,6 +5121,19 @@ impl FnGen {
                 } else {
                     format!("{{block,{l},[{}]}}", body.join(","))
                 }
+            }
+            // {'$potion_html', [<<"<b>">>, <<"</b>">>], [<value>]}: Erlang
+            // runs the values once each, left to right.
+            ExprKind::Html(lit) => {
+                assert!(lit.checked, "a `html` literal the type checker has not seen");
+                let (mut texts, mut values) = (Vec::new(), Vec::new());
+                for piece in &lit.pieces {
+                    match piece {
+                        HtmlPiece::Text(text, _) => texts.push(binary_lit(l, text)),
+                        HtmlPiece::Value { value, .. } => values.push(self.expr(value, env)),
+                    }
+                }
+                format!("{{tuple,{l},[{{atom,{l},{}}},{},{}]}}", atom(HTML_TAG), list_of(l, &texts), list_of(l, &values))
             }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
             ExprKind::SpawnBlock(_, lam, linked) => {
@@ -4760,16 +5202,29 @@ impl FnGen {
                 }
                 format!("{{'try',{l},[{code}],[{ok}],[{catch}],[]}}")
             }
-            // begin Pipe = <left>, f(..., Pipe, ...) end: the left side first.
+            // f(..., <left>, ...), or begin Pipe = <left>, f(<x>, Pipe, ...) end
+            // where `<x>` would run before the left side.
             ExprKind::Pipe(lhs, call) => {
-                let left = self.expr(lhs, env);
-                let v = self.fresh_var("Pipe");
-                let mut env2 = env.clone();
-                env2.insert("_".to_string(), v.clone());
-                let call = self.expr(call, &env2);
-                format!("{{block,{l},[{{match,{l},{},{left}}},{call}]}}", var(l, &v))
+                let mut uses = Uses::default();
+                uses.expr(call);
+                let (mut code, env2) = self.in_place(l, &[("_", "Pipe")], std::slice::from_ref(&**lhs), &uses, env);
+                code.push(self.expr(call, &env2));
+                block(l, code)
             }
             ExprKind::Placeholder => var(l, &env["_"]),
+            // The body of an inline function, in place of the call.
+            ExprKind::Apply(f, args) if matches!(f.kind, ExprKind::Lambda(_)) => {
+                let ExprKind::Lambda(lam) = &f.kind else { unreachable!() };
+                let mut uses = Uses::default();
+                uses.stmts(&lam.body);
+                let names: Vec<(&str, &str)> = lam.params.iter().map(|(n, _, _)| (n.as_str(), n.as_str())).collect();
+                let (mut code, env2) = self.in_place(l, &names, args, &uses, env);
+                // Its `return` gives the value of the call, also in a loop.
+                let loops = std::mem::take(&mut self.loops);
+                code.extend(self.seq(&lam.body, env2, &[], l));
+                self.loops = loops;
+                block(l, code)
+            }
             ExprKind::Apply(f, args) => {
                 let fc = self.expr(f, env);
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
@@ -4882,6 +5337,7 @@ impl FnGen {
                 let (ac, bc) = (self.expr(a, env), self.expr(b, env));
                 format!("{{'case',{l},{cc},[{{clause,{l},[{{atom,{l},true}}],[],[{ac}]}},{{clause,{l},[{{atom,{l},false}}],[],[{bc}]}}]}}")
             }
+            ExprKind::Default(..) => unreachable!("a `match` by now"),
             ExprKind::Try(_) => unreachable!("`?` is taken out of its statement first"),
             ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
             ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
@@ -4899,22 +5355,38 @@ impl FnGen {
             }
             // The BEAM copy of a pure function (`beam_fallback`): the Rust
             // function's Potion body.
-            ExprKind::ExternCall(c) if c.rust.is_some() && self.rust_nif.is_some() => {
-                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
-                remote(l, self.rust_nif.as_ref().unwrap(), &crate::rustgen::rust_nif_name(&c.module, &c.function), &args)
-            }
             ExprKind::ExternCall(c) if c.rust.is_some() => {
+                let nif = self.rust_nif.clone();
+                let name = crate::rustgen::rust_nif_name(&c.module, &c.function);
+                if let (Some(nif), false) = (&nif, self.rust_or_body) {
+                    let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                    return remote(l, nif, &name, &args);
+                }
                 let body = c.rust.as_ref().and_then(|d| d.body.clone()).expect("Rust functions run natively, or have a Potion body on the BEAM");
-                let mut call = Expr::new(ExprKind::Call(body, c.args.clone()), e.span);
-                call.ty = e.ty.clone();
-                self.expr(&call, env)
+                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                let Some(nif) = nif else { return local(l, &beam_name(&body), &args) };
+                let vars: Vec<String> = args.iter().map(|_| var(l, &self.fresh_tmp())).collect();
+                let mut block: Vec<String> = vars.iter().zip(&args).map(|(v, a)| format!("{{match,{l},{v},{a}}}")).collect();
+                let when = |b: bool, call: String| format!("{{clause,{l},[{{atom,{l},{b}}}],[],[{call}]}}");
+                block.push(format!(
+                    "{{'case',{l},{},[{},{}]}}",
+                    remote(l, &nif, NATIVE_PROBE, &[]),
+                    when(true, remote(l, &nif, &name, &vars)),
+                    when(false, local(l, &beam_name(&body), &vars))
+                ));
+                format!("{{block,{l},[{}]}}", block.join(","))
             }
+            // `element(1, (x,))`, how lib gives a value another type: `x`.
+            ExprKind::ExternCall(c) if retyped(c).is_some() => self.expr(retyped(c).expect("a value"), env),
             ExprKind::ExternCall(c) => {
                 let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
                 let call = remote(l, &c.module, &c.function, &args);
                 let ty = e.ty.as_ref().expect("typed");
                 if *ty == Type::Void {
                     // Whatever the function returns, a `void` call is `ok` in Potion.
+                    if gives_ok(&c.module, &c.function) {
+                        return call;
+                    }
                     return format!("{{block,{l},[{call},{}]}}", void(l));
                 }
                 if !c.check {

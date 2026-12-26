@@ -1,0 +1,52 @@
+use Web;
+
+module SiteTest {
+    // A request as a browser sends it.
+    function get(path: list<string>): Request {
+        return Request("GET", path, {}, {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}, "");
+    }
+
+    function post(path: list<string>, body: string): Request {
+        return Request("POST", path, {}, {"accept": "text/html", "content-type": "application/x-www-form-urlencoded"}, body);
+    }
+
+    function has(r: Response, part: string): bool -> List.length(String.split(r.body, part)) > 1;
+
+    test "an order is made with the form and shown" {
+        const site = Site.handler(Store.start());
+        const send = (req: Request): Response => Http.response(site(req));
+        assert has(send(get(["orders"])), "No orders yet.");
+        const made = send(post(["orders"], "item=%3Ctea%3E+%26+cake&quantity=2&size=large&gift=on&note="));
+        assert (made.status, made.headers) == (303, {"location": "/orders/1"});
+        const [cookie] = made.cookies;
+        assert (cookie.name, cookie.value) == ("size", "large");
+        const next = send({...get(["orders", "new"]), headers: {"cookie": "size=large"}});
+        assert has(next, "<option value=\"large\" selected>large</option>");
+        const page = send(get(["orders", "1"]));
+        assert page.headers == {"content-type": "text/html; charset=utf-8"};
+        assert has(page, "<p>2 × &lt;tea&gt; &amp; cake, large, a gift</p>");
+        assert !has(page, "blockquote");
+        assert has(send(get(["orders"])), "<li><a href=\"/orders/1\">2 × &lt;tea&gt; &amp; cake</a></li>");
+        assert send(post(["orders", "1", "delete"], "")).headers == {"location": "/orders"};
+        assert has(send(get(["orders"])), "No orders yet.");
+    }
+
+    test "a form with mistakes is shown again as it was typed" {
+        const site = Site.handler(Store.start());
+        const again = Http.response(site(post(["orders"], "item=\"tea\"&quantity=two&size=large&gift=on")));
+        assert again.status == 422;
+        assert has(again, "value=\"&quot;tea&quot;\"");
+        assert has(again, "value=\"two\"></label> <strong>must be a whole number</strong>");
+        assert has(again, "<option value=\"large\" selected>large</option>");
+        assert has(again, "type=\"checkbox\" checked>");
+        assert has(Http.response(site(post(["orders"], "item=tea&quantity=0"))), "value=\"0\"></label> <strong>must be at least 1</strong>");
+    }
+
+    test "errors are pages for a browser and JSON for others" {
+        const site = Site.handler(Store.start());
+        const page = Http.response(site(get(["orders", "7"])));
+        assert page.status == 404 && has(page, "<h1>Error 404</h1>") && has(page, "There is no order 7.");
+        const other = Http.response(site(Request("GET", ["orders", "7"], {}, {"accept": "*/*"}, "")));
+        assert (other.status, other.body) == (404, "{\"error\":\"There is no order 7.\"}");
+    }
+}

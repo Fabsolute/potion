@@ -1,0 +1,29 @@
+module Main {
+    pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    pure function last<T>(xs: list<T>, default: T): T -> match (xs) {
+        [] -> default,
+        [x] -> x,
+        [_, ...rest] -> last(rest, default),
+    };
+
+    pure function report(marks: list<int>, names: list<string>): (int, int, string) {
+        return (
+            count_if(marks, (mark) => mark >= 50),
+            count_if(names, (name) => name != "Ada"),
+            last(names, "nobody"),
+        );
+    }
+
+    export function main(): ((int, int, string), float) {
+        return (report([70, 35, 50], ["Ada", "Grace"]), last([1.5, 2.5], 0.0));
+    }
+}

@@ -1,0 +1,12 @@
+saved: 2 green tea, a gift: true, note: none
+303 /orders
+422 <form method="post" action="/orders">
+  <input name="item" value="green tea">
+  <input name="quantity" value="two"> <b>must be a whole number</b>
+  <button>Save</button>
+</form>
+422 <form method="post" action="/orders">
+  <input name="item" value="cake">
+  <input name="quantity" value="0"> <b>must be at least 1</b>
+  <button>Save</button>
+</form>

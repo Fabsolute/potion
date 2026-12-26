@@ -48,7 +48,7 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
+const TWO_CHAR_OPS: [&str; 11] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", "..", "??"];
 const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#~^@";
 
 /// Whether `line` (up to a `>>=`) leaves a `<` open: `list<list<int>>= []`.
@@ -106,12 +106,21 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
         // `#ok`, `#"two words"`; an old `:ok` is read too, and written `#ok`.
         let starts_atom = (c == '#' || (c == ':' && atom_context))
             && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
-        let kind = if chars[i..].starts_with(&['s', 'q', 'l', '"']) {
-            // `sql"..."`: a query, kept exactly as written, over several
-            // lines; only `\"` and `\$` are escapes.
-            i = match sql_end(&chars, i + 4) {
+        let sigil = ["sql", "html"].into_iter().find(|w| {
+            chars[i..].iter().copied().take(w.len()).eq(w.chars()) && chars.get(i + w.len()) == Some(&'"')
+        });
+        let kind = if sigil.is_some() || triple_at(&chars, i) {
+            // `sql"..."`, `html"..."` and `"""..."""`: kept exactly as
+            // written, over several lines. Moving a line of a `"""` against
+            // its closing line would change the text.
+            let at = i + sigil.map_or(0, |w| w.len());
+            let triple = triple_at(&chars, at);
+            i = match long_end(&chars, at + if triple { 3 } else { 1 }, triple) {
                 Some(end) => end,
-                None => return Err(FormatError { message: "unterminated sql literal".into(), line }),
+                None => {
+                    let what = sigil.map_or("\"\"\"".to_string(), |w| format!("{w}"));
+                    return Err(FormatError { message: format!("unterminated {what} literal"), line });
+                }
             };
             // (its lines count for the tokens after it)
             if let Some(nl) = chars[start..i].iter().rposition(|&c| c == '\n') {
@@ -155,8 +164,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            // `#valid?`, `#save!` (not `#a != b`)
-            if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
+            // `#valid?`, `#save!` (not `#a != b`, `#ok ?? x`)
+            if i < chars.len() && ((chars[i] == '?' && chars.get(i + 1) != Some(&'?')) || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
                 i += 1;
             }
             Kind::Atom
@@ -169,8 +178,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            // Elixir names: `leap_year?`, `encode!` (but `a!=1` is not-equal).
-            if chars.get(i) == Some(&'?') || (chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')) {
+            // Elixir names: `leap_year?`, `encode!` (but `a!=1` is not-equal,
+            // `user??b` is `user ?? b`).
+            if (chars.get(i) == Some(&'?') && chars.get(i + 1) != Some(&'?')) || (chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')) {
                 i += 1;
             }
             Kind::Word
@@ -234,8 +244,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             } else if chars[i..].starts_with(&['.', '.', '.']) {
                 // `...xs` (spread / rest)
                 i += 3;
-            } else if chars[i..].starts_with(&['<', '<', '=']) || (chars[i..].starts_with(&['>', '>', '=']) && !open_generic(&chars[line_start..start])) {
-                // `m <<= 1`, `rest >>= 1`
+            } else if chars[i..].starts_with(&['?', '?', '=']) || chars[i..].starts_with(&['<', '<', '=']) || (chars[i..].starts_with(&['>', '>', '=']) && !open_generic(&chars[line_start..start])) {
+                // `port ??= 80`, `m <<= 1`, `rest >>= 1`
                 i += 3;
             } else if two == "<<" || (two == ">>" && shift_right(&chars, i)) {
                 // `r << 16`, `rgb >> 8` (not the two `>` of `list<list<int>>`)
@@ -302,21 +312,50 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 /// Where a string whose text starts at `i` (after its `"`) ends: after the
 /// closing `"`. `${...}` inside may hold code with strings of its own
 /// (`"${f("x")}"`). `None` when the line ends first.
-/// The end of a `sql"..."` from its text at `i`: like a string's, but
-/// over lines (a `${...}` too).
-fn sql_end(chars: &[char], mut i: usize) -> Option<usize> {
+/// Whether `"""` is at `i`.
+fn triple_at(chars: &[char], i: usize) -> bool {
+    chars.get(i..i + 3).is_some_and(|q| q == ['"'; 3])
+}
+
+/// Whether the `sql` or `html` of a literal is right before `i`.
+fn long_sigil_before(chars: &[char], i: usize) -> bool {
+    ["sql", "html"].iter().any(|w| {
+        let n = w.len();
+        i >= n && chars[i - n..i].iter().copied().eq(w.chars()) && !(i > n && (chars[i - n - 1].is_alphanumeric() || chars[i - n - 1] == '_'))
+    })
+}
+
+/// The end (after its closing quotes) of a literal that may span lines,
+/// whose text starts at `i`: `sql"..."`, `html"..."` or, when `triple`,
+/// `"""..."""`. Of more than three quotes the last three end a `"""`. A
+/// `${...}` in it may span lines too, with `//` comments and strings.
+fn long_end(chars: &[char], mut i: usize, triple: bool) -> Option<usize> {
     loop {
         match chars.get(i)? {
             '\\' => i += 2,
-            '"' => return Some(i + 1),
+            '"' if !triple => return Some(i + 1),
+            '"' if triple_at(chars, i) && chars.get(i + 3) != Some(&'"') => return Some(i + 3),
             '$' if chars.get(i + 1) == Some(&'{') => {
                 i += 2;
                 let mut depth = 1;
                 while depth > 0 {
                     match chars.get(i)? {
+                        '"' if triple_at(chars, i) => {
+                            i = long_end(chars, i + 3, true)?;
+                            continue;
+                        }
+                        '"' if long_sigil_before(chars, i) => {
+                            i = long_end(chars, i + 1, false)?;
+                            continue;
+                        }
                         '"' => {
                             i = string_end(chars, i + 1)?;
                             continue;
+                        }
+                        '/' if chars.get(i + 1) == Some(&'/') => {
+                            while chars.get(i + 1).is_some_and(|&c| c != '\n') {
+                                i += 1;
+                            }
                         }
                         '{' => depth += 1,
                         '}' => depth -= 1,
@@ -1506,6 +1545,18 @@ module I {
     }
 
     #[test]
+    fn text_blocks() {
+        // `"""..."""`, `html"..."` and `sql"""..."""` are one token each, kept
+        // exactly as written: their lines do not move with the code.
+        let src = "module M {\nfunction f(x:int):string{\nreturn \"\"\"\n    a \"b\"\n      ${x+1 // a \"}\" here\n}\n    \"\"\";\n}\nfunction g(t:string):Html->html\"<p class=\\\"a\\\">${t}</p>\";\nfunction h():Html->html\"\"\"\n<a href=\"/\">${ \"\"\"x\"\"\" }</a>\n\"\"\";\nfunction k():string->\"\"\"say \"hi\"\"\"\";\nfunction q():Sql->sql\"\"\"select \"a\" from t\"\"\";\n}\n";
+        let want = "module M {\n    function f(x: int): string {\n        return \"\"\"\n    a \"b\"\n      ${x+1 // a \"}\" here\n}\n    \"\"\";\n    }\n    function g(t: string): Html -> html\"<p class=\\\"a\\\">${t}</p>\";\n    function h(): Html -> html\"\"\"\n<a href=\"/\">${ \"\"\"x\"\"\" }</a>\n\"\"\";\n    function k(): string -> \"\"\"say \"hi\"\"\"\";\n    function q(): Sql -> sql\"\"\"select \"a\" from t\"\"\";\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+        assert!(format("module M {\nfunction f(): string -> \"\"\"\n  a\n").is_err());
+        assert!(format("module M {\nfunction f(): Html -> html\"<p>\n").is_err());
+    }
+
+    #[test]
     fn sql_literals() {
         // `sql"..."` is one token, kept exactly as written over its lines.
         let src = "module M {\nexport function f(min:int):Sql{\nreturn   sql\"\n    select \\\"order\\\"\n      from t\n    where a >= ${min+1} and c = '\\${x}'\";\n}\nfunction g():Sql->sql\"\";\n}\n";
@@ -1922,5 +1973,29 @@ return n;
         let src = "use Json.decode;\nuse Json.name as json;\nuse Shop.Web as W;\nuse Shop.Web.Http as H;\n\nmodule M {\n    export function f(): int -> W.Http.g(json(1));\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("name as", "name   as")).unwrap(), src);
+    }
+
+    #[test]
+    fn unchecked_reads() {
+        let src = "module M {\nfunction f(m:map<string,int>,s:Shop):int{\nunchecked m[\"a\"]+=1;\nunchecked s.counts.tea??=0;\nunchecked m[\"b\"]++;\nconst {tea,coffee:c}=unchecked stock();\nreturn match (s) {\nx if unchecked x.counts.tea>1 -> unchecked m[\"a\"].x[k]+5,\n_ -> (unchecked m[\"a\"])+5,\n};\n}\n}\n";
+        let want = "module M {\n    function f(m: map<string, int>, s: Shop): int {\n        unchecked m[\"a\"] += 1;\n        unchecked s.counts.tea ??= 0;\n        unchecked m[\"b\"]++;\n        const {tea, coffee: c} = unchecked stock();\n        return match (s) {\n            x if unchecked x.counts.tea > 1 -> unchecked m[\"a\"].x[k] + 5,\n            _ -> (unchecked m[\"a\"]) + 5,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn fallback_assignments() {
+        let src = "module M {\nfunction f(p:int|#none,u:User):int{\nlet port=p;\nport??=80;\nu.visits ??=0;\nlet m = {};\nm[\"a\"]??=1;\nreturn port;\n}\n}\n";
+        let want = "module M {\n    function f(p: int | #none, u: User): int {\n        let port = p;\n        port ??= 80;\n        u.visits ??= 0;\n        let m = {};\n        m[\"a\"] ??= 1;\n        return port;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn fallbacks() {
+        let src = "module M {\n    function f(user: string | #none): string {\n        const a = user ?? \"guest\";\n        const b = #ok ?? 1;\n        const c = (g()?)?;\n        const d = x ?? y ?? raise \"no\";\n        return f(a)? ? a : leap_year?(b);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        let messy = src.replace("user ?? ", "user??").replace("#ok ?? 1", "#ok??1").replace("x ?? y", "x?? y");
+        assert_eq!(format(&messy).unwrap(), src);
     }
 }

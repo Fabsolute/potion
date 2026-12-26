@@ -1,0 +1,4 @@
+sealed: hello ada, admin: true
+changed: please log in
+forged: please log in
+no cookie: please log in

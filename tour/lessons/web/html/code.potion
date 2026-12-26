@@ -1,0 +1,26 @@
+struct Tea(name: string, price: int);
+
+module Main {
+    function layout(title: string, body: Html): Html -> html"""
+        <!doctype html>
+        <html lang="en">
+          <head><title>${title}</title></head>
+          <body>
+            ${body}
+          </body>
+        </html>
+        """;
+
+    function row(tea: Tea): Html -> html"<li>${tea.name}: ${tea.price} kr</li>";
+
+    function shop(teas: list<Tea>): Html {
+        return layout("Tea & more", html"""
+            ${teas == [] ? html"<p>No tea today.</p>" : #none}
+            <ul>${[tea in teas -> row(tea)]}</ul>
+            """);
+    }
+
+    export function main() {
+        IO.println(Html.to_string(shop([Tea("Earl Grey", 45), Tea("<b>Green</b>", 30)])));
+    }
+}

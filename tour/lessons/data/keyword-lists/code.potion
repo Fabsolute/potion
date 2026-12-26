@@ -2,8 +2,8 @@ module Main {
     type Options = [port: int, name: string, #inet];
 
     function describe(options: Options): string {
-        const port = Keyword.get(options, #port) |> Option.unwrap_or(80);
-        const name = Keyword.get(options, #name) |> Option.unwrap_or("a shop");
+        const port = Keyword.get(options, #port) ?? 80;
+        const name = Keyword.get(options, #name) ?? "a shop";
         const network = Keyword.has(options, #inet) ? "IPv4" : "any network";
         return "${name} on port ${port}, ${network}";
     }

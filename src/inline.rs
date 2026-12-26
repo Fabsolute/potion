@@ -2,16 +2,19 @@
 //! itself is not compiled.
 //!
 //! After type checking, each call `f(a, b)` of an inline function becomes the
-//! body applied on the spot, `(fun(X, Y) -> Body end)(A, B)`. That keeps the
-//! meaning of an ordinary call: the arguments are evaluated once and in order,
-//! names in the body cannot clash with names at the call site, and `return`
-//! and `?` leave only the inlined body. The Erlang compiler turns such an
-//! applied fun into plain code, so no fun is built at run time.
+//! body applied on the spot: a call of a lambda, `((x, y) => { body })(a, b)`.
+//! That keeps the meaning of an ordinary call: the arguments are evaluated
+//! once and in order, names in the body cannot clash with names at the call
+//! site, and `return` and `?` leave only the inlined body. The code generator
+//! writes the body in place of such a call (`FnGen::in_place`), with no fun.
+//!
+//! The body gets the position of the call: it may come from another file, and
+//! a stack trace names the function that made the call.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::error::CompileError;
+use crate::error::{CompileError, Span};
 
 type Key = (String, String);
 
@@ -43,7 +46,7 @@ pub fn expand(mut modules: Vec<&mut Module>) -> Result<(), (usize, CompileError)
         }
     }
 
-    let mut ex = Expander { inline: &inline, done: HashMap::new(), stack: Vec::new() };
+    let mut ex = Expander { inline: &inline, done: HashMap::new(), stack: Vec::new(), receives: 0, generic: 0 };
     for key in &keys {
         let i = inline[*key].0;
         ex.body(key).map_err(|e| (i, e))?;
@@ -95,8 +98,8 @@ fn check_reachable(
 }
 
 /// Calls of functions of `module` in a statement, with their positions.
-fn local_calls(s: &Stmt, module: &str, out: &mut Vec<(String, crate::error::Span)>) {
-    fn expr(e: &Expr, module: &str, out: &mut Vec<(String, crate::error::Span)>) {
+fn local_calls(s: &Stmt, module: &str, out: &mut Vec<(String, Span)>) {
+    fn expr(e: &Expr, module: &str, out: &mut Vec<(String, Span)>) {
         match &e.kind {
             ExprKind::Call(name, _) => out.push((name.clone(), e.span)),
             ExprKind::RemoteCall(m, name, _) if m == module => out.push((name.clone(), e.span)),
@@ -115,6 +118,10 @@ struct Expander<'a> {
     done: HashMap<Key, Vec<Stmt>>,
     /// The inline functions being expanded, to find recursion.
     stack: Vec<Key>,
+    /// How many `receive`s with `after` were copied (see `respan`).
+    receives: usize,
+    /// How many bodies of generic functions were copied.
+    generic: usize,
 }
 
 impl Expander<'_> {
@@ -174,7 +181,19 @@ impl Expander<'_> {
         if key.0 != module {
             qualify(&mut body, &key.0);
         }
-        let f = &self.inline[&key].1;
+        respan(&mut body, e.span, &mut self.receives);
+        let mut f = self.inline[&key].1.clone();
+        // In Rust each copy of a generic body has types of its own: its `T`
+        // is not the `T` of the function around the call.
+        if f.portable && !f.type_params.is_empty() {
+            self.generic += 1;
+            let own = |v: &str| Some(Type::Var(if f.type_params.iter().any(|p| p == v) { format!("{v}@{}", self.generic) } else { v.to_string() }));
+            let rename = |t: &Type| t.subst(&own).unwrap_or_else(|_| t.clone());
+            crate::rustgen::subst_stmts(&mut body, &rename);
+            let (params, ret) = (f.params.iter().map(|p| rename(&p.ty)).collect::<Vec<_>>(), rename(&f.ret));
+            f.params.iter_mut().zip(params).for_each(|(p, t)| p.ty = t);
+            f.ret = ret;
+        }
         let args = match &mut e.kind {
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => std::mem::take(args),
             _ => unreachable!(),
@@ -206,4 +225,71 @@ fn qualify(body: &mut [Stmt], module: &str) {
         s.exprs_mut().into_iter().for_each(|e| expr(e, module));
         s.blocks_mut().into_iter().for_each(|b| qualify(b, module));
     }
+}
+
+/// Gives a copied body the position `at` of its call. The `after` arm of a
+/// `receive` finds its time by its position, so each copy gets one of its own
+/// (a column no source has).
+fn respan(body: &mut [Stmt], at: Span, receives: &mut usize) {
+    fn pattern(p: &mut Pattern, at: Span, after: Span) {
+        match p {
+            Pattern::After(s) => *s = after,
+            Pattern::Name(_, s)
+            | Pattern::Tuple(_, s)
+            | Pattern::Map(_, _, s)
+            | Pattern::List(_, _, s)
+            | Pattern::Typed(_, _, s)
+            | Pattern::Range(_, _, s)
+            | Pattern::Prefix(_, _, s)
+            | Pattern::Bytes(_, s)
+            | Pattern::As(_, _, s)
+            | Pattern::Or(_, s)
+            | Pattern::Struct(_, _, s) => *s = at,
+            Pattern::Literal(e) => e.span = at,
+            Pattern::Equal(_) | Pattern::Skip => {}
+        }
+        p.children_mut().into_iter().for_each(|p| pattern(p, at, after));
+    }
+    fn expr(e: &mut Expr, at: Span, receives: &mut usize) {
+        e.span = at;
+        let mut after = at;
+        match &mut e.kind {
+            ExprKind::Match(value, arms) => {
+                if matches!(value.kind, ExprKind::Receive(Some(_))) {
+                    *receives += 1;
+                    after.col = 1_000_000 + *receives;
+                }
+                arms.iter_mut().for_each(|a| pattern(&mut a.pattern, at, after));
+            }
+            ExprKind::For(f) => {
+                for s in &mut f.sources {
+                    s.span = at;
+                    pattern(&mut s.pattern, at, at);
+                }
+            }
+            _ => {}
+        }
+        e.children_mut().into_iter().for_each(|c| expr(c, at, receives));
+        e.blocks_mut().into_iter().for_each(|b| stmts(b, at, receives));
+        if let ExprKind::Match(value, _) = &mut e.kind {
+            if let ExprKind::Receive(Some(time)) = &mut value.kind {
+                time.span = after;
+            }
+        }
+    }
+    fn stmts(body: &mut [Stmt], at: Span, receives: &mut usize) {
+        for s in body {
+            match s {
+                Stmt::LetPattern { pattern: p, .. }
+                | Stmt::IfLet { pattern: p, .. }
+                | Stmt::Assert { pattern: Some(p), .. }
+                | Stmt::While { pattern: Some(p), .. } => pattern(p, at, at),
+                _ => {}
+            }
+            *s.span_mut() = at;
+            s.exprs_mut().into_iter().for_each(|e| expr(e, at, receives));
+            s.own_blocks_mut().into_iter().for_each(|b| stmts(b, at, receives));
+        }
+    }
+    stmts(body, at, receives);
 }

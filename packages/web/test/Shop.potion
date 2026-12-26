@@ -1,0 +1,28 @@
+use Web;
+
+/// What the tests keep in a sealed cookie.
+struct Cart(items: list<int> = [], note: string = "");
+
+/// Another type than `Cart`.
+struct Other(name: string);
+
+/// A site that sets cookies.
+module Shop {
+    export function cart(secrets: list<string> = ["a secret of thirty-two characters!"], max_age: Duration = Duration(days: 14)): SealedCookie<Cart> {
+        return SealedCookie<Cart>("cart", secrets, max_age);
+    }
+
+    export function handler(req: Request): Http.Reply {
+        return match ((req.method, req.path)) {
+            ("GET", ["theme"]) -> Http.text(Http.cookie(req, "theme") ?? "none"),
+            ("POST", ["theme"]) -> Http.redirect("/theme")
+                .with_cookie(Cookie("theme", req.body, max_age: Ok(Duration(days: 365))))
+                .with_cookie(cart().cookie(Cart([1, 2]))),
+            ("GET", ["cart"]) -> Http.json((cart().read(req) ?? Cart()).items),
+            ("GET", ["forget"]) -> Http.text("ok").without_cookie("theme").without_cookie("cart"),
+            ("GET", ["big"]) -> Http.text("ok").with_cookie(Cookie("big", String.join([_ in 1..500 -> "0123456789"], ""))),
+            ("GET", ["framed"]) -> Http.text("ok").with_cookie(Cookie("framed", "1", same_site: #none)),
+            _ -> Http.not_found(),
+        };
+    }
+}

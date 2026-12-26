@@ -128,10 +128,10 @@
 [
   "+" "-" "*" "/" "%"
   "==" "!=" "<" "<=" ">" ">="
-  "&&" "||" "|>" "!" "="
+  "&&" "||" "|>" "??" "!" "="
   "+=" "-=" "*=" "/=" "++" "--"
   "&" "|" "^" "~" "<<" ">>"
-  "&=" "|=" "^=" "<<=" ">>="
+  "&=" "|=" "^=" "<<=" ">>=" "??="
 ] @operator
 
 ; `[n in xs -> n * 2]`
@@ -142,6 +142,23 @@
 (generic_type ["<" ">"] @punctuation.bracket)
 ; (after the brackets, so the closing `}` matches the `${`)
 (interpolation "${" @punctuation.special "}" @punctuation.special)
+
+; `"""..."""`, `sql"""..."""`, `html"""..."""`
+(string "\"\"\"" @string)
+(sql_literal "\"\"\"" @string)
+; `html"..."`: HTML, coloured as in an HTML file (after the operators, so
+; that `<`, `>` and `=` in a tag are HTML's)
+(html_open) @string
+(html_literal ["\"" "\"\"\""] @string)
+(html_tag ["<" "</" ">" "/>"] @punctuation.bracket)
+(html_tag_name) @tag
+(html_attribute_name) @attribute
+(html_attribute "=" @punctuation.delimiter)
+(html_attribute_value) @string
+(html_value_text) @string
+(html_entity) @string.special
+(html_comment) @comment
+(html_doctype) @tag.doctype
 ["," ";" ":" "."] @punctuation.delimiter
 
 
@@ -293,3 +310,13 @@
   (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
 (const_declaration name: (identifier) @constant)
 (constant_pattern name: (identifier) @constant)
+((field_name) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+; (but a module or a type in capitals stays one: `IO.puts`, `: URI`)
+(remote_function module: (identifier) @type)
+(constant_pattern module: (identifier) @type)
+(type (identifier) @type)
+(path (identifier) @type)
+(module_declaration name: (identifier) @type)
+(extern_module name: (identifier) @type)
+(struct_declaration name: (identifier) @type)

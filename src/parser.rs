@@ -80,7 +80,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 20] = [
+pub const NATIVE_TYPES: [(&str, usize); 21] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -96,6 +96,7 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("ref", 1),
     ("Topic", 2),
     ("Sql", 0),
+    ("Html", 0),
     ("regex", 0),
     ("unknown", 0),
     ("stream", 1),
@@ -118,7 +119,7 @@ pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
-pub const NATIVE_SIGILS: [(&str, &str); 2] = [("r", "regex"), ("sql", "Sql")];
+pub const NATIVE_SIGILS: [(&str, &str); 3] = [("r", "regex"), ("sql", "Sql"), ("html", "Html")];
 
 /// The error for a sigil declared outside lib/Core.potion.
 const ONLY_BUILT_IN_SIGILS: &str =
@@ -667,10 +668,12 @@ fn arrow_stmt(value: Expr, ret: &Type) -> Stmt {
     }
 }
 
-/// The place of an `==x` pattern inside `p`, if any.
+/// The place of an `==x` pattern inside `p`, if any (not of a constant,
+/// `Files.READ`, which is a path).
 fn equal_in(p: &Pattern) -> Option<Span> {
     match p {
-        Pattern::Equal(e) => Some(e.span),
+        Pattern::Equal(e) if matches!(e.kind, ExprKind::Var(_)) => Some(e.span),
+        Pattern::Struct(_, fields, _) => fields.iter().find_map(|(_, p)| equal_in(p)),
         Pattern::Tuple(ps, _) | Pattern::Or(ps, _) => ps.iter().find_map(equal_in),
         Pattern::List(ps, rest, _) => ps.iter().chain(rest.as_deref()).find_map(equal_in),
         Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).find_map(equal_in),
@@ -1269,6 +1272,7 @@ impl Parser {
                 | Tok::Str(_)
                 | Tok::Template(_)
                 | Tok::Sql(_)
+                | Tok::Html(_)
                 | Tok::Unchecked
                 | Tok::True
                 | Tok::False
@@ -1512,7 +1516,7 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(CompileError::new(format!("an interface name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
         }
-        let type_params = self.type_params()?;
+        let (type_params, type_defaults) = self.type_params_with_defaults()?;
         if *self.peek() != Tok::For {
             return Err(self.unexpected(&format!("`for` and the name of the implementing type, as in `interface {name} for T {{ ... }}`")));
         }
@@ -1587,6 +1591,7 @@ impl Parser {
         let mut m = self.bodyless_struct(name, span, None, type_params)?;
         m.functions = functions;
         m.natives = natives;
+        m.type_defaults = type_defaults;
         m.interface = Some(InterfaceDecl { target, server });
         Ok(m)
     }
@@ -2922,7 +2927,7 @@ impl Parser {
         let bounds = std::mem::take(&mut self.bounds);
         if defaults.iter().any(Option::is_some) {
             return Err(CompileError::new(
-                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                "only the type parameters of a `type`, a `struct` or an `interface` have defaults; a function's are inferred from its arguments",
                 self.tokens[at].span,
             ));
         }
@@ -3331,7 +3336,7 @@ impl Parser {
         if defaults.iter().any(Option::is_some) {
             let span = self.tokens[at].span;
             return Err(CompileError::new(
-                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                "only the type parameters of a `type`, a `struct` or an `interface` have defaults; a function's are inferred from its arguments",
                 span,
             ));
         }
@@ -3823,6 +3828,13 @@ impl Parser {
                 self.expect(Tok::Semi)?;
                 Ok(if w == "break" { Stmt::Break { label, span } } else { Stmt::Continue { label, span } })
             }
+            // `port ??= 80;`
+            Tok::Ident(_) if self.fill_at(1) => {
+                let target = self.unary()?;
+                let stmt = self.assign_to(target, span)?;
+                self.expect(Tok::Semi)?;
+                Ok(stmt)
+            }
             // `total = total + n;`, `total += n;`, `i++;`
             Tok::Ident(_) if self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some() => {
                 let stmt = self.assignment()?;
@@ -3844,7 +3856,7 @@ impl Parser {
                 let expr = self.expr();
                 self.assign_at = saved;
                 let expr = expr?;
-                if *self.peek() == Tok::Assign || self.compound_at(0).is_some() {
+                if *self.peek() == Tok::Assign || self.compound_at(0).is_some() || self.fill_at(0) {
                     let s = self.assign_to(expr, span)?;
                     self.expect(Tok::Semi)?;
                     return Ok(s);
@@ -3854,6 +3866,10 @@ impl Parser {
                         "`c ? a : b` gives a value, and this one is not used: for statements, write `if (c) { ... } else { ... }`",
                         expr.span,
                     ));
+                }
+                // (`check(x) ?? raise "...";` is a statement.)
+                if matches!(&expr.kind, ExprKind::Default(_, b) if !b.raises()) {
+                    return Err(CompileError::new("`a ?? b` gives a value, and this one is not used", expr.span));
                 }
                 // A `receive` statement, like `match`, needs no `;`; nor a
                 // `spawn { ... }`.
@@ -3897,6 +3913,13 @@ impl Parser {
         }
     }
 
+    /// Whether `??=` (`??` and `=`, with nothing between) starts `k` tokens
+    /// ahead.
+    fn fill_at(&self, k: usize) -> bool {
+        let (Some(a), Some(b)) = (self.tokens.get(self.pos + k), self.tokens.get(self.pos + k + 1)) else { return false };
+        a.tok == Tok::Default && b.tok == Tok::Assign && b.span.line == a.span.line && b.span.col == a.span.col + 2
+    }
+
     /// `x = value`, `x += value` (`x = x + value`), `x++` (`x = x + 1`),
     /// without the `;`.
     fn assignment(&mut self) -> Result<Stmt> {
@@ -3921,12 +3944,20 @@ impl Parser {
     /// variable gets a copy with that part changed, `user = {...user, age:
     /// 37}`. Keys that are not a literal or a variable are taken once,
     /// before anything else (`m[next()] += cost()` calls `next` once).
+    /// Also `x ??= value` for a variable or a part of one: `if (x == #none)
+    /// { x = value; }`.
     fn assign_to(&mut self, target: Expr, span: Span) -> Result<Stmt> {
         let compound = self.compound_at(0);
+        let fill = self.fill_at(0);
         self.advance();
-        if compound.is_some() {
+        if compound.is_some() || fill {
             self.advance();
         }
+        // `unchecked m[key] += 1;`: the keys read on the way need not be known.
+        let (target, unchecked) = match target.kind {
+            ExprKind::Unchecked(inner, _) => (*inner, true),
+            _ => (target, false),
+        };
         // The path, from the variable out.
         let mut steps: Vec<(Expr, bool)> = Vec::new();
         let mut cur = &target;
@@ -3940,7 +3971,7 @@ impl Parser {
                     steps.push(((**key).clone(), false));
                     cur = base;
                 }
-                ExprKind::Var(n) if !steps.is_empty() => break n.clone(),
+                ExprKind::Var(n) if fill || !steps.is_empty() => break n.clone(),
                 _ if steps.is_empty() => {
                     return Err(CompileError::new("only a variable, or a field or key of one, can be assigned, as in `total = total + n;` or `user.age = 37;`", span));
                 }
@@ -3957,6 +3988,9 @@ impl Parser {
             Some((_, false)) => Expr::new(ExprKind::Int("1".into()), span),
             _ => self.expr()?,
         };
+        if unchecked && compound.is_none() && !fill && steps.len() < 2 {
+            return Err(CompileError::new("this assignment reads no key, it sets one: leave out `unchecked`", span));
+        }
         // Keys that could do something, or cost something, are named first.
         let mut lets: Vec<(String, Expr)> = Vec::new();
         for (k, _) in steps.iter_mut() {
@@ -3969,14 +4003,18 @@ impl Parser {
         }
         // The reads along the path: `user`, `user.address`, ...
         let mut reads = vec![Expr::new(ExprKind::Var(name.clone()), target.span)];
-        for (k, field) in &steps {
+        let last = if compound.is_some() || fill { steps.len() } else { steps.len().saturating_sub(1) };
+        for (i, (k, field)) in steps.iter().enumerate() {
             let prev = reads.last().unwrap().clone();
             let read = match &k.kind {
                 ExprKind::Atom(f) if *field => ExprKind::Field(Box::new(prev), f.clone()),
                 _ => ExprKind::Index(Box::new(prev), Box::new(k.clone())),
             };
-            reads.push(Expr::new(read, k.span));
+            let read = Expr::new(read, k.span);
+            reads.push(if unchecked { Expr::new(ExprKind::Unchecked(Box::new(read), i + 1 == last), k.span) } else { read });
         }
+        let read = reads.last().unwrap().clone();
+        let path = !steps.is_empty();
         let mut value = match compound {
             Some((op, _)) => Expr::new(ExprKind::Binary(op, Box::new(reads.pop().unwrap()), Box::new(rhs)), span),
             None => {
@@ -3984,9 +4022,23 @@ impl Parser {
                 rhs
             }
         };
-        for ((k, _), base) in steps.into_iter().zip(reads).rev() {
+        // `port ??= raise "no port";`
+        let raises = fill && value.raises();
+        for ((k, _), base) in steps.into_iter().zip(reads).rev().filter(|_| !raises) {
             let at = k.span;
             value = Expr::new(ExprKind::MapUpdate(Box::new(base), vec![(k, value)]), at);
+        }
+        if fill {
+            let none = Expr::new(ExprKind::Atom("none".into()), span);
+            let cond = Expr::new(ExprKind::Binary(BinOp::Eq, Box::new(read), Box::new(none)), span);
+            let then = if raises { Stmt::Expr { expr: value, span } } else { Stmt::Assign { name, value, span, path } };
+            let mut stmt = Stmt::If { cond, then_body: vec![then], else_body: None, fill: true, span };
+            for (tmp, key) in lets.into_iter().rev() {
+                let at = key.span;
+                let arm = MatchArm { pattern: Pattern::Name(tmp, at), assignable: false, guard: None, body: ArmBody::Block(vec![stmt]), span: at };
+                stmt = Stmt::Expr { expr: Expr::new(ExprKind::Match(Box::new(key), vec![arm]), at), span };
+            }
+            return Ok(stmt);
         }
         for (tmp, key) in lets.into_iter().rev() {
             let at = key.span;
@@ -4207,6 +4259,7 @@ impl Parser {
                 self.span(),
             )),
             Tok::Sql(_) => Err(CompileError::new("a `sql\"...\"` query is not a pattern", self.span())),
+            Tok::Html(_) => Err(CompileError::new("`html\"...\"` is not a pattern", self.span())),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
                 // `Files.READ`, `MIN..MAX`: constants, compared with their
@@ -4401,7 +4454,7 @@ impl Parser {
         self.head_close("if")?;
         let then_body = self.block()?;
         let else_body = self.else_part()?;
-        Ok(Stmt::If { cond, then_body, else_body, span })
+        Ok(Stmt::If { cond, then_body, else_body, fill: false, span })
     }
 
     /// `idle_timeout 600_000` after a supervisor's entry, if there.
@@ -4555,7 +4608,7 @@ impl Parser {
         // A value right after the `?` cannot follow `value?`: the
         // conditional was meant, and its error is the one to report.
         let meant = match self.peek() {
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Unchecked | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Html(_) | Tok::Unchecked | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
             Tok::Ident(w) => w != "as",
             _ => false,
         };
@@ -4575,7 +4628,7 @@ impl Parser {
     fn binop_here(&self) -> Option<(BinOp, u8, usize)> {
         let shift = |op: BinOp, pair: &[Tok]| {
             let (Some(a), Some(b)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) else { return None };
-            (pair.contains(&b.tok) && b.span.line == a.span.line && b.span.col == a.span.col + 1).then_some((op, 9, 2))
+            (pair.contains(&b.tok) && b.span.line == a.span.line && b.span.col == a.span.col + 1).then_some((op, 10, 2))
         };
         Some(match self.peek() {
             Tok::OrOr => (BinOp::Or, 1, 1),
@@ -4586,23 +4639,49 @@ impl Parser {
             Tok::Le => (BinOp::Le, 4, 1),
             Tok::Gt => shift(BinOp::Shr, &[Tok::Gt, Tok::Ge]).unwrap_or((BinOp::Gt, 4, 1)),
             Tok::Ge => (BinOp::Ge, 4, 1),
-            Tok::Pipe => (BinOp::BitOr, 6, 1),
-            Tok::Caret => (BinOp::BitXor, 7, 1),
-            Tok::Amp => (BinOp::BitAnd, 8, 1),
-            Tok::Plus => (BinOp::Add, 10, 1),
-            Tok::Minus => (BinOp::Sub, 10, 1),
-            Tok::Star => (BinOp::Mul, 11, 1),
-            Tok::Slash => (BinOp::Div, 11, 1),
-            Tok::Percent => (BinOp::Rem, 11, 1),
+            Tok::Pipe => (BinOp::BitOr, 7, 1),
+            Tok::Caret => (BinOp::BitXor, 8, 1),
+            Tok::Amp => (BinOp::BitAnd, 9, 1),
+            Tok::Plus => (BinOp::Add, 11, 1),
+            Tok::Minus => (BinOp::Sub, 11, 1),
+            Tok::Star => (BinOp::Mul, 12, 1),
+            Tok::Slash => (BinOp::Div, 12, 1),
+            Tok::Percent => (BinOp::Rem, 12, 1),
             _ => return None,
         })
     }
 
-    /// `|>` binds looser than the bit operators (`|` 6, `^` 7, `&` 8,
-    /// `<< >>` 9) and `+`, and tighter than comparisons.
-    const PIPE_PREC: u8 = 5;
+    /// `|>` binds looser than the bit operators (`|` 7, `^` 8, `&` 9,
+    /// `<< >>` 10) and `+`, and tighter than `??`.
+    const PIPE_PREC: u8 = 6;
+    /// `??` binds tighter than comparisons.
+    const DEFAULT_PREC: u8 = 5;
 
-    /// Precedence climbing; all binary operators are left-associative.
+    /// The error of a `user.age += 1` or `n++` used as a value. (Apart from
+    /// [`Self::binary`], whose calls nest deeply: it keeps that one's frame small.)
+    fn compound_value(&self, lhs: &Expr, takes: bool, op: BinOp) -> CompileError {
+        fn show(e: &Expr) -> Option<String> {
+            match &e.kind {
+                ExprKind::Var(n) => Some(n.clone()),
+                ExprKind::Field(b, f) => Some(format!("{}.{f}", show(b)?)),
+                ExprKind::Index(b, _) => Some(format!("{}[...]", show(b)?)),
+                _ => None,
+            }
+        }
+        let shown = show(lhs).unwrap_or_else(|| "x".to_string());
+        let (form, example) = match (takes, op) {
+            (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
+            (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
+            (false, _) => (format!("`{shown}--`"), format!("`{shown}--;`")),
+        };
+        CompileError::new(
+            format!("{form} gives no value: write it as a statement of its own, {example}, and use `{shown}` after it"),
+            self.span(),
+        )
+    }
+
+    /// Precedence climbing; all binary operators but `??` are
+    /// left-associative.
     fn binary(&mut self, min_prec: u8) -> Result<Expr> {
         let mut lhs = self.unary()?;
         loop {
@@ -4613,33 +4692,24 @@ impl Parser {
                 lhs = Expr::new(ExprKind::Pipe(Box::new(lhs), Box::new(rhs)), span);
                 continue;
             }
+            if *self.peek() == Tok::Default && Self::DEFAULT_PREC >= min_prec {
+                // `user.email ??= "none";`: an assignment statement.
+                if self.assign_at == Some(lhs.span) && self.fill_at(0) {
+                    break;
+                }
+                lhs = self.default_expr(lhs)?;
+                continue;
+            }
             let Some((op, prec, len)) = self.binop_here() else { break };
             if prec < min_prec {
                 break;
             }
             if let Some((_, takes)) = self.compound_at(0) {
                 // `user.age += 1;`: an assignment statement.
-                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) && self.assign_at == Some(lhs.span) {
+                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unchecked(..)) && self.assign_at == Some(lhs.span) {
                     break;
                 }
-                fn show(e: &Expr) -> Option<String> {
-                    match &e.kind {
-                        ExprKind::Var(n) => Some(n.clone()),
-                        ExprKind::Field(b, f) => Some(format!("{}.{f}", show(b)?)),
-                        ExprKind::Index(b, _) => Some(format!("{}[...]", show(b)?)),
-                        _ => None,
-                    }
-                }
-                let shown = show(&lhs).unwrap_or_else(|| "x".to_string());
-                let (form, example) = match (takes, op) {
-                    (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
-                    (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
-                    (false, _) => (format!("`{shown}--`"), format!("`{shown}--;`")),
-                };
-                return Err(CompileError::new(
-                    format!("{form} gives no value: write it as a statement of its own, {example}, and use `{shown}` after it"),
-                    self.span(),
-                ));
+                return Err(self.compound_value(&lhs, takes, op));
             }
             for _ in 0..len {
                 self.advance();
@@ -4649,6 +4719,51 @@ impl Parser {
             lhs = Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
+    }
+
+    /// `a ?? b`, at the `??`. Its right side is one operand or another `??`:
+    /// `count ?? 0 + 1` could be meant both ways.
+    fn default_expr(&mut self, lhs: Expr) -> Result<Expr> {
+        let at = self.advance().span;
+        match self.peek() {
+            Tok::Assign => {
+                let x = lhs.written().unwrap_or_else(|| "x".to_string());
+                return Err(CompileError::new(format!("`??=` gives no value: write it as a statement of its own, `{x} ??= ...;`, and use `{x}` after it"), at));
+            }
+            Tok::Return => {
+                return Err(CompileError::new(
+                    "the right side of `??` is a value (or `raise \"...\"`): to leave the function, write `let Ok(x) = ... else { return ...; };`",
+                    self.span(),
+                ))
+            }
+            Tok::Semi | Tok::Comma | Tok::Colon | Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Dot | Tok::Question | Tok::Default | Tok::PipeGt | Tok::Eof => {
+                let x = lhs.written().unwrap_or_else(|| "f()".to_string());
+                return Err(CompileError::new(format!("`??` needs a value after it, the one to use when there is none on its left: `{x} ?? 0` (to unwrap twice, write `({x}?)?`)"), at));
+            }
+            _ => {}
+        }
+        let mut rhs = self.unary()?;
+        if *self.peek() == Tok::Default {
+            rhs = self.default_expr(rhs)?;
+        }
+        let (op, len) = match self.binop_here() {
+            _ if *self.peek() == Tok::PipeGt => ("|>".to_string(), 1),
+            Some((op, prec, len)) if prec > Self::DEFAULT_PREC && self.compound_at(0).is_none() => (op.to_string(), len),
+            _ => {
+                let span = lhs.span;
+                return Ok(Expr::new(ExprKind::Default(Box::new(lhs), Box::new(rhs)), span));
+            }
+        };
+        let after = self.span();
+        for _ in 0..len {
+            self.advance();
+        }
+        let last = self.unary().ok().and_then(|e| e.written());
+        let (a, b, c) = match (lhs.written(), rhs.written(), last) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => ("a".to_string(), "b".to_string(), if op == "|>" { "f()" } else { "c" }.to_string()),
+        };
+        Err(CompileError::new(format!("`{op}` after `??` needs parentheses: write `({a} ?? {b}) {op} {c}` or `{a} ?? ({b} {op} {c})`"), after))
     }
 
     fn unary(&mut self) -> Result<Expr> {
@@ -5179,16 +5294,16 @@ impl Parser {
         }
     }
 
-    /// `unchecked sql"..."` (kept out of `primary`, whose stack frame every
+    /// `unchecked sql"..."`, `unchecked m[key]` (kept out of `primary`, whose stack frame every
     /// level of a nested expression pays for).
     #[inline(never)]
     fn unchecked_sql(&mut self, span: Span) -> Result<Expr> {
         self.advance();
         if !matches!(self.peek(), Tok::Sql(_)) {
-            return Err(CompileError::new(
-                "`unchecked` goes before a `sql\"...\"` query, which is then not checked against the schema (or before an extern function)",
-                span,
-            ));
+            // The value and the fields, keys and calls after it; `?` and
+            // operators are outside.
+            let e = self.unary_with(false)?;
+            return Ok(Expr::new(ExprKind::Unchecked(Box::new(e), true), span));
         }
         let mut e = self.primary()?;
         if let ExprKind::Sql(lit) = &mut e.kind {
@@ -5196,6 +5311,27 @@ impl Parser {
         }
         e.span = span;
         Ok(e)
+    }
+
+    /// `html"..."` (kept out of `primary` too).
+    #[inline(never)]
+    fn html(&mut self, parts: Vec<SqlPart>, span: Span) -> Result<Expr> {
+        self.advance();
+        let mut pieces = Vec::new();
+        for part in parts {
+            pieces.push(match part {
+                SqlPart::Text(t, at) => HtmlPiece::Text(t, at),
+                SqlPart::Code(tokens, at) => {
+                    let mut inner = Parser::new(tokens, self.in_server);
+                    let value = inner.expr()?;
+                    if *inner.peek() != Tok::Eof {
+                        return Err(inner.unexpected("`}` to end the value in `${...}`"));
+                    }
+                    HtmlPiece::Value { value, at, place: None }
+                }
+            });
+        }
+        Ok(Expr::new(ExprKind::Html(HtmlLit { pieces, checked: false }), span))
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -5230,6 +5366,7 @@ impl Parser {
                 Ok(Expr::new(ExprKind::Regex(pattern, flags), span))
             }
             Tok::Unchecked => self.unchecked_sql(span),
+            Tok::Html(parts) => self.html(parts, span),
             Tok::Sql(parts) => {
                 self.advance();
                 let mut pieces = Vec::new();
@@ -5595,8 +5732,8 @@ mod tests {
         assert_eq!(show(&e), "(c ? unchecked sql\"set ${x}\" : sql\"\")");
         let ExprKind::Cond(_, yes, no) = &e.kind else { panic!("{e:?}") };
         assert!(matches!(&yes.kind, ExprKind::Sql(SqlLit { unchecked: true, .. })) && matches!(&no.kind, ExprKind::Sql(SqlLit { unchecked: false, .. })));
-        let err = parse(lex("module M { function f(): int { return unchecked 1; } }").unwrap()).unwrap_err();
-        assert!(err.message.contains("`unchecked` goes before a `sql\"...\"` query"), "{}", err.message);
+        let err = parse(lex("module M { function f(): int { return unchecked; } }").unwrap()).unwrap_err();
+        assert!(err.message.contains("expected an expression"), "{}", err.message);
     }
 
     #[test]
@@ -5637,6 +5774,7 @@ mod tests {
             ExprKind::Atom(a) => format!("#{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
+            ExprKind::Html(lit) => format!("html({} parts)", lit.pieces.len()),
             ExprKind::Sql(lit) => format!(
                 "{}sql\"{}\"",
                 if lit.unchecked { "unchecked " } else { "" },
@@ -5663,6 +5801,7 @@ mod tests {
             ExprKind::AsConst(n) => format!("{n} as const"),
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::TryCatch(a) => format!("try {}", show(a)),
+            ExprKind::Unchecked(a, _) => format!("unchecked {}", show(a)),
             ExprKind::Raise(a) => format!("raise {}", show(a)),
             ExprKind::Bytes(segs) => format!("bytes[{}]", segs.iter().map(|s| show(&s.value)).collect::<Vec<_>>().join(", ")),
             ExprKind::Template(pieces) => pieces
@@ -5680,6 +5819,7 @@ mod tests {
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Pipe(a, b) => format!("({} |> {})", show(a), show(b)),
             ExprKind::Cond(c, a, b) => format!("({} ? {} : {})", show(c), show(a), show(b)),
+            ExprKind::Default(a, b) => format!("({} ?? {})", show(a), show(b)),
             ExprKind::Placeholder => "_".into(),
             ExprKind::NamedArg(n, v) => format!("{n}: {}", show(v)),
             ExprKind::MethodCall(r, f, args) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),

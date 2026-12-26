@@ -1,9 +1,7 @@
 module Main {
     function port(): int {
-        return match (Env.get("PORT")) {
-            Ok(text) -> Int.parse(text) |> Option.unwrap_or(8080),
-            #none -> 8080,
-        };
+        const text = Env.get("PORT") ?? "8080";
+        return Int.parse(text) ?? raise "PORT is not a number: ${text}";
     }
 
     export function main(): (int, Result<string, Failure>) {

@@ -48,7 +48,8 @@ pure module Geometry {          // every function of the module is pure
   functions of other modules. Other functions may call anything.
 - Pure functions use numbers (see
   [`int` in pure functions](#int-in-pure-functions)), booleans, atoms,
-  strings, bytes, tuples, unions, structs, lists, loops, `match` and the lib functions
+  strings, bytes, tuples, unions, structs, lists, functions as values,
+  loops, `match` and the lib functions
   marked `portable`. The table below lists what works.
 - An error says whether something can come later ("cannot use X in a pure
   function yet") or never will ("X can never be used in a pure function:
@@ -75,19 +76,20 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`#ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | maps, interfaces, streams (`stream<T>`), structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, `task<T>`, `Sql`, extern types |
-| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
-| Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`#ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types, [function types](#lambdas-and-function-values), [streams](#streams) (`stream<T>`) | maps, interfaces (`Iterable<T>` too), structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, `task<T>`, `Sql`, extern types, function types with `...` |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)` over a list, a stream or a struct with a pure `iterate`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
+| Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` and `a ?? b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments, lambdas, functions as values, `\|>` with a lambda, generic functions | `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, constraints on type parameters (`T: number`) | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
 | Lib `Math` | all functions: `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`; the constant PI too | | |
-| Lib `Option` | `unwrap_or` | `map` | |
-| Lib `Result` | `unwrap_or` | `map`, `map_error` | |
-| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map`, `sum` | |
+| Lib `Option` | `unwrap_or`, `map` | | |
+| Lib `Result` | `unwrap_or`, `map`, `map_error` | | |
+| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | `sum` | |
 | Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
+| Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
 | Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
-| Lib, other | | `Map`, `Atom`, `Keyword`, `Stream`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
+| Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
@@ -117,18 +119,16 @@ module Impure {
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
-  the keys `@Json.name("...")` gives fields, and the checks of
-  `@Json.min(...)` and the like.
+  the keys `@Json.name("...")` gives fields, the checks of `@Json.min(...)`
+  and the like, and the tags of `Json.Tagged`.
   What they leave to the BEAM copy, which computes again: the length of a
   string that is not ASCII (`@Json.min_length`), a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256
   moves to a dirty scheduler), and a string to write that is not UTF-8 (the
   BEAM raises, as `json:encode` does). Long texts take fuel.
-- A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
-  once for each set of types it is called with.
-- A list is a chain of shared cells in the NIF, like on the BEAM: `[x,
-  ...rest]` and the rest of a list cost nothing, `[...a, ...b]` copies `a`.
+- A list in the NIF is shared, like on the BEAM: `[x, ...rest]` and the
+  rest of a list cost nothing, `[...a, ...b]` copies `a`.
   A `for` over a list that a BEAM copy goes on from (a number left 64 bits)
   gives it the rest of the list, from the round's element on.
 - `List.sort` sorts in the BEAM's term order (numbers by value, then atoms,
@@ -138,7 +138,7 @@ module Impure {
   equal elements in their order. It cannot
   sort lists whose elements hold `atom` values in a pure function yet (an
   atom literal type such as `#ok` is fine); nor can `List.min` and
-  `List.max`, which compare in that order.
+  `List.max`, which compare in that order, nor `List.sort_by` with such keys.
 - `Math` and `Float.round`, `floor` and `ceil` call the same C library
   functions as Erlang's `math` and `round/1`, so they give the same floats,
   and raise `badarith` where the BEAM does (a result that is not finite,
@@ -190,6 +190,169 @@ pure module Loops {
 }
 ```
 
+## Lambdas and function values
+
+```potion
+struct Rule(name: string, test: (int) => bool);
+
+module Rules {
+    export pure function discounted(prices: list<int>, percent: int): list<int> {
+        return List.map(prices, (price) => price - price * percent / 100);
+    }
+
+    pure function multiply_by(by: int): (int) => int -> (x) => x * by;
+
+    export pure function count_if(xs: list<int>, test: (int) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    export pure function report(xs: list<int>): (list<string>, int, list<string>) {
+        const rules = [Rule("small", (x) => x < 10), Rule("positive", is_positive)];
+        return (
+            xs |> List.map(multiply_by(3)) |> List.map(Int.to_string),
+            count_if(xs, is_positive),
+            [rule in rules if List.all(xs, rule.test) -> rule.name],
+        );
+    }
+
+    pure function is_positive(x: int): bool -> x > 0;
+}
+```
+
+- [Lambdas](language.md#lambdas-and-function-types) are written as
+  everywhere. One in a pure function is pure itself: it may only call pure
+  code. It reads the variables around it as usual (`n as const` for one
+  that is assigned).
+- A function used as a value there is a lambda, a pure function, an
+  `extern rust` function or a lib function marked `portable`
+  (`List.map(xs, Int.to_string)`).
+- A function never crosses between the BEAM and Rust. So a pure function
+  with a function type in its signature (`count_if`, `multiply_by`; also
+  inside a struct, a list, a tuple or a union) has no NIF. Called from pure code
+  it runs in Rust; called from ordinary code, Erlang or Elixir it runs as
+  BEAM code, with any function, also one that is not pure. To run it in
+  Rust, call it from a pure function without function types in its
+  signature (`report`).
+- Such functions are compiled twice, and so is every pure function that
+  uses function values, as those that use [`int`](#int-in-pure-functions)
+  are. A number that leaves 64 bits in a lambda makes the BEAM copy of the
+  function called from the BEAM compute. A loop whose variables hold a
+  function does not go on from its round; the function starts again.
+- Calling a function value counts as a call for the limits below, and each
+  element `List.map` and the others go over as a round of a loop. A
+  function that holds a function that holds another one, and so on more
+  than 400 deep (`f = (x) => g(x) + 1` in a loop), makes the BEAM copy
+  compute.
+- Values that hold functions cannot be compared in a pure function (`==`,
+  `==id` patterns, `List.contains`, `unique`, `sort`, `min`, `max`).
+- An `extern rust` function cannot take or give a function.
+- When such a function pays off depends on the work for each element: see
+  [lambdas over a list](#performance).
+
+Example: [examples/PureLambdas.potion](../examples/PureLambdas.potion).
+
+## Generic pure functions
+
+```potion
+module Search {
+    export pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    export pure function last<T>(xs: list<T>, or: T): T -> match (xs) {
+        [] -> or,
+        [x] -> x,
+        [_, ...rest] -> last(rest, or),
+    };
+
+    // Fixed types on the outside: runs in Rust for every caller.
+    export pure function report(marks: list<int>, names: list<string>): (int, string) ->
+        (count_if(marks, (m) => m >= 50), last(names, "nobody"));
+}
+```
+
+- They are written as [other generic functions](language.md#generics). Pure
+  code that calls one runs a Rust copy made for those types (`count_if` for
+  `int`), also when it is in another module or the lib.
+- There is no Rust copy for types that are only known when the program
+  runs. So, as for functions with [function
+  types](#lambdas-and-function-values), ordinary code, Erlang and Elixir run
+  a generic pure function as BEAM code, with values of any type (also ones
+  pure functions cannot use, such as a `pid<int>`), and it is compiled
+  twice. This holds without function types too (`last`). To run it in Rust,
+  call it from a pure function with fixed types (`report`).
+- A generic pure function that calls itself with ever larger types (`f<T>`
+  calling `f` with a `list<T>`), directly or through others, is a compile
+  error: it would need a Rust copy for each.
+- What native code cannot do with some types is an error where a pure
+  function calls it with them: a function that sorts its `list<T>`, or looks
+  for its smallest or largest element, with a `T` that holds `atom` values,
+  and one that compares its `T` values with a `T` that holds functions.
+- Constraints (`<T: number>`, `<T: json>`, `<T: Shape>`) are not possible
+  in pure functions yet.
+
+Example: [examples/PureGenerics.potion](../examples/PureGenerics.potion).
+
+## Streams
+
+```potion
+struct Page(rows: list<int>, number: int): Iterable<int> {
+    export pure function iterate(p: Page): stream<int> -> Stream.from(p.rows);
+}
+
+module Series {
+    pure function powers(of: int): stream<int> -> Stream.iterate(1, (n) => n * of);
+
+    export pure function first_over(of: int, limit: int): int {
+        for (const n in powers(of)) {
+            if (n > limit) {
+                return n;
+            }
+        }
+        return 0;
+    }
+
+    export pure function squares(n: int): list<int> ->
+        Stream.range(1, n) |> Stream.map((x) => x * x) |> Stream.to_list();
+
+    export pure function doubled(page: Page): list<int> -> [row in page -> row * 2];
+}
+```
+
+- [`stream<T>`](language.md#streams) and all functions of `Stream` work as
+  everywhere: nothing runs until the stream is run, one element at a time,
+  in constant stack space.
+- `for` and `[x in s -> v]` go over a stream, and over a struct that
+  implements [`Iterable`](language.md#iterable) with an `iterate` that is a
+  `pure function`. A value of type `Iterable<T>` cannot be used yet: its
+  `iterate` is found when the program runs.
+- A stream holds functions, so what is said of [function
+  values](#lambdas-and-function-values) holds for it. It never crosses
+  between the BEAM and Rust: a pure function with a stream in its signature
+  (`powers`, and every `iterate`) runs in Rust when pure code calls it and
+  as BEAM code when anything else does, so a `for` over a `Page` in ordinary
+  code runs on the BEAM. `first_over`, `squares` and `doubled` run in Rust.
+- A loop over a stream does not go on from its round when a number leaves
+  64 bits; the function starts again in its BEAM copy.
+- An endless stream that is run to its end does not end in Rust either. It
+  runs on a dirty scheduler, until the process that called it dies.
+- Each element passes through every step on its own, which costs more in
+  Rust than on the BEAM: see [performance](#performance).
+
+Example: [examples/PureStreams.potion](../examples/PureStreams.potion).
+
 ## How it is built
 
 `potion build` writes a Rust crate to `_build/native/<Module>/`, builds it
@@ -208,14 +371,16 @@ The first build downloads rustler from crates.io.
 - A pure call to another module's pure function is compiled into the calling
   module's crate, so the call stays native.
 - By default pure functions exist only in Rust; there is no BEAM copy in the
-  `.beam`, except for functions that use `int` (next section). Errors are
+  `.beam`, except for functions that use `int` (next section), function
+  values or recursive types, and generic ones. Errors are
   raised from the NIF exactly as the BEAM would raise them:
   - `int64` overflow, or an argument that does not fit in 64 bits:
     `int_overflow`;
   - division by zero, or a float result that is not finite: `badarith`;
   - an argument of the wrong type (`1.5` for an `int64`): `badarg`;
   - the NIF could not be loaded: `{potion_nif_not_loaded, Module}`.
-- A self tail call becomes a loop in Rust, so `sum_acc(1000000, 0)` uses no
+- A self tail call becomes a loop in Rust (also one in a branch of a
+  returned `match` or `c ? a : b`), so `sum_acc(1000000, 0)` uses no
   stack. `sum_to(1000000)` is not a tail call and raises
   `recursion_limit` (see the next point).
 - Calls are counted only in functions that are part of a call cycle
@@ -271,7 +436,8 @@ module Steps {
   through NIFs of their own.
 - `int` addition, subtraction and multiplication whose result only goes to
   `/`, `%` or a comparison is computed in 128 bits (`a * b % m` with numbers
-  below 2^63 stays native). Not for `int64`.
+  below 2^63 stays native). 64 bits are tried first, which is faster. Not for
+  `int64`.
 - Under a mask, `x & m` with `m` a literal from 0 to 2^63 - 1, only the low
   64 bits of `x` count, and those come out the same when Rust lets `+`,
   `-`, `*`, `<<`, unary `-` and the bit operators inside `x` wrap around.
@@ -479,6 +645,38 @@ Collatz steps of 1..3000 takes 302 µs with `int` and 278 µs with `int64`;
 with a number past 64 bits in the last round it takes 318 µs. Starting
 again in the BEAM copy instead would cost about the 450 µs the BEAM copy
 takes for the whole run (an estimate).
+
+Bringing a list of 1000 numbers into Rust takes about 11 µs, and giving one
+back about 24 µs, so the work for each element decides. For 1000 numbers,
+`List.map` with the lambda, then `List.reduce` to a sum (Linux x86, OTP 29):
+
+| Work for each number | NIF | BEAM | Speed-up |
+|---|---|---|---|
+| `x * by + 1` | 26 µs | 12 µs | ~0.5x |
+| 10 rounds of `y = (y * by + i) % 1000003` | 46 µs | 68 µs | ~1.5x |
+| 50 rounds | 210 µs | 387 µs | ~1.8x |
+| 1000 rounds | 4.7 ms | 7.3 ms | ~1.6x |
+| 10 rounds of `y = by * y * (1.0 - y)` (floats) | 42 µs | 86 µs | ~2x |
+| 50 rounds | 119 µs | 447 µs | ~3.8x |
+| 1000 rounds | 2.2 ms | 8.3 ms | ~3.8x |
+
+So `pure` pays off from about ten small steps for each element on, and most
+with floats. Just over 100,000 rounds the gain is smaller, since the call
+starts again on a dirty scheduler (200 rounds: 1.35 ms and 1.49 ms, floats
+0.70 ms and 1.74 ms).
+
+Streams cost more for each element. `Stream.range(1, 1000)` through
+`Stream.map`, `Stream.filter` and `Stream.reduce`:
+
+| Work in the `map` for each number | NIF | BEAM | Speed-up |
+|---|---|---|---|
+| nothing | 275 µs | 48 µs | ~0.2x |
+| 10 rounds of `y = (y * 31 + i) % 1000003` | 288 µs | 130 µs | ~0.5x |
+| 50 rounds | 460 µs | 452 µs | 1x |
+| 1000 rounds | 4.9 ms | 7.4 ms | ~1.5x |
+
+So a pure function over a stream pays off with more than 50 small steps for
+each element; with less, a list or a plain loop is faster.
 
 With small numbers the gap is small: `fib(20)` 200 times takes 6 ms as a NIF
 and 8 ms on the BEAM.

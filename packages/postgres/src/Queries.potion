@@ -156,7 +156,7 @@ module Queries {
     // Postgres's message.
     function failed(error: unknown): Error(SqlError) {
         return match (error) {
-            QueryError(postgres: (about: map<atom, unknown>)) -> match (kind(about[#pg_code])) {
+            QueryError(postgres: (about: map<atom, unknown>)) -> match (kind(unchecked about[#pg_code])) {
                 #other -> raise "Postgres: ${Exception.message(error)}",
                 #not_null -> Error((#not_null, name(about, #column))),
                 k -> Error((k, name(about, #constraint))),

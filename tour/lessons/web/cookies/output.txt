@@ -1,0 +1,6 @@
+200 a light page
+303 /
+  set-cookie: theme=dark; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax
+200 a dark page
+303 /
+  set-cookie: theme=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax

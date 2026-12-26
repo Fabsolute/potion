@@ -155,17 +155,22 @@ into one crate per module under `_build/native/<Module>/`:
   `Encoder` and `Decoder` for the same BEAM term (a struct: the tuple of its
   fields that the Erlang wrapper makes from its record), and an `==` that compares
   floats by their bits. Union subtyping is an explicit `conv` in the code.
-  A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
-  set of types it is called with.
-- A list is the header's `List<T>`, a chain of `Arc` cells (a copy and the
-  rest of a list are free; `Drop` walks the chain without recursing). A
+  A generic function gets one Rust copy (`..__m<n>`) for each set of types
+  Rust code calls it with (`mono`); `check_generics` first makes sure that
+  these come to an end and that native code can sort and compare what they
+  sort and compare.
+- A list is the header's `List<T>`: a chain of `Arc` pieces and the place in
+  the first one. A piece holds one element (`[x, ...xs]`) or many (a list
+  made at once, such as an argument or what `List.map` gives), so a copy
+  and the rest of a list are free; `Drop` walks the chain without
+  recursing. A
   recursive type is `R<n>(Arc<..>, depth)`: building or reading one deeper
   than `REC_DEPTH` (400) is an `Fb::Overflow`, so the BEAM copy computes,
   and the code that encodes, compares and drops values never recurses
   deeper. `View` gives a value in the BEAM's term order (for `List.sort`),
   `Same` is `=:=` with a matching hash (`List.unique`). The Erlang calls a
   `portable` lib function may make (`NATIVE_BUILTINS` in the type checker:
-  `erlang:length`, `lists:reverse/member/sort/uniq`, and the binary,
+  `erlang:length`, `lists:reverse/member/sort/uniq/map/filter/...`, and the binary,
   `string:to_integer/to_float` and `unicode` calls of `String`, `Bytes`,
   `Int` and `Float`) are written as Rust. A `string` is `Str` and `bytes`
   is `Byt`: both a part of a shared byte buffer, never a Rust `String`
@@ -177,6 +182,14 @@ into one crate per module under `_build/native/<Module>/`:
   `jr_<type>`/`jw_<type>` function for each struct and recursive type, and
   inline code for the rest; what it cannot do the same way is an
   `Fb::Overflow`, and such functions always have a BEAM copy.
+- A function value is the header's `F<dyn Fn(&mut Cx, u32, A) -> R<B>>`: an
+  `Arc` of a closure and how deep functions hold functions (past
+  `REC_DEPTH` an `Fb::Overflow`, since dropping one drops what it holds).
+  The `u32` is the depth of the call. A lambda clones the variables it
+  reads (`Lambda::free`). In the call graph, naming a function or making a
+  lambda counts as calling it. A pure function whose signature holds a
+  function type, or that is generic, (`Plan.higher`) has no NIF: `f` calls
+  `'f$beam'`.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

@@ -14,7 +14,12 @@
 //!   definition (the Erlang wrapper converts, see [`holds_struct`]);
 //! - a list is a `List<T>` of shared cells (the crate's header), so a copy
 //!   and the rest of a list cost nothing;
-//! - a recursive type is `R<n>(Arc<..>)` around its definition.
+//! - a recursive type is `R<n>(Arc<..>)` around its definition;
+//! - a function type is `F<dyn Fn(&mut Cx, u32, A) -> R<B>>`: a shared
+//!   closure, called with the depth of the call. It never crosses to the
+//!   BEAM (see [`holds_fn`]);
+//! - a `stream<T>` is such a closure without parameters, which gives its next
+//!   element and the stream of the rest (see [`stream_step`]).
 //!
 //! Each has `Same` (`=:=`, with its hash) and `View` (the BEAM's term order,
 //! for sorting).
@@ -129,7 +134,24 @@ fn norm(t: &Type) -> Type {
         Type::Struct(n, ts) => Type::Struct(n.clone(), ts.iter().map(norm).collect()),
         Type::Rec(n, ts) => Type::Rec(n.clone(), ts.iter().map(norm).collect()),
         Type::List(e) => Type::list(norm(e)),
+        Type::Fn(ps, r) => Type::Fn(ps.iter().map(norm).collect(), Box::new(norm(r))),
+        Type::Native(n, ts) => Type::Native(n.clone(), ts.iter().map(norm).collect()),
         t => t.clone(),
+    }
+}
+
+/// What a `stream<T>` gives when asked for its next element, `Step<T>` of
+/// lib/Stream.potion: `#done | (T, stream<T>)`. `None` for other types.
+pub fn stream_step(t: &Type) -> Option<Type> {
+    let e = stream_element(t)?;
+    Some(Type::union(vec![Type::AtomLit("done".into()), Type::Tuple(vec![e.clone(), t.clone()])]).expect("an atom and a tuple"))
+}
+
+/// The `T` of a `stream<T>`.
+pub fn stream_element(t: &Type) -> Option<&Type> {
+    match t {
+        Type::Native(n, ts) if n == "stream" => ts.first(),
+        _ => None,
     }
 }
 
@@ -180,6 +202,12 @@ fn has_rec(t: &Type, seen: &mut Vec<String>) -> bool {
     }
 }
 
+/// Does the type hold values that count how deep they nest: of a recursive
+/// type, or functions?
+pub fn holds_depth(t: &Type) -> bool {
+    has_rec(t, &mut Vec::new()) || holds_fn(t)
+}
+
 /// A recursive type's definition (one level).
 pub fn unfold(t: &Type) -> Type {
     t.unfold()
@@ -214,6 +242,45 @@ pub fn holds_struct(t: &Type) -> bool {
     go(t, &mut Vec::new())
 }
 
+/// Does a value of type `t` hold a function (in a struct's field, a list,
+/// ...)? Then it stays in Rust: a pure function with such a type in its
+/// signature has no NIF, and runs as BEAM code when the BEAM calls it.
+pub fn holds_fn(t: &Type) -> bool {
+    holds(t, &|t| matches!(t, Type::Fn(..)) || stream_element(t).is_some())
+}
+
+/// Does a value of type `t` hold one of a type that `is` says yes to?
+pub fn holds(t: &Type, is: &dyn Fn(&Type) -> bool) -> bool {
+    fn go(t: &Type, is: &dyn Fn(&Type) -> bool, seen: &mut Vec<Type>) -> bool {
+        if is(t) {
+            return true;
+        }
+        match t {
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, is, seen)),
+            Type::List(e) => go(e, is, seen),
+            Type::Native(_, ts) => ts.iter().any(|m| go(m, is, seen)),
+            Type::Struct(..) | Type::Rec(..) => {
+                if seen.contains(t) {
+                    return false;
+                }
+                seen.push(t.clone());
+                match t {
+                    Type::Rec(..) => go(&t.unfold(), is, seen),
+                    _ => fields(t).iter().any(|(_, f)| go(f, is, seen)),
+                }
+            }
+            _ => false,
+        }
+    }
+    go(t, is, &mut Vec::new())
+}
+
+/// `dyn Fn(&mut Cx, u32, A, B) -> R<C> + Send + Sync`.
+pub fn dyn_fn(params: &[Type], ret: &Type) -> String {
+    let ps: String = params.iter().map(|p| format!(", {}", rust_type(p))).collect();
+    format!("dyn Fn(&mut Cx, u32{ps}) -> R<{}> + Send + Sync", rust_type(ret))
+}
+
 /// The Rust type of values of type `t`.
 pub fn rust_type(t: &Type) -> String {
     match t {
@@ -225,6 +292,8 @@ pub fn rust_type(t: &Type) -> String {
         Type::String => return "Str".into(),
         Type::Bytes => return "Byt".into(),
         Type::List(e) => return format!("List<{}>", rust_type(e)),
+        Type::Fn(ps, r) => return format!("F<{}>", dyn_fn(ps, r)),
+        Type::Native(..) => return format!("F<{}>", dyn_fn(&[], &stream_step(t).expect("the type checker keeps other native types out"))),
         _ => {}
     }
     let key = format!("{:?}", norm(t));
@@ -429,6 +498,28 @@ pub fn variant(t: &Type, i: usize) -> String {
     format!("{}::V{i}", rust_type(t))
 }
 
+/// Is every value of type `from` one of type `to` (where [`fits`] asks for
+/// some value)?
+pub fn within(from: &Type, to: &Type) -> bool {
+    if norm(from) == norm(to) {
+        return true;
+    }
+    match (from, to) {
+        (Type::Void, _) => true,
+        (Type::Union(fs), _) => fs.iter().all(|f| within(f, to)),
+        (_, Type::Union(ts)) => ts.iter().any(|t| within(from, t)),
+        (Type::AtomLit(_), Type::Atom) => true,
+        (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| within(x, y)),
+        (Type::List(a), Type::List(b)) => within(a, b),
+        (Type::Native(a, xs), Type::Native(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| within(x, y)),
+        (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| within(x, y)),
+        (Type::Rec(..), Type::Rec(..)) => false,
+        (_, Type::Rec(..)) => within(from, &unfold(to)),
+        (Type::Rec(..), _) => within(&unfold(from), to),
+        _ => false,
+    }
+}
+
 /// A value of type `from` can become one of type `to` (for a union to a
 /// type, if the value is the right member).
 pub fn fits(from: &Type, to: &Type) -> bool {
@@ -439,6 +530,10 @@ pub fn fits(from: &Type, to: &Type) -> bool {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
         (Type::List(a), Type::List(b)) => **a == Type::Void || **b == Type::Void || fits(a, b),
+        (Type::Native(a, xs), Type::Native(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
+        (Type::Fn(ps, r), Type::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| fits(q, p)) && (fits(r, s) || **s == Type::Void),
+        // (`Page<int>` as a `Page<int | string>`.)
+        (Type::Struct(a, _), Type::Struct(b, _)) => a == b && fields(from).iter().zip(fields(to)).all(|((_, x), (_, y))| fits(x, &y)),
         (Type::Rec(..), _) => fits(&unfold(from), to),
         (_, Type::Rec(..)) => fits(from, &unfold(to)),
         (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
@@ -449,7 +544,7 @@ pub fn fits(from: &Type, to: &Type) -> bool {
 
 /// The member of `to` a value of type `from` (not a union) becomes.
 fn member_for(from: &Type, ms: &[Type]) -> Option<usize> {
-    ms.iter().position(|m| same(from, m)).or_else(|| ms.iter().position(|m| fits(from, m)))
+    ms.iter().position(|m| same(from, m)).or_else(|| ms.iter().position(|m| within(from, m))).or_else(|| ms.iter().position(|m| fits(from, m)))
 }
 
 /// `code`, a value of type `from`, as a value of type `to`.
@@ -465,6 +560,20 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
         (Type::List(a), Type::List(b)) => {
             let x = format!("x{}", fresh());
             format!("({code}).try_map(|{x}: &{}| Ok({}))?", rust_type(a), conv(&format!("{x}.clone()"), a, b))
+        }
+        (Type::Native(..), Type::Native(..)) => format!("{}({code})?", stream_conv(from, to)),
+        // A function that takes and gives the other types, around it.
+        (Type::Fn(ps, r), Type::Fn(qs, q)) => {
+            let f = format!("f{}", fresh());
+            let params: String = qs.iter().enumerate().map(|(i, t)| format!(", {f}_{i}: {}", rust_type(t))).collect();
+            let args: String = qs.iter().zip(ps).enumerate().map(|(i, (from, to))| format!(", {}", conv(&format!("{f}_{i}"), from, to))).collect();
+            let call = format!("({f}.0)(cx, depth{args})?");
+            let value = if **q == Type::Void && **r != Type::Void { format!("{{ let _ = {call}; }}") } else { conv(&call, r, q) };
+            format!(
+                "{{ let {f} = {code}; F::<{}>(std::sync::Arc::new(move |cx: &mut Cx, depth: u32{params}| -> R<{}> {{ Ok({value}) }}), closed(&[{f}.1])?) }}",
+                dyn_fn(qs, q),
+                rust_type(q)
+            )
         }
         (Type::AtomLit(_), Type::Atom) => format!("{{ let _ = {code}; {} }}", atom(match from {
             Type::AtomLit(a) => a,
@@ -492,13 +601,55 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
             let items: Vec<String> = a.iter().zip(b).enumerate().map(|(i, (f, t))| conv(&format!("{x}.{i}"), f, t)).collect();
             format!("{{ let {x} = {code}; {}({}) }}", rust_type(to), items.join(", "))
         }
+        (Type::Struct(a, _), Type::Struct(b, _)) if a == b => {
+            let x = format!("x{}", fresh());
+            let items: Vec<String> = fields(from).iter().zip(fields(to)).map(|((n, f), (_, t))| format!("f_{n}: {}", conv(&format!("{x}.f_{n}"), f, &t))).collect();
+            format!("{{ let {x} = {code}; {} {{ {} }} }}", rust_type(to), items.join(", "))
+        }
         _ => panic!("`{from}` does not fit `{to}`"),
     }
 }
 
+/// The Rust function that makes a stream of type `to` of one of type `from`:
+/// each element is converted when it is asked for.
+fn stream_conv(from: &Type, to: &Type) -> String {
+    let key = format!("{:?} -> {:?}", norm(from), norm(to));
+    let known = REG.with(|r| {
+        let mut r = r.borrow_mut();
+        let name = format!("stream_conv{}", r.names.len());
+        let known = r.names.get(&key).cloned();
+        if known.is_none() {
+            r.names.insert(key.clone(), name.clone());
+        }
+        known.ok_or(name)
+    });
+    let name = match known {
+        Ok(name) => return name,
+        Err(name) => name,
+    };
+    let (a, b) = (stream_step(from).expect("a stream"), stream_step(to).expect("a stream"));
+    // (The tuple's second element is a stream again: this function.)
+    let step = conv("step", &a, &b);
+    let (x, y) = (rust_type(from), rust_type(to));
+    let def = format!(
+        "fn {name}(s: {x}) -> R<{y}> {{\n    let d = closed(&[s.1])?;\n    Ok(F(std::sync::Arc::new(move |cx: &mut Cx, depth: u32| -> R<{}> {{\n        let step = (s.0)(cx, depth + 1)?;\n        Ok({step})\n    }}), d))\n}}\n",
+        rust_type(&b)
+    );
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        r.defs.push('\n');
+        r.defs.push_str(&def);
+    });
+    name
+}
+
 /// A type both `a` and `b` fit (for `==`).
 pub fn common(a: &Type, b: &Type) -> Type {
-    if fits(b, a) && !matches!(b, Type::Union(_)) || same(a, b) {
+    if within(b, a) {
+        a.clone()
+    } else if within(a, b) {
+        b.clone()
+    } else if fits(b, a) && !matches!(b, Type::Union(_)) || same(a, b) {
         a.clone()
     } else if fits(a, b) && !matches!(a, Type::Union(_)) {
         b.clone()

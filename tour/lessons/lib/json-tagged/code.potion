@@ -1,0 +1,23 @@
+struct Say(text: string): Json.Tagged<#say>;
+struct Quit(): Json.Tagged<#quit>;
+
+module Main {
+    type Msg = Say | Quit;
+
+    function answer(text: string): string {
+        return match (Json.decode<Msg>(text)) {
+            Ok(Say(said)) -> "they said ${said}",
+            Ok(Quit()) -> "they left",
+            Error(why) -> "error: ${why}",
+        };
+    }
+
+    export function main() {
+        const messages: list<Msg> = [Say("hi"), Quit()];
+        IO.println(Json.encode(messages));
+
+        IO.println(answer("{\"type\": \"say\", \"text\": \"hello\"}"));
+        IO.println(answer("{\"type\": \"quit\"}"));
+        IO.println(answer("{\"type\": \"shout\", \"text\": \"HELLO\"}"));
+    }
+}

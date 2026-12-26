@@ -6323,19 +6323,20 @@ module S {
           (identifier))
         (block
           (return_statement
-            (sql_literal
+            (unchecked_expression
               (unchecked)
-              (sql_open)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_operator)
-              (interpolation
-                (identifier))
-              (sql_operator))))))))
+              (sql_literal
+                (sql_open)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_operator)
+                (interpolation
+                  (identifier))
+                (sql_operator)))))))))
 
 ================================================================================
 Hidden module named by a string
@@ -6909,3 +6910,414 @@ server Cache(n: int) {
       (const_declaration
         (identifier)
         (integer)))))
+
+================================================================================
+Fallbacks with ??
+================================================================================
+
+module M {
+    function f(user: string | #none): bool {
+        const a = user??"guest";
+        const b = Map.get(m, "a") ?? Map.get(m, "b") ?? raise "none";
+        const c = (g()?)?;
+        return Int.parse(a) ?? 0 >= 50;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (atom))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (fallback_expression
+              (identifier)
+              (string
+                (string_content))))
+          (let_statement
+            (identifier)
+            (fallback_expression
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (argument_list
+                  (identifier)
+                  (string
+                    (string_content))))
+              (fallback_expression
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier)
+                    (string
+                      (string_content))))
+                (raise_expression
+                  (string
+                    (string_content))))))
+          (let_statement
+            (identifier)
+            (try_expression
+              (parenthesized_expression
+                (try_expression
+                  (call_expression
+                    (identifier)
+                    (argument_list))))))
+          (return_statement
+            (binary_expression
+              (fallback_expression
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier)))
+                (integer))
+              (integer))))))))
+
+================================================================================
+Text blocks and HTML
+================================================================================
+
+module H {
+    function a(t: string): Html -> html"<p class=\"a ${t}\" hidden>&amp; ${t}<br/></p>";
+    function b(): string -> """say "hi"""";
+    function c(n: int): Html -> html"""
+        <a href="/x/${n}">"${
+            n + 1
+        }"</a>
+        """;
+    function d(): Sql -> sql"""select "order" from t""";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (html_literal
+            (html_open)
+            (html_tag
+              (html_tag_name)
+              (html_attribute
+                (html_attribute_name)
+                (html_attribute_value
+                  (html_value_text)
+                  (interpolation
+                    (identifier))))
+              (html_attribute
+                (html_attribute_name)))
+            (html_entity)
+            (html_text)
+            (interpolation
+              (identifier))
+            (html_tag
+              (html_tag_name))
+            (html_tag
+              (html_tag_name)))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (string
+            (string_content)
+            (string_content)
+            (string_content))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (html_literal
+            (html_open)
+            (html_tag
+              (html_tag_name)
+              (html_attribute
+                (html_attribute_name)
+                (html_attribute_value
+                  (html_value_text)
+                  (interpolation
+                    (identifier)))))
+            (html_text)
+            (interpolation
+              (binary_expression
+                (identifier)
+                (integer)))
+            (html_text)
+            (html_tag
+              (html_tag_name))
+            (html_text))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (sql_literal
+            (sql_open)
+            (sql_word)
+            (sql_quoted_name)
+            (sql_word)
+            (sql_word)))))))
+
+================================================================================
+Assignments with ??=
+================================================================================
+
+module N {
+    function f(p: int | #none, u: User): int {
+        let port = p;
+        port ??= 80;
+        u.visits ??= 0;
+        m["a"] ??= 1;
+        return port;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (atom)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (identifier))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (field_expression
+              (identifier)
+              (field_name))
+            (integer))
+          (assignment_statement
+            (index_expression
+              (identifier)
+              (string
+                (string_content)))
+            (integer))
+          (return_statement
+            (identifier)))))))
+
+================================================================================
+Unchecked map reads
+================================================================================
+
+module K {
+    function f(m: map<string, int>, s: Shop): int {
+        unchecked m["a"] += 1;
+        unchecked s.counts.tea ??= 0;
+        unchecked m["b"]++;
+        const {tea, coffee: c} = unchecked stock();
+        const q = unchecked sql"select 1";
+        return match (s) {
+            x if unchecked x.counts.tea > 1 -> unchecked m["a"].x[k] + 5,
+            _ -> 0,
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (assignment_statement
+            (unchecked)
+            (index_expression
+              (identifier)
+              (string
+                (string_content)))
+            (integer))
+          (assignment_statement
+            (unchecked)
+            (field_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (field_name))
+            (integer))
+          (assignment_statement
+            (unchecked)
+            (index_expression
+              (identifier)
+              (string
+                (string_content))))
+          (let_statement
+            (map_pattern
+              (map_pattern_entry
+                (identifier))
+              (map_pattern_entry
+                (map_key)
+                (identifier)))
+            (unchecked_expression
+              (unchecked)
+              (call_expression
+                (identifier)
+                (argument_list))))
+          (let_statement
+            (identifier)
+            (unchecked_expression
+              (unchecked)
+              (sql_literal
+                (sql_open)
+                (sql_word)
+                (sql_number))))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (identifier)
+                (binary_expression
+                  (unchecked_expression
+                    (unchecked)
+                    (field_expression
+                      (field_expression
+                        (identifier)
+                        (field_name))
+                      (field_name)))
+                  (integer))
+                (binary_expression
+                  (unchecked_expression
+                    (unchecked)
+                    (index_expression
+                      (field_expression
+                        (index_expression
+                          (identifier)
+                          (string
+                            (string_content)))
+                        (field_name))
+                      (identifier)))
+                  (integer)))
+              (match_arm
+                (identifier)
+                (integer)))))))))
+
+================================================================================
+Interface defaults and tagged structs
+================================================================================
+
+interface Tagged<Tag, Key = #type> for T {}
+
+struct Say(text: string): Json.Tagged<#say>;
+struct Leaf(n: int): Json.Tagged<#leaf, #kind>;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (type_parameters
+      (identifier)
+      (default_type_parameter
+        (identifier)
+        (type
+          (atom))))
+    (identifier)
+    (interface_body))
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (type
+      (generic_type
+        (qualified_type
+          (identifier)
+          (identifier))
+        (type
+          (atom)))))
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (type
+      (generic_type
+        (qualified_type
+          (identifier)
+          (identifier))
+        (type
+          (atom))
+        (type
+          (atom))))))

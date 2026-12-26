@@ -1,0 +1,108 @@
+use Web;
+
+module CookieTest {
+    function with(header: string): Request -> Request("GET", [], {}, {"cookie": header}, "");
+
+    test "cookies are read" {
+        assert Http.cookie(with("a=1; theme=dark; theme=light"), "theme") == Ok("dark");
+        assert Http.cookie(with("a=1;b=x=y=="), "b") == Ok("x=y==");
+        assert Http.cookie(with("a=%C3%B6l%3B%20%22x"), "a") == Ok("öl; \"x");
+        assert Http.cookie(with("a=100%"), "a") == Ok("100%");
+        assert Http.cookie(with("a"), "a") == #none;
+        assert Http.cookie(with("xa=1"), "a") == #none;
+        assert Http.cookie(with("a="), "a") == Ok("");
+    }
+
+    test "cookies are written" {
+        assert Cookie("theme", "dark").header() == "theme=dark; Path=/; Secure; HttpOnly; SameSite=Lax";
+        assert Cookie("t", "a;b\r\nSet-Cookie: x=1", max_age: Ok(Duration(hours: 1)), secure: false, http_only: false).header() == "t=a%3Bb%0D%0ASet-Cookie%3A%20x%3D1; Path=/; Max-Age=3600; SameSite=Lax";
+        assert Result.unwrap_or(try Cookie("a b", "").header(), "raised") == "raised";
+        assert Result.unwrap_or(try Cookie("a\n", "").header(), "raised") == "raised";
+        assert Result.unwrap_or(try Cookie("a", "", path: "/x; Domain=y").header(), "raised") == "raised";
+        assert Result.unwrap_or(try Cookie("a", "", domain: Ok("x\r\ny")).header(), "raised") == "raised";
+    }
+
+    test "a sealed cookie" {
+        const value = Cart([3, 4], "çay");
+        const c = Shop.cart().cookie(value);
+        const back = (v: string): Option<Cart> => Shop.cart().read(with("cart=${v}"));
+        assert back(c.value) == Ok(value);
+        assert back("${c.value}A") == #none;
+        assert back("") == #none;
+        assert back("%%%") == #none;
+        assert back("AQAA") == #none;
+        assert Shop.cart().cookie(value).value != c.value;
+        // Another name, another type, another secret, a rotated one, an old one.
+        assert SealedCookie<Cart>("other", ["a secret of thirty-two characters!"]).read(with("other=${c.value}")) == #none;
+        assert SealedCookie<Other>("cart", ["a secret of thirty-two characters!"]).read(with("cart=${c.value}")) == #none;
+        assert Shop.cart(["another secret of 32 characters!!!"]).read(with("cart=${c.value}")) == #none;
+        assert Shop.cart(["another secret of 32 characters!!!", "a secret of thirty-two characters!"]).read(with("cart=${c.value}")) == Ok(value);
+        const old = Shop.cart(max_age: Duration(seconds: -1)).cookie(value);
+        assert back(old.value) == #none;
+        assert Result.unwrap_or(try Shop.cart(["short"]).cookie(value).value, "raised") == "raised";
+    }
+
+    test "a response's cookies" {
+        const r = Http.text("ok").with_cookie(Cookie("a", "1")).with_cookie(Cookie("b", "2")).with_cookie(Cookie("a", "3"));
+        const pairs = [c in r.cookies -> (c.name, c.value)];
+        assert pairs == [("b", "2"), ("a", "3")];
+        const values = [c in r.with_cookie(Cookie("a", "4", path: "/x")).cookies -> c.value];
+        assert values == ["2", "3", "4"];
+        const gone = [c in Http.text("").without_cookie("a").cookies -> c.header()];
+        assert gone == ["a=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"];
+        // Middleware keeps them.
+        const marked = Shop.handler |> Http.cors("*");
+        const reply = Http.response(marked(Request("GET", ["framed"], {}, {}, "")));
+        assert List.length(reply.cookies) == 1;
+    }
+
+    test "cookies go to a browser and come back" {
+        const port = WebServer.start(port: 0, handler: Shop.handler).port();
+        const set = Client.send("POST", port, "/theme", body: "koyu; mavi", type: "text/plain");
+        assert Client.status(set) == 303;
+        assert Client.has(set, "set-cookie", "theme=koyu%3B%20mavi; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax");
+        assert Client.count(set, "set-cookie") == 2;
+        assert Client.text(Client.send("GET", port, "/theme", headers: [("cookie", "a=1; theme=koyu%3B%20mavi")])) == "koyu; mavi";
+        // Two headers, as HTTP/2 may send them.
+        assert Client.text(Client.send("GET", port, "/theme", headers: [("cookie", "a=1"), ("cookie", "theme=two")])) == "two";
+        const cart = Shop.cart().cookie(Cart([5, 6]));
+        assert Client.text(Client.send("GET", port, "/cart", headers: [("cookie", "cart=${cart.value}")])) == "[5,6]";
+        assert Client.count(Client.send("GET", port, "/forget"), "set-cookie") == 2;
+        assert Client.has(Client.send("GET", port, "/framed"), "set-cookie", "framed=1; Path=/; Secure; HttpOnly; SameSite=None");
+        // One that browsers would not keep is a 500.
+        assert Client.status(Client.send("GET", port, "/big")) == 500;
+    }
+
+    test "secure_cookies: false lets cookies go over plain HTTP" {
+        const plain = WebServer.start(port: 0, handler: Shop.handler, secure_cookies: false).port();
+        assert Client.has(Client.send("GET", plain, "/framed"), "set-cookie", "framed=1; Path=/; HttpOnly; SameSite=Lax");
+    }
+
+    test "a form or cookies from another site are a 403" {
+        const port = WebServer.start(port: 0, handler: Shop.handler, origins: ["https://pay.example"]).port();
+        const form = (headers: list<(string, string)>): int => Client.status(Client.send("POST", port, "/theme", body: "x=1", headers: headers, type: "application/x-www-form-urlencoded; charset=utf-8"));
+        const json = (headers: list<(string, string)>): int => Client.status(Client.send("POST", port, "/theme", body: "{}", headers: headers));
+        const evil = ("origin", "https://evil.example");
+        // No browser says where it is from: a program, not a page.
+        assert form([]) == 303;
+        assert form([("sec-fetch-site", "same-origin")]) == 303;
+        assert form([("sec-fetch-site", "none")]) == 303;
+        assert form([("sec-fetch-site", "cross-site")]) == 403;
+        assert form([("sec-fetch-site", "cross-site"), evil]) == 403;
+        assert form([("sec-fetch-site", "same-site"), ("origin", "http://b.localhost")]) == 403;
+        // Without `Sec-Fetch-Site`, the origin against the host.
+        assert form([("origin", "http://localhost:${port}")]) == 303;
+        assert form([("origin", "https://localhost:${port}")]) == 303;
+        assert form([("origin", "http://localhost")]) == 403;
+        assert form([("origin", "null")]) == 403;
+        assert form([evil]) == 403;
+        // A site that may.
+        assert form([("sec-fetch-site", "cross-site"), ("origin", "https://pay.example")]) == 303;
+        // Without cookies, JSON is for `cors` and tokens to judge.
+        assert json([("sec-fetch-site", "cross-site"), evil]) == 303;
+        assert json([("sec-fetch-site", "cross-site"), evil, ("cookie", "a=1")]) == 403;
+        assert json([evil, ("cookie", "a=1")]) == 403;
+        // Reading is for everyone.
+        assert Client.text(Client.send("GET", port, "/theme", headers: [("sec-fetch-site", "cross-site"), ("cookie", "theme=dark")])) == "dark";
+    }
+}

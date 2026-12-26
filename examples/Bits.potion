@@ -95,7 +95,7 @@ module Bits {
             "ones(255) is ${ones(255)}, ones(0b1010) is ${ones(0b1010)}",
             "~5 is ${~5}, -8 >> 1 is ${-8 >> 1}, -5 & 0xFF is ${-5 & 0xFF}",
             "1 << 100 is ${1 << 100}; as an int64, 1 << 62 is ${shifted(1, 62)}, 1 << 63 raises ${big}",
-            "Int.parse(\"ff\", base: 16) is ${Int.parse("ff", base: 16) |> Option.unwrap_or(-1)}",
+            "Int.parse(\"ff\", base: 16) is ${Int.parse("ff", base: 16) ?? -1}",
         ];
     }
 }

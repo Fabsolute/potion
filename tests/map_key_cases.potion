@@ -1,0 +1,110 @@
+// Map reads whose key is known to be there, and `unchecked` ones (see `map_keys` in beam.rs).
+struct Shop(name: string) {
+    export function stock(_: Shop): map<atom, int> -> {tea: 3};
+}
+struct Order(lines: map<string, int> = {}, by: map<atom, map<string, int>> = {});
+
+module Keys {
+    function key(): string -> "tea";
+    export function literal(): int {
+        const m = {"tea": 3, "nested": 4};
+        const {tea} = {tea: 1, milk: 2};
+        const shop = {minimum: {tea: 5}};
+        const more = {...shop.minimum, milk: 1};
+        const copy = more;
+        const {minimum: {tea: t}} = shop;
+        return m["tea"] + tea + shop.minimum.tea + copy.tea + copy.milk + t;
+    }
+    export function checked(m: map<string, int>, k: string): int {
+        if (!Map.has_key(m, k)) {
+            return 0;
+        }
+        return m[k];
+    }
+    export function sides(m: map<string, int>, k: string): int {
+        const a = Map.has_key(m, k) ? m[k] : -1;
+        const b = m |> Map.has_key(k) && m[k] > 1;
+        const c = !Map.has_key(m, "tea") || m["tea"] > 1;
+        return b && c ? a : 0;
+    }
+    export function assigned(m: map<string, int>, k: string): int {
+        m[k] = 1;
+        m[k] += 1;
+        m["other"] = 5;
+        m[k]++;
+        return m[k] + m["other"];
+    }
+    export function field(k: string): int {
+        let o = Order();
+        o.lines["tea"] = 2;
+        o.lines["tea"] *= 3;
+        o.by[#a] = {[k]: 1};
+        o.by[#a] [k] += 1;
+        o.by[#b] = {};
+        unchecked o.lines[k == "k" ? "tea" : k] += 0;
+        return o.lines["tea"] + o.by[#a] [k];
+    }
+    export function sure(m: map<string, int>): int {
+        const n = unchecked m["tea"] + 1;
+        return n + m["tea"];
+    }
+    export function bump(m: map<string, int>, k: string): int {
+        unchecked m[k] += 1;
+        return m[k];
+    }
+    export function deep(m: map<string, map<string, int>>, k: string): int {
+        unchecked m["a"] [k] += 1;
+        unchecked m["a"] ["z"] = 1;
+        return m["a"] [k] + unchecked m["b"] [k];
+    }
+    export function apart(m: map<atom, int>): int {
+        const {tea} = unchecked m;
+        const {milk} = m else {
+            return m.tea;
+        };
+        return tea + milk + m.milk;
+    }
+    export function loop(m: map<string, int>, ks: list<string>): int {
+        let sum = 0;
+        for (const k in ks) {
+            if (!Map.has_key(m, k)) {
+                continue;
+            }
+            sum += m[k];
+            m[k] = 0;
+        }
+        return sum;
+    }
+    export function comp(m: map<string, int>, ks: list<string>): list<int> -> [k in ks if Map.has_key(m, k) -> m[k]];
+    export function computed(m: map<string, int>): int -> unchecked m[key()];
+    export function arm(m: map<atom, int>): int {
+        return match (m) {
+            {tea: 0} -> 0,
+            {milk: n} -> n + m.milk,
+            _ -> -1
+        };
+    }
+    export function piped(m: map<string, int>): string -> unchecked m["tea"] |> Int.to_string();
+    export function lambda(m: map<string, int>, ks: list<string>): list<int> -> List.map(ks, (k: string) => unchecked m[k] * 2);
+    export function guard(m: map<string, int>, k: string): int {
+        return match (k) {
+            x if Map.has_key(m, x) && m[x] > 1 -> m[x],
+            _ -> 0
+        };
+    }
+    // `unchecked` before a call: the read whose function is called, or the
+    // read of its result.
+    function apart_call(s: Shop): int {
+        const {tea} = unchecked s.stock();
+        return tea;
+    }
+    function of_read(m: map<int, Shop>): map<atom, int> -> unchecked m[1].stock();
+    function question(m: map<(int, int), Option<int>>): Option<int> {
+        const n = unchecked m[(0, 1)]?;
+        return Ok(n + (m[(0, 1)] ?? 0) - 3);
+    }
+    export function methods(): (int, int, int, map<atom, int>, int) {
+        const s = Shop("x");
+        return (apart_call(s), unchecked s.stock().tea, unchecked Shop.stock(s).tea, of_read({1: s}), question({[(0, 1)]: Ok(4)}) ?? 0);
+    }
+}

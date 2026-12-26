@@ -403,8 +403,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
-                    // `sql"..."`: a query (not in a pure function, where a `Sql`
-                    // cannot be made).
+                    // `sql"..."` and `html"..."` (not in a pure function, where
+                    // a `Sql` or a `Html` cannot be made).
                     if !in_pure_function(text, tdp.position) {
                         items.push(CompletionItem {
                             label: "sql\"...\"".into(),
@@ -412,6 +412,15 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                             detail: Some("a SQL query: Sql, its ${...} values sent as parameters".into()),
                             filter_text: Some("sql".into()),
                             insert_text: Some("sql\"$0\"".into()),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            ..Default::default()
+                        });
+                        items.push(CompletionItem {
+                            label: "html\"...\"".into(),
+                            kind: Some(CompletionItemKind::SNIPPET),
+                            detail: Some("HTML: Html, its tags checked and its ${...} values escaped".into()),
+                            filter_text: Some("html".into()),
+                            insert_text: Some("html\"$0\"".into()),
                             insert_text_format: Some(InsertTextFormat::SNIPPET),
                             ..Default::default()
                         });
@@ -1182,8 +1191,15 @@ fn remote_target(
             .or_else(|| lib_file(module))
     };
     if let Some((module, ty)) = r.remote_types.get(&tok) {
-        let (path, target_text, tr) = open(module_file(module)?)?;
-        let sym = *tr.types.get(ty)?;
+        if let Some((path, target_text, tr)) = module_file(module).and_then(open) {
+            if let Some(&sym) = tr.types.get(ty) {
+                return Some((path, target_text, tr, sym));
+            }
+        }
+        // `Json.Tagged`: a struct or interface of namespace `Json` in a file
+        // of its own (lib/Tagged.potion).
+        let (path, target_text, tr) = open(module_file(&format!("{module}.{ty}"))?)?;
+        let sym = tr.local_struct(ty)?.sym;
         return Some((path, target_text, tr, sym));
     }
     // `FileError`: a prelude type, in lib even when the project has its own
@@ -1463,6 +1479,15 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
                 return Some(CompletionItem {
                     label: c.name.clone(),
                     kind: Some(if dot { CompletionItemKind::METHOD } else { CompletionItemKind::FUNCTION }),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
+            }
+            // `Point.ORIGIN`
+            if c.kind == SymbolKind::CONSTANT {
+                return (!dot && !ctor).then(|| CompletionItem {
+                    label: c.name.clone(),
+                    kind: Some(CompletionItemKind::CONSTANT),
                     detail: Some(detail),
                     ..Default::default()
                 });
@@ -1890,6 +1915,10 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     // module's functions (`remote_completions`), not the struct's.
     // (the `.` is cut here, so `URI` alone may read as the struct)
     if r.extern_modules.contains_key(&tok.text) && (k == 0 || r.tokens[k - 1].text != ".") {
+        return None;
+    }
+    // `Constants.` in module Constants: its exports (`remote_completions`).
+    if r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind == resolve::SymKind::Module) && (k == 0 || r.tokens[k - 1].text != ".") {
         return None;
     }
     // `User.`: a struct's functions.
@@ -2619,7 +2648,31 @@ fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Ve
                 .collect(),
         );
     }
-    potion_module_completions(text, &here, &module)
+    let mut items = potion_module_completions(text, &here, &module).unwrap_or_default();
+    items.extend(lib_namespace_items(&module).into_iter().filter(|n| !items.iter().any(|i| i.label == n.label)).collect::<Vec<_>>());
+    (!items.is_empty()).then_some(items)
+}
+
+/// After `Json.`: the structs and interfaces of lib namespace `Json` in
+/// files of their own (`interface Tagged<Tag, Key = #type> for T`).
+fn lib_namespace_items(namespace: &str) -> Vec<CompletionItem> {
+    let prefix = format!("{namespace}.");
+    let mut out = Vec::new();
+    for m in potion::builtin::modules() {
+        let Some(short) = m.name.strip_prefix(&prefix).filter(|s| !s.contains('.')) else { continue };
+        let Some((_, src)) = potion::builtin::source_of(&m.name) else { continue };
+        let decl = src.lines().map(str::trim).find(|l| {
+            ["interface", "struct", "export struct"].iter().any(|k| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')).is_some_and(|r| r.starts_with(short)))
+        });
+        let kind = if decl.is_some_and(|d| d.starts_with("interface")) { CompletionItemKind::INTERFACE } else { CompletionItemKind::STRUCT };
+        out.push(CompletionItem {
+            label: short.to_string(),
+            kind: Some(kind),
+            detail: decl.map(|d| d.trim_end_matches(['{', '}', ';', ' ']).trim_end_matches(" {").to_string()),
+            ..Default::default()
+        });
+    }
+    out
 }
 
 /// Whether `pos` is in the body of a `pure function`.
@@ -2842,10 +2895,30 @@ fn in_test_code(path: &Path) -> bool {
 fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     let src = std::fs::read_to_string(target).ok()?;
     // Unresolved: types as written (`Option<T>`, not expanded).
-    let tokens = potion::lexer::lex(&src).ok()?;
-    let m = match is_lib_file(target) {
-        true => potion::parser::parse_lib(tokens, false).ok()?,
-        false => potion::parser::parse_unresolved(tokens).ok()?,
+    // (a file that does not parse while it is edited: its constants still)
+    let m = potion::lexer::lex(&src).ok().and_then(|tokens| match is_lib_file(target) {
+        true => potion::parser::parse_lib(tokens, false).ok(),
+        false => potion::parser::parse_unresolved(tokens).ok(),
+    });
+    // `Files.READ`
+    fn consts(syms: Vec<DocumentSymbol>, out: &mut Vec<CompletionItem>) {
+        for s in syms {
+            match s.kind {
+                SymbolKind::MODULE => consts(s.children.unwrap_or_default(), out),
+                SymbolKind::CONSTANT if s.detail.as_deref().is_some_and(|d| d.starts_with("export ")) => out.push(CompletionItem {
+                    label: s.name,
+                    kind: Some(CompletionItemKind::CONSTANT),
+                    detail: s.detail.map(|d| d.trim_start_matches("export ").to_string()),
+                    ..Default::default()
+                }),
+                _ => {}
+            }
+        }
+    }
+    let mut constants = Vec::new();
+    consts(document_symbols(&src), &mut constants);
+    let Some(m) = m else {
+        return Some(constants.into_iter().chain(exported_patterns(&src)).collect());
     };
     let types = m.types.iter().filter(|d| d.export).map(|d| CompletionItem {
         label: d.name.clone(),
@@ -2859,6 +2932,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     });
     Some(
         types
+            .chain(constants)
             .chain(exported_patterns(&src))
             .collect::<Vec<_>>()
             .into_iter()
@@ -3656,6 +3730,54 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    let declared = hover_declared(docs, path, text, line0, col);
+    let Some((name, ty, range)) = narrowed_at(path, text, line0, col) else { return declared };
+    // `port: int | #none`, `User.email: string | #none = #none`: as declared
+    let was = declared.as_ref().and_then(|h| match &h.contents {
+        HoverContents::Markup(m) => {
+            let code = m.value.strip_prefix("```potion\n")?.lines().next()?;
+            let (_, ty) = code.split_once(": ")?;
+            Some(ty.split(" = ").next().unwrap_or(ty).to_string())
+        }
+        _ => None,
+    });
+    let ty = ty.to_string();
+    let mut value = format!("```potion\n{name}: {ty}\n```");
+    if let Some(was) = was.filter(|w| *w != ty) {
+        value.push_str(&format!("\n\nNarrower here, after a check or an assignment: declared `{was}`."));
+    }
+    Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: Some(range) })
+}
+
+/// What is read at (0-based line, char column) with a type narrower than
+/// declared there: its text as written (`port`, `user.email`), that type,
+/// and the range of the hovered name.
+fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<(String, potion::ast::Type, Range)> {
+    // (the code in `${...}` too)
+    let r = resolve::resolve(text)?;
+    let toks = &r.tokens;
+    let k = r.token_at(line0, col).filter(|&k| toks[k].kind == potion_fmt::Kind::Word)?;
+    let (_, narrowed) = potion::typecheck::with_narrowed_types(|| check(path, text));
+    if narrowed.is_empty() {
+        return None;
+    }
+    // `port`, then `user.email` from `user` (and `a.b.c` further back).
+    let mut start = k;
+    let mut name = toks[k].text.clone();
+    loop {
+        let (line, col1) = (toks[start].line, toks[start].col + 1);
+        if let Some(b) = narrowed.iter().rev().find(|b| b.name == name && b.span.line == line && b.span.col == col1) {
+            return Some((name, b.ty.clone(), token_range(text, &toks[k])));
+        }
+        if start < 2 || toks[start - 1].text != "." || toks[start - 2].kind != potion_fmt::Kind::Word {
+            return None;
+        }
+        start -= 2;
+        name = format!("{}.{name}", toks[start].text);
+    }
+}
+
+fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
     // In `sql"..."`: what the name is in the schema.
     if let Some(value) = path.filter(|_| sqlnav::in_query(text, line0, col)).and_then(|p| sqlnav::hover(&sql_schema_of(docs, p, text)?, text, line0, col)) {
         return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
@@ -3732,6 +3854,16 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
         return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
     }
+    // `unchecked m["tea"]`, `unchecked menu[drink] += 1`, `= unchecked stock;`
+    if r.tokens[tok].text == "unchecked" && !r.refs.contains_key(&tok) {
+        let next = r.tokens.get(tok + 1);
+        if next.is_some_and(|t| t.text.starts_with("sql\"")) {
+            return Some(markdown("unchecked\n\nThe query is not checked against the schema: its columns and types are taken as written.".into()));
+        }
+        if next.is_some_and(|t| !matches!(t.text.as_str(), "function" | "module" | "struct" | "server" | "extern")) {
+            return Some(markdown("unchecked\n\nReads the keys of a map that nothing here shows to be there, over the whole path after it (`unchecked m[\"a\"].x[k]`); a key that is missing raises `badkey`. It covers the read beside it: `unchecked m[k] + 5` adds to the read. Where the key is known (after `Map.has_key`, an assignment, or in a map written out here) `m[k]` needs none.".into()));
+        }
+    }
     // `<T: json>`
     if r.tokens[tok].text == "json" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && in_type_params(&r, tok) {
         return Some(markdown("json\n\nA type with a JSON form: inside, `Json.decode<T>` and `Json.encode` work on a `T`, and each call passes how to read and write the type it gives.".into()));
@@ -3746,8 +3878,10 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     }
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
-        let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
+        let (target_path, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
         let mut shown = extern_call_shown(&r, tok, &target_text, &tr, sym, item_hover(&target_text, &tr, sym)?);
+        shown = const_shown(shown, Some(&target_path), &target_text, &tr, sym);
+        shown = pure_fn_note(shown, Some(&target_path), &target_text, &tr, sym);
         // `Task.await(t)`: the type parameters, from the arguments' types.
         if given.is_none() && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
             let close = resolve::matching_close(&r.tokens, tok + 1);
@@ -3802,11 +3936,12 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
+        resolve::SymKind::Constant => const_shown(item_hover(text, &r, sym_id)?, path, text, &r, sym_id) + &doc_comment(text, &r, sym_id),
         resolve::SymKind::Field => {
             let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
             instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
         }
-        _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
+        _ => pure_fn_note(extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id), path, text, &r, sym_id),
     };
     Some(markdown(shown))
 }
@@ -4427,6 +4562,7 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             return Some(format!("{export}pattern {}{rest}", c.name));
         }
         SymbolKind::INTERFACE => return Some(format!("interface {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::CONSTANT => return c.detail,
         SymbolKind::METHOD => {
             // `export call (state: Cache): int` → `export call reads(state: Cache): int`
             let d = c.detail.unwrap_or_default();
@@ -4522,6 +4658,7 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
     }
+    generics_check(&module)?;
     Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
 }
 
@@ -5260,6 +5397,44 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
+        // `export const READ = 0b100;` in a module, struct or server: detail
+        // the declaration as written.
+        if t == "const"
+            && name.kind == potion_fmt::Kind::Word
+            && resolve::is_const_name(&name.text)
+            && matches!(next(i + 2), "=" | ":")
+            && stack.last().is_some_and(|(_, d)| *d == depth)
+        {
+            let mut j = i + 2;
+            let mut d = 0i32;
+            while j < toks.len() {
+                match toks[j].text.as_str() {
+                    "(" | "[" | "{" => d += 1,
+                    ")" | "]" | "}" if d == 0 => break,
+                    ")" | "]" | "}" => d -= 1,
+                    ";" if d == 0 => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let export = i > 0 && toks[i - 1].text == "export";
+            let code = join_code(toks[i + 2..j].iter().map(|t| t.text.as_str()));
+            let code = if code.starts_with(':') { code } else { format!(" {code}") };
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{}const {}{code}", if export { "export " } else { "" }, name.text)),
+                kind: SymbolKind::CONSTANT,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            add(&mut stack, &mut modules, sym);
+            i = j;
+            continue;
+        }
         if t == "pattern"
             && name.kind == potion_fmt::Kind::Word
             && matches!(next(i + 2), "(" | "<")
@@ -5919,6 +6094,55 @@ mod tests {
     }
 
     #[test]
+    fn narrowed_types() {
+        let src = "struct U(email: string | #none = #none);\n\nmodule M {\n    function f(port: int | #none, u: U): string {\n        if (port == #none) {\n            return \"\";\n        }\n        return u.email == #none ? \"${port}\" : \"${port} ${u.email}\";\n    }\n}\n";
+        let at = |line: usize, needle: &str, nth: usize| {
+            let l = src.lines().nth(line).unwrap();
+            let mut c = 0;
+            for _ in 0..=nth {
+                c = l[c..].find(needle).unwrap() + c + 1;
+            }
+            hover_text_full(src, line, c)
+        };
+        assert!(at(7, "port", 0).starts_with("```potion\nport: int\n```\n\nNarrower here"), "{}", at(7, "port", 0));
+        assert!(at(7, "email", 1).starts_with("```potion\nu.email: string\n```"), "{}", at(7, "email", 1));
+        // the check itself reads the declared type
+        assert!(!at(4, "port", 0).contains("Narrower"), "{}", at(4, "port", 0));
+    }
+
+    #[test]
+    fn unchecked_reads() {
+        let src = "module M {\n    function f(m: map<string, int>): int -> unchecked m[\"a\"] + 1;\n}\n";
+        let col = src.lines().nth(1).unwrap().find("unchecked").unwrap() + 2;
+        assert!(hover_text_full(src, 1, col).starts_with("```potion\nunchecked\n```\n\nReads the keys"), "{}", hover_text_full(src, 1, col));
+    }
+
+    #[test]
+    fn tagged_structs() {
+        // `Json.Tagged`: an interface of namespace Json in lib/Tagged.potion
+        let src = "struct Say(text: string): Json.Tagged<#say>;\n";
+        let shown = hover_text_full(src, 0, src.find("Tagged").unwrap() + 1);
+        assert!(shown.starts_with("```potion\ninterface Tagged<Tag, Key = #type> for T\n```"), "{shown}");
+        let items = lib_namespace_items("Json");
+        let t = items.iter().find(|i| i.label == "Tagged").unwrap();
+        assert_eq!((t.kind, t.detail.as_deref()), (Some(CompletionItemKind::INTERFACE), Some("interface Tagged<Tag, Key = #type> for T")));
+    }
+
+    #[test]
+    fn html_literals() {
+        // `html"""..."""` over lines: the sigil, and the values in it.
+        let src = "module M {\n    function f(title: string): Html -> html\"\"\"\n        <h1 class=\"big\">${\n            title\n        }</h1>\n        \"\"\";\n    function g(t: string): string -> Html.to_string(html\"<p>${t}</p>\");\n}\n";
+        let shown = hover_text_full(src, 1, src.lines().nth(1).unwrap().find("html\"").unwrap() + 1);
+        assert!(shown.starts_with("```potion\nexport native sigil html: Html\n```"), "{shown}");
+        let (path, text, tok) = sigil_declaration("html").unwrap();
+        assert!(path.ends_with("Core.potion"));
+        assert_eq!(text.lines().nth(tok.line - 1).unwrap().trim(), "export native sigil html: Html;");
+        assert_eq!(hover_text(src, 3, 13).as_deref(), Some("title: string"));
+        let col = src.lines().nth(6).unwrap().find("${t}").unwrap() + 2;
+        assert_eq!(hover_text(src, 6, col).as_deref(), Some("t: string"));
+    }
+
+    #[test]
     fn extern_servers() {
         let src = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, string>;\n    unchecked function get_members(scope: atom, group: string): list<pid<string>>;\n}\n\n/// Rooms.\nextern server Rooms(size: int = 100) {\n    function start(state: Rooms, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function members(rooms: atom, room: string): list<pid<string>> -> pg.get_members(rooms, room);\n}\n\nsupervisor App {\n    Rooms() as Staff;\n}\n\nmodule M {\n    export function f(): int {\n        App.start();\n        const n = List.length(App.Staff.members(\"a\"));\n        const rooms = Rooms.start(size: 10);\n        return n + List.length(rooms.members(\"b\"));\n    }\n}\n";
         let tdp = |line: u32, col: u32| TextDocumentPositionParams {
@@ -6049,6 +6273,95 @@ mod tests {
         assert!(labels.starts_with(&["id".to_string(), "name".to_string()]) && labels.contains(&"orders".to_string()), "{labels:?}");
         // not in a query
         assert!(sql_definition(&docs, &at("export function adults", 20)).is_none());
+    }
+
+    #[test]
+    fn pure_functions_with_function_types() {
+        let path = std::fs::canonicalize("../../examples/PureLambdas.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap().replacen(
+            "    pure function is_even",
+            "    export pure function passes(rules: (string, list<Rule>), n: int): bool -> true;\n\n    pure function is_even",
+            1,
+        );
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let shown = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            match hover(&docs, Some(&path), &text, l, line.find(needle).unwrap() + off).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        let note = "called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust";
+        assert!(shown("function count_if", 9).contains(note));
+        assert!(shown("count_if(xs, is_even)", 2).contains(note));
+        assert!(shown("function multiply_by", 9).contains(note));
+        // a struct with a function field, in a tuple's list
+        assert!(shown("function passes", 9).contains(note));
+        assert!(!shown("function count_even", 9).contains(note));
+        assert!(!shown("function discounted", 9).contains(note));
+        // generic ones too, without function types
+        let path = std::fs::canonicalize("../../examples/PureGenerics.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let docs = Docs::from([(path_to_uri(&path).unwrap().to_string(), text.clone())]);
+        let shown = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            match hover(&docs, Some(&path), &text, l, line.find(needle).unwrap() + off).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        assert!(shown("function to_list", 9).contains(&format!("It is generic, so it has no native code of its own: {note}")));
+        // what native code cannot do with a generic one's types, as `potion build` says
+        let src = "module M { export pure function f<T>(x: T, n: int): int -> n == 0 ? 0 : f([x], n - 1); }";
+        let e = check(None, src).unwrap_err();
+        assert!(e.message.contains("calls itself with ever larger types"), "{}", e.message);
+    }
+
+    #[test]
+    fn constants() {
+        let path = std::fs::canonicalize("../../examples/Constants.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        let shown = |needle: &str, off: usize| {
+            let (l, c) = at(needle, off);
+            match hover(&docs, Some(&path), &text, l, c).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        // the type (from the checker), the value where it is computed, the doc
+        assert!(shown("const READ", 7).contains("export const READ: int = 0b100\n```\n\nOne bit each."), "{}", shown("const READ", 7));
+        assert!(shown("        READ ->", 9).contains("export const READ: int"));
+        assert!(shown("Constants.ALL", 11).contains("export const ALL: int = READ | WRITE | RUN // 7"));
+        assert!(shown("const PATIENCE", 7).contains("const PATIENCE: int = (int) (1.5 * MINUTE) // 90000"));
+        assert!(shown("n * MINUTE", 6).contains("const MINUTE: float = 60_000"));
+        assert!(shown("Point.ORIGIN.text", 7).contains("export const ORIGIN: Point = Point(0, 0)"));
+        // in patterns and ranges they are uses, not variables
+        let r = resolve::resolve(&text).unwrap();
+        let (l, c) = at("1..MAX_NAME", 3);
+        let k = r.token_at(l, c).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].kind, resolve::SymKind::Constant);
+        // the outline
+        let outline = document_symbols(&text);
+        let consts: Vec<&str> = outline.iter().flat_map(|m| m.children.iter().flatten()).filter(|c| c.kind == SymbolKind::CONSTANT).map(|c| c.name.as_str()).collect();
+        assert_eq!(consts, ["ORIGIN", "READ", "WRITE", "RUN", "ALL", "MINUTE", "PATIENCE", "MAX_NAME", "LETTERS", "TITLES", "NOTHING"]);
+        // after `Point.`: its constant and functions; after `Constants.` (in
+        // another file): the exported ones
+        let labels = |typed: &str| {
+            let typing = text.replacen("        const names", &format!("        {typed}\n        const names"), 1);
+            let (l, _) = typing.lines().enumerate().find(|(_, t)| t.trim() == typed).unwrap();
+            let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 8 + typed.len() as u32) };
+            dot_completions(&typing, Some(&path), &tdp).or_else(|| remote_completions(&typing, &tdp)).unwrap_or_default().into_iter().map(|i| i.label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels("Point."), ["ORIGIN", "text"]);
+        assert!(["READ", "WRITE", "RUN", "ALL", "name"].iter().all(|n| labels("Constants.").iter().any(|l| l == n)));
+        assert!(!labels("Constants.").iter().any(|l| l == "MINUTE"));
     }
 
     #[test]
@@ -6378,10 +6691,10 @@ mod tests {
         assert!(hover_text(src, 1, 24).unwrap().starts_with("export native type stream<T>"));
         assert_eq!(hover_text(src, 5, 19).as_deref(), Some("x: int"));
         assert_eq!(hover_text(src, 8, 16).as_deref(), Some("y: int"));
-        // `Stream` is not portable: nothing of it in a pure function
+        // all of `Stream` is portable: offered in a pure function too
         let stream = module_exports(&lib_file("Stream").unwrap()).unwrap();
         assert!(stream.iter().any(|i| i.label == "take"));
-        assert!(!stream.iter().any(|i| callable_from_pure(i.detail.as_deref())));
+        assert!(stream.iter().all(|i| callable_from_pure(i.detail.as_deref())));
     }
 
     #[test]
@@ -7402,5 +7715,345 @@ mod cross_module_tests {
         let p = Path::new("/tmp/a b/Éo.potion");
         let u = path_to_uri(p).unwrap();
         assert_eq!(uri_to_path(&u).unwrap(), p);
+    }
+}
+
+/// A constant's hover: its type where none is written (from the type
+/// checker), and its value where it is computed (`ALL = READ | WRITE`
+/// shows `// 7`).
+fn const_shown(shown: String, path: Option<&Path>, text: &str, r: &resolve::Resolved, sym: usize) -> String {
+    let s = &r.symbols[sym];
+    if s.kind != resolve::SymKind::Constant {
+        return shown;
+    }
+    let (code, rest) = match shown.find('\n') {
+        Some(at) => (&shown[..at], &shown[at..]),
+        None => (shown.as_str(), ""),
+    };
+    let head = format!("const {}", s.name);
+    let Some(at) = code.find(&head) else { return shown };
+    let after = &code[at + head.len()..];
+    let mut out = code.to_string();
+    if after.starts_with(" =") {
+        let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+        let at_tok = |k: usize| r.tokens.get(k).map(|t| (t.line, t.col + 1));
+        let places = [s.def.checked_sub(1).and_then(at_tok), s.def.checked_sub(2).and_then(at_tok), at_tok(s.def)];
+        if let Some(b) = bindings.iter().find(|b| b.name == s.name && places.contains(&Some((b.span.line, b.span.col)))) {
+            out = format!("{}{head}: {}{after}", &code[..at], b.ty);
+        }
+    }
+    if let Some(v) = const_value(r, sym, 0).filter(|_| computed(r, s.def)) {
+        out.push_str(&format!(" // {v}"));
+    }
+    out + rest
+}
+
+/// Whether constant `def`'s value names other values (`READ | WRITE`).
+fn computed(r: &resolve::Resolved, def: usize) -> bool {
+    let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    let mut k = def + 1;
+    while k < r.tokens.len() && txt(k) != "=" {
+        k += 1;
+    }
+    r.tokens[k + 1..].iter().take_while(|t| t.text != ";").any(|t| t.kind == potion_fmt::Kind::Word && resolve::is_const_name(&t.text))
+}
+
+#[derive(Clone, Copy)]
+enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Num::Int(n) => write!(f, "{n}"),
+            Num::Float(x) if x.fract() == 0.0 && x.abs() < 1e16 => write!(f, "{x:.1}"),
+            Num::Float(x) => write!(f, "{x}"),
+        }
+    }
+}
+
+/// The value of constant `sym` of this file when it is a number made of
+/// numbers and other constants (`READ | WRITE`, `(int) (1.5 * MINUTE)`).
+fn const_value(r: &resolve::Resolved, sym: usize, depth: usize) -> Option<Num> {
+    if depth > 16 || r.symbols[sym].kind != resolve::SymKind::Constant {
+        return None;
+    }
+    let def = r.symbols[sym].def;
+    let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    let float = txt(def + 1) == ":" && txt(def + 2) == "float";
+    let mut k = def + 1;
+    while k < r.tokens.len() && txt(k) != "=" {
+        k += 1;
+    }
+    let start = k + 1;
+    let mut end = start;
+    let mut d = 0i32;
+    while end < r.tokens.len() {
+        match txt(end) {
+            "(" | "[" | "{" => d += 1,
+            ")" | "]" | "}" => d -= 1,
+            ";" if d == 0 => break,
+            _ => {}
+        }
+        end += 1;
+    }
+    let mut p = NumParser { r, at: start, end, depth };
+    let v = p.binary(0)?;
+    if p.at != end {
+        return None;
+    }
+    Some(match v {
+        Num::Int(n) if float => Num::Float(n as f64),
+        v => v,
+    })
+}
+
+struct NumParser<'a> {
+    r: &'a resolve::Resolved,
+    at: usize,
+    end: usize,
+    depth: usize,
+}
+
+impl NumParser<'_> {
+    fn txt(&self, k: usize) -> &str {
+        if k >= self.end {
+            return "";
+        }
+        self.r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("")
+    }
+
+    /// The operator here, its precedence (as the compiler's) and its width.
+    fn op(&self) -> Option<(&'static str, u8, usize)> {
+        let adjacent = |a: usize| {
+            let (x, y) = (&self.r.tokens[a], self.r.tokens.get(a + 1));
+            y.is_some_and(|y| y.line == x.line && y.col == x.col + x.text.chars().count())
+        };
+        Some(match self.txt(self.at) {
+            "|" => ("|", 6, 1),
+            "^" => ("^", 7, 1),
+            "&" => ("&", 8, 1),
+            "<<" => ("<<", 9, 1),
+            ">>" => (">>", 9, 1),
+            "<" if self.txt(self.at + 1) == "<" && adjacent(self.at) => ("<<", 9, 2),
+            ">" if self.txt(self.at + 1) == ">" && adjacent(self.at) => (">>", 9, 2),
+            "+" => ("+", 10, 1),
+            "-" => ("-", 10, 1),
+            "*" => ("*", 11, 1),
+            "/" => ("/", 11, 1),
+            "%" => ("%", 11, 1),
+            _ => return None,
+        })
+    }
+
+    fn binary(&mut self, min: u8) -> Option<Num> {
+        let mut lhs = self.unary()?;
+        while let Some((op, prec, width)) = self.op() {
+            if prec < min {
+                break;
+            }
+            self.at += width;
+            let rhs = self.binary(prec + 1)?;
+            lhs = apply(op, lhs, rhs)?;
+        }
+        Some(lhs)
+    }
+
+    fn unary(&mut self) -> Option<Num> {
+        match self.txt(self.at) {
+            "-" => {
+                self.at += 1;
+                Some(match self.unary()? {
+                    Num::Int(n) => Num::Int(-n),
+                    Num::Float(x) => Num::Float(-x),
+                })
+            }
+            "~" => {
+                self.at += 1;
+                match self.unary()? {
+                    Num::Int(n) => Some(Num::Int(!n)),
+                    Num::Float(_) => None,
+                }
+            }
+            "(" if matches!(self.txt(self.at + 1), "int" | "int64" | "float") && self.txt(self.at + 2) == ")" => {
+                let to = self.txt(self.at + 1).to_string();
+                self.at += 3;
+                let v = self.unary()?;
+                Some(match (to.as_str(), v) {
+                    ("float", Num::Int(n)) => Num::Float(n as f64),
+                    ("float", v) => v,
+                    (_, Num::Float(x)) => Num::Int(x.trunc() as i128),
+                    (_, v) => v,
+                })
+            }
+            "(" => {
+                self.at += 1;
+                let v = self.binary(0)?;
+                if self.txt(self.at) != ")" {
+                    return None;
+                }
+                self.at += 1;
+                Some(v)
+            }
+            _ => {
+                let k = self.at;
+                let t = self.r.tokens.get(k).filter(|_| k < self.end)?;
+                self.at += 1;
+                if t.kind == potion_fmt::Kind::Number {
+                    return number(&t.text);
+                }
+                let &sym = self.r.refs.get(&k)?;
+                const_value(self.r, sym, self.depth + 1)
+            }
+        }
+    }
+}
+
+fn number(s: &str) -> Option<Num> {
+    let s = s.replace('_', "");
+    let int = |digits: &str, radix: u32| i128::from_str_radix(digits, radix).ok().map(Num::Int);
+    if let Some(b) = s.strip_prefix("0b") {
+        return int(b, 2);
+    }
+    if let Some(x) = s.strip_prefix("0x") {
+        return int(x, 16);
+    }
+    if let Some(o) = s.strip_prefix("0o") {
+        return int(o, 8);
+    }
+    if s.contains(['.', 'e', 'E']) {
+        return s.parse().ok().map(Num::Float);
+    }
+    int(&s, 10)
+}
+
+fn apply(op: &str, a: Num, b: Num) -> Option<Num> {
+    use Num::*;
+    Some(match (a, b) {
+        (Int(x), Int(y)) => Int(match op {
+            "|" => x | y,
+            "^" => x ^ y,
+            "&" => x & y,
+            "<<" => x.checked_shl(u32::try_from(y).ok()?)?,
+            ">>" => x.checked_shr(u32::try_from(y).ok()?)?,
+            "+" => x.checked_add(y)?,
+            "-" => x.checked_sub(y)?,
+            "*" => x.checked_mul(y)?,
+            "/" => x.checked_div(y)?,
+            "%" => x.checked_rem(y)?,
+            _ => return None,
+        }),
+        (x, y) => {
+            let f = |n: Num| match n {
+                Int(i) => i as f64,
+                Float(v) => v,
+            };
+            let (x, y) = (f(x), f(y));
+            Float(match op {
+                "+" => x + y,
+                "-" => x - y,
+                "*" => x * y,
+                "/" => x / y,
+                _ => return None,
+            })
+        }
+    })
+}
+
+/// A pure function with a function type in its signature (also inside a
+/// struct, list, tuple or union) has no native code of its own: ordinary
+/// code runs it on the BEAM, pure code in Rust. Its hover says so.
+fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Resolved, sym: usize) -> String {
+    if r.symbols[sym].kind != resolve::SymKind::Function {
+        return shown;
+    }
+    let code = shown.lines().next().unwrap_or("");
+    let head = code.split(['(', '<']).next().unwrap_or("");
+    if !head.split_whitespace().any(|w| w == "pure") || !head.split_whitespace().any(|w| w == "function") {
+        return shown;
+    }
+    let sig = &code[head.len()..];
+    // `last<T>(...)`: Rust copies only for the types pure code calls it with
+    let generic = sig.starts_with('<');
+    if !generic && !holds_fn_text(sig, path, decl, r, &mut Vec::new()) {
+        return shown;
+    }
+    let why = if generic {
+        "It is generic"
+    } else if sig.contains("=>") {
+        "A function type is in its signature"
+    } else if names_stream(sig) {
+        "A stream is in its signature"
+    } else {
+        "A value in its signature holds a function or a stream"
+    };
+    let note = format!("{why}, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.");
+    format!("{shown}\n\n{note}")
+}
+
+/// Whether type text `ty` holds a function: `=>`, or a struct (of `decl`,
+/// else of the project or lib) with such a field.
+fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolved, seen: &mut Vec<String>) -> bool {
+    // (A stream holds functions too.)
+    if ty.contains("=>") || names_stream(ty) {
+        return true;
+    }
+    for w in ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
+        if !w.rsplit('.').next().unwrap_or(w).starts_with(|c: char| c.is_ascii_uppercase()) || seen.iter().any(|s| s == w) || seen.len() > 16 {
+            continue;
+        }
+        seen.push(w.to_string());
+        let short = w.rsplit('.').next().unwrap_or(w);
+        let own = document_symbols(decl);
+        let src;
+        let syms = if find_struct(&own, short).is_some() {
+            own
+        } else {
+            match struct_file(path, r, w) {
+                Some((text, _)) => {
+                    src = text;
+                    document_symbols(&src)
+                }
+                None => continue,
+            }
+        };
+        let Some(st) = find_struct(&syms, short) else { continue };
+        let fields: Vec<String> = st.children.iter().flatten().filter(|c| c.kind == SymbolKind::FIELD).filter_map(|c| c.detail.clone()).collect();
+        if fields.iter().any(|f| holds_fn_text(f, path, decl, r, seen)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether type text `ty` names `stream<...>` (not `my_stream<...>`).
+fn names_stream(ty: &str) -> bool {
+    ty.match_indices("stream<").any(|(at, _)| !ty[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
+}
+
+fn find_struct(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
+    syms.iter().find_map(|s| {
+        if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS) && s.name == name {
+            return Some(s.clone());
+        }
+        find_struct(s.children.as_deref().unwrap_or_default(), name)
+    })
+}
+
+/// What native code cannot do with a generic pure function's types (a call
+/// with ever larger types, sorting `atom`s, comparing functions), as
+/// `potion build` checks it: here within the file (the lib's and other
+/// modules' functions are not followed).
+fn generics_check(module: &potion::ast::Module) -> Result<(), potion::CompileError> {
+    let has_generic_pure = module.functions.iter().any(|f| f.pure && !f.type_params.is_empty());
+    if !has_generic_pure {
+        return Ok(());
+    }
+    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| potion::rustgen::check_generics(&[module])));
+    match walked {
+        Ok(Err((m, e))) if m == module.name => Err(e),
+        _ => Ok(()),
     }
 }

@@ -1,0 +1,41 @@
+struct Collatz(start: int): Iterable<int> {
+    export pure function iterate(c: Collatz): stream<int> {
+        return Stream.unfold(c.start, (n) => n == 0 ? #none : Ok((n, next(n))));
+    }
+
+    // The next number, or 0 at the end.
+    pure function next(n: int): int -> n == 1 ? 0 : n % 2 == 0 ? n / 2 : 3 * n + 1;
+}
+
+module Main {
+    pure function first_primes(count: int): list<int> {
+        return Stream.iterate(2, (n) => n + 1)
+            |> Stream.filter(is_prime)
+            |> Stream.take(count)
+            |> Stream.to_list();
+    }
+
+    pure function is_prime(n: int): bool {
+        for (const d in Stream.iterate(2, (d) => d + 1)) {
+            if (d * d > n) {
+                return true;
+            }
+            if (n % d == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    pure function highest(start: int): int {
+        let top = 0;
+        for (const n in Collatz(start)) {
+            top = Int.max(top, n);
+        }
+        return top;
+    }
+
+    export function main(): (list<int>, int) {
+        return (first_primes(10), highest(27));
+    }
+}

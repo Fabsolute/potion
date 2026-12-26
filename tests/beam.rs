@@ -2893,9 +2893,9 @@ module Checked {
     export function too_long(): (atom, atom) { return erlang.make_tuple(3, #x); }
     export function good_map(): map<atom, int> { return maps.put(#b, 2, {a: 1}); }
     export function bad_values(): map<atom, float> { return maps.from_list([(#a, 1)]); }
-    export function missing_in_pattern(): int { let {nope} = good_map(); return nope; }
+    export function missing_in_pattern(): int { let {nope} = unchecked good_map(); return nope; }
     export function spreads(xs: list<int>): list<int> { return [0, ...xs, 9, ...xs]; }
-    export function computed_key(k: atom): int { let {[k]: v} = good_map(); return v; }
+    export function computed_key(k: atom): int { let {[k]: v} = unchecked good_map(); return v; }
 }
 "#;
     build_source("Checked", src, &dir);
@@ -2978,7 +2978,7 @@ module Checked {
     }
     export function by_key(m: map<string, int>, k: string): int {
         return match (m) {
-            {[k]: v} if v > m["min"] -> v,
+            {[k]: v} if v > unchecked m["min"] -> v,
             _ -> 0,
         };
     }
@@ -3029,7 +3029,7 @@ module Corners {
     type R = (#ok, int) | (#error, string);
     function g(x: int): int { return x * 10; }
     export function rest(m: map<atom, int>): (int, map<atom, int>) {
-        let {tea, ...others} = m;
+        let {tea, ...others} = unchecked m;
         return (tea, others);
     }
     export function nested(x: int): int {
@@ -5400,7 +5400,7 @@ module Fns {
         ("module Bad { function f(): bool { let g = (x: int) => x; return g == g; } }", "functions cannot be compared"),
         ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
         ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),
-        ("module Bad { pure function f(): int64 { let g = (x: int64) => x; return 1; } }", "cannot use lambdas"),
+        ("module Bad { pure function f(): int64 { let g = (x: int64) => self(); return 1; } }", "in a pure function"),
         ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot tell what type parameter `T` of `id`"),
         ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
         ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
@@ -5546,7 +5546,7 @@ module Order {
         ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) => _) |> List.length(); } }", "`_` stands for"),
         ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call or a lambda"),
         ("module Bad { export function f(x: int): int { return x |> (a, b) => a + b; } }", "its one parameter, but this one has 2"),
-        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => v; } }", "cannot use lambdas"),
+        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => g(v); } function g(x: int64): int64 -> x; }", "cannot call `g` in a pure function"),
         ("module Bad { export function f(x: int): int { return x |> (v) => _; } }", "`_` stands for"),
         ("module Bad { export function f(x: int): string { return x |> (v: string) => v; } }", "expected `string`, found `int`"),
     ] {
@@ -5919,6 +5919,126 @@ fn nothing_after_raise() {
         let message = compile_error(&[("U.potion", &format!("module U {{ export function f(n: int): int {{ {body} }} }}"))], &potion::Options::default());
         assert!(message.contains(want), "{body}: {message}");
     }
+}
+
+/// Inline bodies, strings and `void` calls as short Erlang: no applied funs,
+/// no variables for literals, no `ok` nobody reads.
+#[test]
+fn short_erlang() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let source = r#"module Short {
+    export function hello() {
+        IO.println("Mixing the potion...");
+    }
+    export function text(n: string, i: int): string {
+        IO.println("${n} has ${i}");
+        sleep(5);
+        return "a${"b"}c${1}${n}";
+    }
+    export function more(xs: list<int>, s: string): list<int> {
+        List.each(xs, (x) => IO.print("${x}"));
+        const one = File.exists("a${s}");
+        return List.map(xs, (x) => x + 1);
+    }
+    export function fails(
+        s: string
+    ): string {
+        const upper = String.upper(
+            s
+        );
+        return "${upper}!";
+    }
+}
+"#;
+    let dir = out_dir("short_erlang");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Short.potion"), source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").arg(dir.join("Short.potion")).arg("-o").arg(&dir).arg("--emit-erl").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let erl = std::fs::read_to_string(dir.join("Potion.Short.erl")).unwrap();
+    let body: String = erl.lines().skip_while(|l| !l.starts_with("hello()")).filter(|l| !l.starts_with("-spec")).collect();
+    let tight = |s: &str| s.split_whitespace().collect::<String>();
+    assert_eq!(
+        tight(&body),
+        tight(r#"hello() -> io:put_chars(<<"Mixing the potion...\n">>). text(N, I) -> io:put_chars(<<N/binary, " has ", (integer_to_binary(I))/binary, "\n">>), timer:sleep(5), <<"abc1",N/binary>>. more(Xs, S) -> lists:foreach(fun(X) -> io:put_chars(integer_to_binary(X)) end, Xs), One = filelib:is_file(<<"a",S/binary>>), lists:map(fun(X@1) -> X@1 + 1 end, Xs). fails(S) -> Upper = string:uppercase(S), <<Upper/binary,"!">>."#)
+    );
+    // A failure in an inline body is at the line of the call.
+    assert_erlang(&dir, &["try 'Potion.Short':fails(foo) catch error:_:St -> {_, fails, 1, At} = lists:keyfind('Potion.Short', 1, St), {line, 18} =:= lists:keyfind(line, 1, At) end"]);
+
+    // The same values, effects and order as calls.
+    let order = r#"
+extern module erlang {
+    unchecked function put(key: atom, value: list<int>): list<int>;
+    unchecked function get(key: atom): list<int>;
+}
+module O {
+    function log(n: int): int { const old = erlang.get(#log); erlang.put(#log, [n, ...old]); return n; }
+    inline function sub(a: int, b: int): int -> b - a;
+    inline function add3(a: int, b: int, c: int): int -> a + b * 2 + c;
+    inline function twice(a: int): int -> a + a;
+    inline function skip(a: int, b: int): int -> b;
+    inline function maybe(c: bool, a: int): int -> c ? a : 0;
+    inline function each(xs: list<int>, a: int): list<int> -> [x in xs -> x + a];
+    inline function late(a: int, f: (int) => int): int { log(50); return f(a); }
+    inline function clamp(n: int): int { if (n > 10) { n = 10; } n += 1; return n; }
+    inline function early(xs: list<int>): int { for (const x in xs) { if (x > 1) { return x; } } return -1; }
+    inline function word(a: string, b: string): string -> "${b}-${a}";
+    inline function wait(ms: int): string {
+        const p = spawn receives int { receive { n -> show(n), after ms -> show(ms) }; };
+        send(p, 5);
+        return "late";
+    }
+    inline function guarded(n: int, m: int): string -> match (n) { x if x > m -> "big", _ -> "small" };
+    function show(n: int): string { log(n); return "s${n}"; }
+    function run(f: () => int): (int, list<int>) { erlang.put(#log, []); const r = f(); return (r, erlang.get(#log)); }
+    export function all(): list<(int, list<int>)> {
+        const x = 7;
+        return [
+            run(() => sub(log(1), log(2))),
+            run(() => sub(log(1), 5)),
+            run(() => add3(log(1), log(2), log(3))),
+            run(() => add3(x, log(2), log(3))),
+            run(() => twice(log(4))),
+            run(() => skip(log(1), log(2))),
+            run(() => maybe(false, log(9))),
+            run(() => List.length(each([1, 2, 3], log(9)))),
+            run(() => late(log(1), (n) => n + log(2) + x)),
+            run(() => clamp(log(20)) + clamp(3)),
+            run(() => early([log(1), log(2), 3])),
+            run(() => log(1) |> sub(log(2), _)),
+            run(() => log(1) |> add3(log(2), _, log(3))),
+            run(() => log(1) |> add3(x, _, log(3))),
+        ];
+    }
+    export function loops(): list<int> {
+        let out: list<int> = [];
+        for (const i in 1..3) {
+            out = [early([i, i + 1]), ...out];
+            if (clamp(i) == 3) { continue; }
+            out = [clamp(i + 9), ...out];
+        }
+        return out;
+    }
+    export function text(): (string, string, string, list<int>, string) {
+        erlang.put(#log, []);
+        const a = word(show(1), show(2));
+        const w = "${wait(1)}${wait(2)}é${1}${#tea}${true}${2.5}";
+        return (a, w, guarded(log(3), log(2)), erlang.get(#log), word("ü", "x"));
+    }
+}
+"#;
+    build_files(&[("O.potion", order)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.O':all() =:= [{1, [2,1]}, {4, [1]}, {8, [3,2,1]}, {14, [3,2]}, {8, [4]}, {2, [2,1]}, {0, [9]}, {3, [9]}, {10, [2,50,1]}, {15, [20]}, {2, [2,1]}, {-1, [2,1]}, {7, [3,2,1]}, {12, [3,1]}]",
+            "'Potion.O':loops() =:= [11, 3, 2, 11, 2]",
+            "'Potion.O':text() =:= {<<\"s2-s1\">>, <<\"latelate\u{e9}1teatrue2.5\"/utf8>>, <<\"big\">>, [2,3,2,1], <<\"x-\u{fc}\"/utf8>>}",
+        ],
+    );
 }
 
 #[test]
@@ -6531,7 +6651,7 @@ module Arms {
         let h = (x: int) => { return {...t.items, ["z"]: x}; };
         let none = () => {};
         none();
-        return (t, a, b, {only: g(1).module}, h(5));
+        return (t, a, b, {only: unchecked g(1).module}, h(5));
     }
 }"#;
     let dir = out_dir("map_arms");
@@ -8421,7 +8541,7 @@ fn streams() {
     let cases: &[(&str, &str)] = &[
         ("module U { export function f(a: stream<int>, b: stream<int>): bool { return a == b; } }", "streams cannot be compared with `==`"),
         ("module U { export function f(a: stream<int> | (() => int)): int { return 1; } }", "cannot be told apart at run time"),
-        ("module U { export pure function f(a: stream<int>): int64 { return 1; } }", "cannot use `stream<int>` in a pure function yet"),
+        ("module U { export pure function f(a: stream<map<string, int>>): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
         ("extern module m { function g(s: stream<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("extern module m { unchecked function g(s: U.S): int; }\nmodule U { export type S = stream<int>; export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("module U { export function f(): string { return Json.encode(Stream.range(1, 2)); } }", "has no JSON form"),
@@ -11110,12 +11230,12 @@ fn field_and_key_assignment() {
         export function once(): (map<string, int>, int) {\n\
             erlang.put(#ticks, 0);\n\
             let m = {\"a\": 1};\n\
-            m[tick(\"a\")] += 10;\n\
+            unchecked m[tick(\"a\")] += 10;\n\
             m[tick(\"b\")] = 5;\n\
             return (m, erlang.get(#ticks));\n\
         }\n\
-        export function missing(): map<string, int> { let m = {\"a\": 1}; m[\"b\"] += 1; return m; }\n\
-        export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"a\"][\"b\"] = 1; return m; }\n\
+        export function missing(): map<string, int> { let m = {\"a\": 1}; unchecked m[\"b\"] += 1; return m; }\n\
+        export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; unchecked m[\"a\"][\"b\"] = 1; return m; }\n\
         export function deep(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"x\"][\"z\"] = 2; m[\"x\"][\"y\"]--; return m; }\n\
         export function step(): int {\n\
             let n = 0;\n\
@@ -11125,7 +11245,7 @@ fn field_and_key_assignment() {
         export function ops(): P {\n\
             let p = P(n: 10, m: {\"k\": 2});\n\
             p.n -= 4; p.n *= 3; p.n /= 2; p.n++; p.n--;\n\
-            p.m[\"k\"] *= 5;\n\
+            unchecked p.m[\"k\"] *= 5;\n\
             return p;\n\
         }\n\
     }\n";
@@ -11198,7 +11318,7 @@ fn field_and_key_assignment() {
         ("let u = User(age: 1); u[\"age\"] = 2;", "replaces fields by name"),
         ("let xs = [1, 2]; xs[0] = 3;", "a list is not changed at a position"),
         ("let xs = [1, 2]; xs[0] += 3;", "a list is not changed at a position"),
-        ("let v: User | Other = User(age: 1); v.age = 2;", "take the value apart with `match` first"),
+        ("let v = either(); v.age = 2;", "take the value apart with `match` first"),
         ("find().age = 5;", "the part assigned must be reached from a variable"),
         ("(1 + 2) = 3;", "only a variable, or a field or key of one, can be assigned"),
         ("let u = User(age: 1); const f = () => { u.age = 2; };", "a lambda cannot assign `u`, a variable from outside it"),
@@ -11211,7 +11331,7 @@ fn field_and_key_assignment() {
     ];
     for (body, expected) in cases {
         let src = format!(
-            "struct User(age: int) {{ }}\nstruct Other(id: int) {{ }}\nmodule U {{ function f(x: int) {{ }} function find(): User {{ return User(age: 1); }}\n export function h(o: Option<User>) {{ {body} }} }}"
+            "struct User(age: int) {{ }}\nstruct Other(id: int) {{ }}\nmodule U {{ function f(x: int) {{ }} function find(): User {{ return User(age: 1); }} function either(): User | Other {{ return Other(1); }}\n export function h(o: Option<User>) {{ {body} }} }}"
         );
         let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
@@ -11558,10 +11678,141 @@ module M {
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
     }
-    // Two structs look alike in JSON (both objects).
+    // Two structs look alike in JSON, without tags.
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
-    assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+    assert!(message.contains("its structs look alike in JSON, and `Cat` has no tag: give each one its own, as in `struct Cat(...): Json.Tagged<#cat>`"), "{message}");
+}
+
+#[test]
+fn json_tagged_structs() {
+    // `Json.Tagged<#say>`: a union of structs is read by its tag, the same
+    // in Rust and on the BEAM.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("json_tagged");
+    let outs = build_bodies(&[("JsonTagged.potion", &read_example("JsonTagged.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[r##"'Potion.JsonTagged':demo() =:= [<<"[{\"type\":\"say\",\"text\":\"hi\",\"to\":null},{\"type\":\"typing\",\"on\":true},{\"type\":\"quit\"}]">>, <<"to Bo: hello">>, <<"not typing">>, <<"bye">>, <<"type: expected \"quit\" or \"say\" or \"typing\", found \"Sya\"">>, <<"type: expected \"quit\" or \"say\" or \"typing\", found nothing (the field is missing)">>, <<"{\"kind\":\"fork\",\"left\":{\"kind\":\"leaf\",\"n\":1},\"right\":{\"kind\":\"fork\",\"left\":{\"kind\":\"leaf\",\"n\":2},\"right\":{\"kind\":\"leaf\",\"n\":3}}}">>, <<"6">>]"##],
+    );
+    // Each reader twice, and the text it gives back (or its error).
+    let readers = [
+        ("room", "Room"),
+        ("move", "Move"),
+        ("quit", "Quit"),
+        ("mixed", "list<Say | Quit | int | #idle | #null>"),
+        ("wrap", "Wrap<int> | Say"),
+    ];
+    let mut src = String::from(
+        r#"struct Say(text: string, to: Option<string> = #none): Json.Tagged<#say>;
+struct Quit(): Json.Tagged<#quit>;
+struct Move(@Json.name("x_at") x: int, y: float = 0.5): Json.Tagged<#move>;
+struct Wrap<T>(item: T): Json.Tagged<#wrap, #type>;
+struct Room(message: Say | Quit, log: list<Say | Quit | int | #idle> = []);
+struct Node(v: int, next: Node | #null): Json.Tagged<#node>;
+module M {
+    export function again<T: json>(x: T): Result<T, string> -> Json.decode<T>(Json.encode(x));
+    export function generic(): bool -> again(Say("a")) == (#ok, Say("a")) && again([Quit()]) == (#ok, [Quit()]);
+    export function form(): bool -> Json.decode_texts<Say>({"text": ["a"], "type": ["b"]}) == (#ok, Say("a"));
+    export function node(t: string): string -> match (Json.decode<Node>(t)) { (#ok, x) -> Json.encode(x), (#error, e) -> e };
+"#,
+    );
+    for (name, t) in readers {
+        for (kind, prefix) in [("pure function", "p"), ("function", "b")] {
+            src.push_str(&format!("    export {kind} {prefix}_{name}(t: string): string -> match (Json.decode<{t}>(t)) {{ (#ok, x) -> Json.encode(x), (#error, e) -> e }};\n"));
+        }
+    }
+    src.push_str("}\n");
+    let dir2 = out_dir("json_tagged_more");
+    build_bodies(&[("M.potion", &src)], &potion::Options::default(), &dir2);
+    let missing = "found nothing (the field is missing)";
+    let cases = [
+        ("room", r#"{"message":{"text":"hi","type":"say"}}"#, r#"{"message":{"type":"say","text":"hi","to":null},"log":[]}"#.to_string()),
+        ("room", r#"{"message":{"type":"Sya"}}"#, r#"message.type: expected "quit" or "say", found "Sya""#.into()),
+        ("room", r#"{"message":{"type":3}}"#, r#"message.type: expected "quit" or "say", found int"#.into()),
+        ("room", r#"{"message":{}}"#, format!(r#"message.type: expected "quit" or "say", {missing}"#)),
+        ("room", r#"{"message":[]}"#, "message: expected object, found array".into()),
+        ("room", r#"{"message":{"type":"say","text":1}}"#, "message.text: expected string, found int".into()),
+        (
+            "room",
+            r#"{"message":{"type":"quit"},"log":[1,"idle",{"type":"quit","more":1},{"type":"say","text":"a","to":"b"}]}"#,
+            r#"{"message":{"type":"quit"},"log":[1,"idle",{"type":"quit"},{"type":"say","text":"a","to":"b"}]}"#.into(),
+        ),
+        ("room", r#"{"message":{"type":"quit"},"log":[true]}"#, r#"log[0]: expected "idle" or int or object, found bool"#.into()),
+        ("move", r#"{"x_at":1}"#, format!(r#"type: expected "move", {missing}"#)),
+        ("move", r#"{"x_at":1,"type":"move"}"#, r#"{"type":"move","x_at":1,"y":0.5}"#.into()),
+        ("move", r#"{"type":"say"}"#, r#"type: expected "move", found "say""#.into()),
+        ("quit", r#"{"type":"quit"}"#, r#"{"type":"quit"}"#.into()),
+        ("quit", "3", "expected object, found int".into()),
+        ("mixed", r#"[null,2,"idle",{"type":"quit"}]"#, r#"[null,2,"idle",{"type":"quit"}]"#.into()),
+        ("mixed", "[{}]", format!(r#"[0].type: expected "quit" or "say", {missing}"#)),
+        ("wrap", r#"{"item":4,"type":"wrap"}"#, r#"{"type":"wrap","item":4}"#.into()),
+    ];
+    let quoted = |s: &str| format!("<<\"{}\">>", s.replace('"', "\\\""));
+    let mut checks = vec!["'Potion.M':generic()".to_string(), "'Potion.M':form()".to_string()];
+    for (name, text, expected) in &cases {
+        for prefix in ["p", "b"] {
+            checks.push(format!("'Potion.M':{prefix}_{name}({}) =:= {}", quoted(text), quoted(expected)));
+        }
+    }
+    checks.push(format!(
+        "'Potion.M':node({}) =:= {}",
+        quoted(r#"{"type":"node","v":1,"next":{"v":2,"next":null}}"#),
+        quoted(&format!(r#"next.type: expected "node", {missing}"#))
+    ));
+    assert_erlang(&dir2, &checks.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let union = "module Q { export function f(x: A | B): string -> Json.encode(x); }";
+    let errors = [
+        (format!("struct A(n: int); struct B(): Json.Tagged<#b>; {union}"), "`A` has no tag"),
+        (format!("struct A(): Json.Tagged<#b>; struct B(): Json.Tagged<#b>; {union}"), "`A` and `B` have the same tag, `#b`"),
+        (format!("struct A(): Json.Tagged<#a, #kind>; struct B(): Json.Tagged<#b>; {union}"), "the tag of `A` has the key `kind`, and that of `B` the key `type`"),
+        ("struct A(type_name: int, @Json.name(\"type\") n: int): Json.Tagged<#a>;".into(), "field `n` has the JSON key `type`, and so has the tag"),
+        ("struct A(kind: int): Json.Tagged<#a, #kind>;".into(), "field `kind` has the JSON key `kind`"),
+        ("struct A(): Json.Tagged<atom>;".into(), "the tag in `Json.Tagged` is one atom literal, as in `Json.Tagged<#a>`, not `atom`"),
+        ("struct A(): Json.Tagged<#a | #b>;".into(), "the tag in `Json.Tagged` is one atom literal"),
+        ("struct A(): Json.Tagged<#a, string>;".into(), "the key in `Json.Tagged` is one atom literal"),
+        ("struct A(): Json.Tagged;".into(), "takes 1 to 2 type argument(s): `Json.Tagged<Tag, Key = #type>`"),
+        ("server A(): Json.Tagged<#a> { }".into(), "a server cannot implement `Json.Tagged`"),
+        ("interface I<A = int, B> for T {}".into(), "type parameter `B` needs a default"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}
+
+#[test]
+fn default_type_arguments_of_interfaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interface_type_defaults");
+    let src = r#"interface Source<Item, Key = Item> for T {
+    function item(s: T): Item;
+    function key(s: T): Key;
+}
+struct One(n: int): Source<int> {
+    export function item(s: One): int -> s.n;
+    export function key(s: One): int -> s.n + 1;
+}
+struct Two(n: int): Source<int, string> {
+    export function item(s: Two): int -> s.n;
+    export function key(s: Two): string -> "k${s.n}";
+}
+module M {
+    function same(s: Source<int>): int -> s.item() + s.key();
+    function named(s: Source<int, string>): string -> s.key();
+    export function all(): (int, string) -> (same(One(1)), named(Two(2)));
+}
+"#;
+    build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.M':all() =:= {3, <<\"k2\">>}"]);
 }
 
 #[test]
@@ -11894,12 +12145,12 @@ module M {
 
 #[test]
 fn method_calls_on_values_that_are_not_structs() {
-    // A name in a pattern has the type of the whole value: the error says
-    // how to pick the member (it said "unknown module `s`").
+    // On a union the error says how to pick the member (it said "unknown
+    // module `s`").
     let shape = "interface Shape for T { function area(s: T): float; }\nstruct Circle(r: float): Shape { export function area(c: Circle): float -> 3.0 * c.r * c.r; }\n";
     let cases = [
         (
-            format!("{shape}module U {{ export function f(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s -> s.area() }}; }}"),
+            format!("{shape}module U {{ export function f(v: Shape | #none): float -> match (v) {{ #none if 1 > 2 -> 0.0, s -> s.area() }}; }}"),
             "`.area(...)` calls a function of a struct, and `#none | Shape` is not one: pick the `Shape` with a typed pattern first, as in `s: Shape -> s.area(...)`",
         ),
         (format!("{shape}struct Order(shape: Shape | #none);\nmodule U {{ export function f(o: Order): float -> o.shape.area(); }}"), "as in `x: Shape -> x.area(...)`"),
@@ -11916,6 +12167,7 @@ fn method_calls_on_values_that_are_not_structs() {
          module U {{\n\
              export function f(): list<int> {{ const lists = [1]; return lists.reverse(lists); }}\n\
              export function g(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s: Shape -> s.area() }};\n\
+             export function h(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s -> s.area() }};\n\
          }}"
     );
     potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
@@ -11952,7 +12204,7 @@ fn iterables() {
     }
     let pure = format!("{page}pure module U {{ export function f(p: Page): int {{ let n = 0; for (const x in p) {{ n += x; }} return n; }} }}");
     let got = compile_error(&[("U.potion", &pure)], &potion::Options::default());
-    assert!(got.contains("cannot go over a `Page` in a pure function yet"), "{got}");
+    assert!(got.contains("cannot call `Page.iterate` in a pure function: it is not pure"), "{got}");
     // Every struct that implements it is not all of it: a `_` takes the rest.
     let picks = format!("{page}module U {{ export function f(xs: Iterable<int>): int -> match (xs) {{ _: Page -> 1 }}; }}");
     let got = compile_error(&[("U.potion", &picks)], &potion::Options::default());
@@ -12840,6 +13092,112 @@ fn file_and_path() {
 }
 
 #[test]
+fn default_operator() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let shared = r#"
+    export PURE function limit(n: int | #none): int -> n ?? 100;
+    export PURE function mix(n: int | string | #none): int | string -> n ?? "no";
+    export PURE function first(a: Option<int>, b: Option<int>): Option<int> -> a ?? b;
+    export PURE function deep(a: Option<int>, b: Result<int, string>, c: int | #none): int -> a ?? b ?? c ?? 0 > 3 ? 1 : 2;
+    export PURE function must(a: Option<float>): float -> a ?? raise "none";
+    export PURE function wide(a: Option<float>): float -> a ?? 0;
+    export PURE function lists(a: Option<list<int>>): list<int> { const xs = a ?? []; return [9, ...xs]; }
+    export PURE function either<T>(a: Option<T>, b: T): T -> a ?? b;
+    export PURE function used(a: Option<int>, b: Option<string>): (int, string) -> (either(a, 1), either(b, "b"));
+    export PURE function each(xs: list<Option<int>>): list<int> -> List.map(xs, (x) => x ?? -1);
+    export PURE function tried(x: Result<Option<int>, string>): Result<int, string> { const n = x? ?? 5; return Ok(n + (1)); }
+    export PURE function big(a: Option<int>): int -> (a ?? 3) * 4611686018427387904;
+    export PURE function text(n: Option<string>, m:int|#none): string -> "Hi ${n??"guest"} ${m??0}";
+    export PURE function falsy(a: bool | #none, b: Option<string>): (bool, string) -> (a ?? true, b ?? "x");
+"#;
+    let calls = [
+        ("limit", "[none]"), ("limit", "[0]"), ("mix", "[none]"), ("mix", "[4]"), ("mix", "[<<\"a\">>]"),
+        ("first", "[none, {ok, 1}]"), ("first", "[{ok, 2}, none]"), ("first", "[none, none]"),
+        ("deep", "[none, {error, <<>>}, 7]"), ("deep", "[none, {error, <<>>}, none]"), ("deep", "[none, {ok, 9}, none]"), ("deep", "[{ok, 1}, {ok, 9}, 9]"),
+        ("must", "[{ok, 1.5}]"), ("must", "[none]"), ("wide", "[none]"), ("lists", "[none]"), ("lists", "[{ok, [1]}]"),
+        ("used", "[none, none]"), ("used", "[{ok, 4}, {ok, <<\"c\">>}]"), ("each", "[[none, {ok, 3}]]"),
+        ("tried", "[{ok, none}]"), ("tried", "[{ok, {ok, 1}}]"), ("tried", "[{error, <<\"e\">>}]"),
+        ("big", "[none]"), ("big", "[{ok, 1 bsl 70}]"), ("text", "[none, none]"), ("text", "[{ok, <<\"A\">>}, 3]"), ("falsy", "[false, {ok, <<>>}]"),
+    ];
+    let calls = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect::<Vec<_>>().join(", ");
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{calls}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.DefP')], Y <- [R('Potion.DefB')], X =/= Y], true end"
+    );
+    let source = |name: &str, pure: &str| format!("module {name} {{ {} }}", shared.replace("PURE ", pure));
+    let ordinary = "module DefO {\n\
+        function price(n: int): int -> n > 3 ? raise \"x\" : n;\n\
+        export function tried(n: int): int -> try price(n) ?? 0;\n\
+        export function checked(a: Option<int>): int { same(a) ?? raise \"no\"; return a??3; }\n\
+        function same(a: Option<int>): Option<int> -> a;\n\
+        inline function or_one(a: Option<int>): int -> a ?? 1;\n\
+        export function inlined(a: Option<int>, b: Option<int>): int -> b ?? or_one(a);\n\
+        export function lazy(a: Option<int>): int -> a ?? price(9);\n\
+        export function named(m: map<string, string>): string | #anonymous { const who = Map.get(m, \"name\") ?? #anonymous; return who; }\n\
+        export function called(f: Option<(int) => int>): int { const g = f ?? (x) => x + 1; return g(1); }\n\
+        export function piped(s: string): int -> s |> Int.parse() ?? -1;\n\
+        export function assigned(a: int | #none): int { let port = a; port = port ?? 80; return port ?? 1; }\n\
+    }\n";
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("default-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("DefP.potion", &source("DefP", "pure "))], &options, &dir);
+        build_bodies(&[("DefB.potion", &source("DefB", "")), ("DefO.potion", ordinary), ("Fallbacks.potion", &read_example("Fallbacks.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &same,
+                "'Potion.DefP':falsy(false, {ok, <<>>}) =:= {false, <<>>}",
+                "'Potion.DefP':first(none, {ok, 1}) =:= {ok, 1}",
+                "'Potion.DefP':deep(none, {error, <<>>}, 7) =:= 1",
+                "['Potion.DefO':tried(N) || N <- [2, 9]] =:= [2, 0]",
+                "'Potion.DefO':checked({ok, 1}) =:= 1",
+                "(try 'Potion.DefO':checked(none) catch error:E -> E end) =:= <<\"no\">>",
+                "['Potion.DefO':inlined(A, B) || {A, B} <- [{none, none}, {{ok, 5}, none}, {{ok, 5}, {ok, 6}}]] =:= [1, 5, 6]",
+                "'Potion.DefO':lazy({ok, 1}) =:= 1",
+                "'Potion.DefO':named(#{}) =:= anonymous",
+                "'Potion.DefO':called(none) =:= 2",
+                "['Potion.DefO':piped(S) || S <- [<<\"7\">>, <<\"x\">>]] =:= [7, -1]",
+                "'Potion.DefO':assigned(none) =:= 80",
+                "'Potion.Fallbacks':demo() =:= [<<\"port 4000, 80, 8080\">>, <<\"ace, Ada, guest\">>, <<\"limit 100, 0\">>, <<\"tea 2.5, cola 0.0\">>, <<\"found coffee, nothing\">>, <<\"free delivery\">>, <<\"45 with delivery, code TEA10\">>, <<\"5 with delivery, code none\">>]",
+            ],
+        );
+    }
+}
+
+#[test]
+fn default_operator_errors() {
+    let mut wrong = Vec::new();
+    for (code, want) in [
+        ("function f(m: map<string, int>): int -> m[\"tea\"] ?? 0;", "write `Map.get(m, \"tea\") ?? 0`"),
+        ("function f(m: map<atom, map<atom, int>>): int -> m.tea.cup ?? 0;", "write `Map.get(m.tea, #cup) ?? 0`"),
+        ("function f(m: int): int -> m ?? 0;", "the right side of this `??` can never run: `int` has no `#none` or `Ok(...)` member"),
+        ("function f(m: #ok | (#error, string)): int -> m ?? 0;", "has no `#none` or `Ok(...)` member"),
+        ("function f(m: #none): int -> m ?? 1;", "never has a value: it is `#none`"),
+        ("function f(m: Option<int>): int { let x = g(m)??; return 1; }", "`??` needs a value after it, the one to use when there is none on its left: `g(m) ?? 0` (to unwrap twice, write `(g(m)?)?`)"),
+        ("function f(m: int | #none): int { let port = m; const n = port ??= 80; return 1; }", "`??=` gives no value: write it as a statement of its own, `port ??= ...;`, and use `port` after it"),
+        ("function f(m: int | #none): int { return m ?? return 3; }", "to leave the function, write `let Ok(x) = ... else"),
+        ("function f(m: Option<int>, n: Option<int>): Option<int> { return Ok(m ?? n?); }", "`?` cannot be used here (on the right of `&&`, `||` or `??`"),
+        ("function f(count: Option<int>): int -> count ?? 0 + 1;", "`+` after `??` needs parentheses: write `(count ?? 0) + 1` or `count ?? (0 + 1)`"),
+        ("function f(m: Option<int>): int -> m ?? 1 |> Int.abs();", "write `(m ?? 1) |> Int.abs()` or `m ?? (1 |> Int.abs())`"),
+        ("function f(m: Option<int>): int -> m ?? 1 << 2;", "`<<` after `??` needs parentheses"),
+        ("function f(m: Option<int>): int { m ?? 1; return 1; }", "`a ?? b` gives a value, and this one is not used"),
+        ("function f(xs: Option<list<int>>): list<int> { const a = xs ?? [\"a\"]; return []; }", "the two sides of this `??` give values of types that cannot be told apart at run time: `list<int>`, `list<string>`"),
+        ("function f(m: Option<int>): int -> match (m) { Ok(n) if (m ?? 0) > 1 -> 1, _ -> 2 };", "a guard cannot use `??`"),
+        ("function f(m: Option<int>): int -> m ?? IO.println(\"x\");", "gives no value (`void`)"),
+        ("function f(): int -> A; const A = #none ?? 3;", "a constant's value cannot use `??`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("module M {{ export {code} }}"))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn conditional_example() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -12940,7 +13298,7 @@ fn atoms_example() {
 fn atom_spelling() {
     // `#ok`; written as atoms were before, `:ok`, it says how.
     let src = "module M {\n  export function f(m: map<atom, int>): (list<atom>, int, int | #none, map<atom, int>) {\n    \
-               return ([#ok, #\"two words\", #module, #true, #valid?], m[#tea] + m.tea, #none, {#tea: 1, coffee: 2});\n  }\n}\n";
+               return ([#ok, #\"two words\", #module, #true, #valid?], unchecked m[#tea] + unchecked m.tea, #none, {#tea: 1, coffee: 2});\n  }\n}\n";
     potion::compile_sources(vec![(PathBuf::from("M.potion"), src.to_string())], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
     let err = |body: &str| {
         let src = format!("module Bad {{\n  struct User(email: atom) {{}}\n  export function f(c: bool, m: map<atom, int>): atom {{\n    {body}\n  }}\n}}\n");
@@ -14955,4 +15313,1258 @@ fn constant_errors() {
     ] {
         assert_eq!(warnings(fine), Vec::<String>::new(), "{fine}");
     }
+}
+
+/// Lambdas and function values in pure functions: each gives what the same
+/// functions without `pure` give.
+#[test]
+fn lambdas_in_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let shared = r#"
+struct Op(name: string, run: (int) => int);
+struct Box<T>(value: T, show: (T) => string);
+struct Scale(by: int) { export PURE function times(s: Scale, x: int): int -> x * s.by; }
+module NAME {
+    type Tree = #leaf | (Tree, int, Tree);
+    type Step = #done | (#more, (int) => Step);
+    export pure function map_add(xs: list<int>, by: int): list<int> -> List.map(xs, (x) => x * by + 1);
+    export pure function sum_even(xs: list<int>): int -> xs |> List.filter((x) => x % 2 == 0) |> List.reduce(0, (a, x) => a + x);
+    export pure function apply(xs: list<int>, f: (int) => int): list<int> {
+        let out: list<int> = [];
+        for (const x in xs) { out = [f(x), ...out]; }
+        return List.reverse(out);
+    }
+    export pure function adder(n: int): (int) => int -> (x) => x + n;
+    export pure function named(xs: list<int>): list<string> -> List.map(List.map(apply(xs, adder(10)), twice), Int.to_string);
+    pure function twice(x: int): int -> x * 2;
+    export pure function deep(n: int): int {
+        let f: (int) => int = (x) => x;
+        for (const i in 1..n) { const g = f; f = (x) => g(x) + i; }
+        return f(0);
+    }
+    export pure function ops(x: int): list<(string, int)> {
+        const all = [Op("add", (n) => n + 1), Op("big", (n) => n * 9_000_000_000), Op("adder", adder(5))];
+        return [o in all -> (o.name, o.run(x))];
+    }
+    export pure function texts(xs: list<string>): (list<string>, bool, bool, Option<string>, list<string>) ->
+        (List.sort_by(xs, (s) => Bytes.size(String.to_bytes(s))), List.any(xs, (s) => s == "b"), List.all(xs, (s) => s != ""), List.find(xs, (s) => s != "ccc"), List.flat_map(xs, (s) => [s, s]));
+    export pure function options(o: Option<int>, r: Result<int, string>): (Option<float>, Result<int, string>, Result<int, int>) ->
+        (Option.map(o, (n) => n / 2.0), Result.map(r, (n) => n + 1), Result.map_error(r, (_) => 7));
+    export pure function piped(x: float): float -> x |> ((y) => y * 2.0);
+    export pure function count(n: int, f: (int) => bool): int { if (n == 0) { return 0; } return count(n - 1, f) + (f(n) ? 1 : 0); }
+    export pure function counted(n: int): int -> count(n, (x) => x % 3 == 0);
+    export pure function captured(xs: list<string>, p: string): list<string> {
+        let k = 0;
+        k += 2;
+        const f = (s: string): string => { let t = "${p}${s}"; for (const i in 1..(k as const)) { t = "${t}${i}"; } return t; };
+        k += 1;
+        return List.map([...xs, "${k}"], f);
+    }
+    // `return` and `?` leave only the lambda; labels and blocks inside it.
+    export pure function inner(xs: list<int>): list<Result<int, string>> {
+        const check = (n: int): Result<int, string> => n > 2 ? Error("${n}") : Ok(n);
+        return List.map(xs, (n: int): Result<int, string> => {
+            const m = check(n)?;
+            outer: for (const i in 1..5) {
+                for (const j in 1..5) {
+                    if (i * j == 6 + m) { return Ok(i * 10 + j); }
+                    if (j > i) { continue outer; }
+                    if (i > 4) { break outer; }
+                }
+            }
+            return Ok(match (m) { 0 -> 100, k if k > 1 -> k * 7, _ -> 1 });
+        });
+    }
+    export pure function raises(xs: list<int>): list<int> -> List.map(xs, (x) => { if (x == 3) { raise "three"; } return 10 / x; });
+    // A lambda in a lambda, names that hide others, and what a pattern binds.
+    export pure function nested(xs: list<(int, string)>): list<string> -> List.flat_map(xs, ((pair) => {
+        const (x, s) = pair;
+        const more = (s: string) => List.map([x, x + 1], (x) => "${s}${x}");
+        return more("${s}-");
+    }));
+    // A lambda whose places give narrower types than its own, and one whose
+    // type is written another way (`Tree` and its definition).
+    export pure function wide(xs: list<int>): list<atom | int> {
+        const g: (int) => atom | int = (n) => n % 2 == 0 ? #even : n;
+        return List.map(xs, g);
+    }
+    export pure function trees(xs: list<int>): list<Tree> {
+        const leaf = (n: int): (Tree, int, Tree) | #leaf => (#leaf, n, #leaf);
+        const make: (int) => Tree = leaf;
+        return List.map(xs, make);
+    }
+    // In a union, a recursive type and a generic struct.
+    export pure function maybe(x: int, on: bool): int {
+        const f: Option<(int) => int> = on ? Ok(adder(x)) : #none;
+        return match (f) { Ok(g) -> g(g(1)), #none -> 0 };
+    }
+    pure function countdown(n: int): Step -> n == 0 ? #done : (#more, (k: int): Step => countdown(n - k));
+    export pure function steps(n: int, by: int): int {
+        let s = countdown(n);
+        let i = 0;
+        while (const (#more, next) = s) { s = next(by); i += 1; }
+        return i;
+    }
+    export pure function boxed(x: int): string { const b = Box(x, (n) => "<${n}>"); const show = b.show; return show(b.value); }
+    pure function fold(t: Tree, start: int, f: (int, int) => int): int -> match (t) { #leaf -> start, (l, n, r) -> fold(r, f(fold(l, start, f), n), f) };
+    export pure function folded(t: Tree): (int, int) -> (fold(t, 0, (a, n) => a + n), fold(t, 1, (a, n) => a * n));
+    // int64 arithmetic in a lambda overflows as anywhere.
+    export pure function narrow(xs: list<int64>): list<int64> -> List.map(xs, (x) => x * x);
+    export pure function floats(xs: list<float>): (float, list<float>) -> (List.reduce(xs, 0.0, (a, x) => a + x), List.map(xs, Math.sqrt));
+    // A loop that calls itself, with the function going along.
+    export pure function until(x: int, f: (int) => int, stop: (int) => bool): int { if (stop(x)) { return x; } return until(f(x), f, stop); }
+    export pure function doubled(limit: int): int -> until(1, (x) => x * 2, (x) => x >= limit);
+    // `each` is there for what stops it.
+    export pure function checked(xs: list<int>): int {
+        List.each(xs, (x) => { if (x < 0) { raise "negative ${x}"; } });
+        return List.length(xs);
+    }
+    // A struct's function as a value, and a named one in a list.
+    export pure function scaled(xs: list<int>, by: int): list<int> {
+        const s = Scale(by);
+        const all = [s.times, twice, Int.abs];
+        return List.flat_map(all, (f) => List.map(xs, f));
+    }
+    export pure function later(n: int): int {
+        const fs = [k in 1..n -> (x: int) => x * k];
+        let total = 0;
+        for (const f in fs) { total += f(2); }
+        return total;
+    }
+}
+"#;
+    let other = r#"
+module Other {
+    export pure function far(xs: list<int>): list<int> { const one = Pure.adder(1); return Pure.apply(xs, (x) => x - one(0)); }
+    export pure function big(xs: list<int>): list<int> -> Pure.apply(xs, (x) => x * 4_611_686_018_427_387_904);
+}
+"#;
+    let calls = [
+        ("map_add", "[[1, 2, 3], 5]"),
+        ("map_add", "[[1, 1 bsl 62], 5]"),
+        ("sum_even", "[lists:seq(1, 100000)]"),
+        ("sum_even", "[[1 bsl 63, 2, 3]]"),
+        ("apply", "[[1, 2], fun(X) -> X - 1 end]"),
+        ("named", "[[1, 2, 1 bsl 70]]"),
+        ("deep", "[10]"),
+        ("deep", "[399]"),
+        ("deep", "[400]"),
+        ("deep", "[401]"),
+        ("deep", "[50000]"),
+        ("ops", "[1]"),
+        ("ops", "[1 bsl 40]"),
+        ("texts", "[[<<\"ccc\">>, <<\"b\">>, <<\"a\">>]]"),
+        ("texts", "[[]]"),
+        ("options", "[{ok, 3}, {error, <<\"x\">>}]"),
+        ("options", "[none, {ok, 2}]"),
+        ("piped", "[1.5]"),
+        ("count", "[9, fun(X) -> X > 4 end]"),
+        ("counted", "[5000]"),
+        ("captured", "[[<<\"q\">>], <<\"p\">>]"),
+        ("inner", "[[0, 1, 2, 3]]"),
+        ("raises", "[[1, 2]]"),
+        ("raises", "[[1, 2, 3, 0]]"),
+        ("raises", "[[0, 3]]"),
+        ("nested", "[[{1, <<\"a\">>}, {5, <<\"b\">>}]]"),
+        ("wide", "[[1, 2]]"),
+        ("trees", "[[1, 2]]"),
+        ("maybe", "[5, true]"),
+        ("maybe", "[5, false]"),
+        ("steps", "[10, 2]"),
+        ("steps", "[100000, 1]"),
+        ("boxed", "[7]"),
+        ("folded", "[{{leaf, 2, leaf}, 3, {leaf, 4, leaf}}]"),
+        ("folded", "[{leaf, 1 bsl 64, leaf}]"),
+        ("narrow", "[[3, -4]]"),
+        ("narrow", "[[1 bsl 40]]"),
+        ("floats", "[[1.0, 4.0]]"),
+        ("floats", "[[-1.0]]"),
+        ("floats", "[[1.7e308, 1.7e308]]"),
+        ("until", "[1, fun(X) -> X * 3 end, fun(X) -> X > 100 end]"),
+        ("doubled", "[1000]"),
+        ("doubled", "[1 bsl 90]"),
+        ("checked", "[[1, 2]]"),
+        ("checked", "[[1, -2]]"),
+        ("scaled", "[[1, -2], 10]"),
+        ("scaled", "[[1 bsl 62], 4]"),
+        ("later", "[100]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    let (head, body) = shared.split_once("module NAME").unwrap();
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-lambdas-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = format!("{}module Pure{body}", head.replace("PURE", "pure"));
+        let plain = format!("{}module Plain{}", head.replace("PURE", ""), body.replace("pure function", "function"));
+        build_bodies(&[("Pure.potion", &pure), ("Other.potion", other)], &options, &dir);
+        build_bodies(&[("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                "'Potion.Other':far([1, 2]) =:= [0, 1]",
+                "'Potion.Other':big([1, 2]) =:= [1 bsl 62, 1 bsl 63]",
+                "('Potion.Pure':adder(3))(4) =:= 7",
+                // No NIF for a function that takes or gives one.
+                "[] =:= [F || {F, _} <- 'Potion.Pure':module_info(functions), F =:= 'apply$nif' orelse F =:= 'adder$nif']",
+            ],
+        );
+    }
+}
+
+/// What a lambda or a function value cannot do in a pure function.
+#[test]
+fn lambdas_in_pure_functions_errors() {
+    let mut wrong = Vec::new();
+    for (src, want) in [
+        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, (x) => g(x)); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, g); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f(xs: list<list<int>>): list<int> -> List.map(xs, List.sum);", "in a pure function"),
+        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, (s) => String.upper(s));", "cannot use `String.upper` in a pure function yet"),
+        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, String.upper);", "in a pure function"),
+        ("export pure function f(xs: list<int>): int { List.each(xs, (x) => IO.println(\"${x}\")); return 1; }", "in a pure function"),
+        ("export pure function f(g: (map<int, int>) => int): int -> 1;", "cannot use `map<int, int>` in a pure function yet"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): bool -> a == b; }", "cannot compare `Op` values in a pure function: they hold functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): int -> match (a) { ==b -> 1, _ -> 2 }; }", "functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.unique(a); }", "cannot look for equal elements in a `list<Op>` in a pure function: its elements hold functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.sort(a); }", "cannot sort a `list<Op>` in a pure function: its elements hold functions"),
+        ("export pure function f(a: list<atom>): list<atom> -> List.sort_by(a, (x) => x);", "cannot sort a list by `atom` keys in a pure function yet: they hold `atom` values"),
+        ("export pure function f(g: (int) => int): int -> E.f(g); } extern rust module x as E { pure function f(g: (int) => int): int64;", "(int) => int"),
+        ("export pure function f(xs: list<int>): list<int> { let n = 1; n += 1; return List.map(xs, (x) => x + n); }", "n as const"),
+    ] {
+        let src = if src.contains("module M") { src.to_string() } else { format!("module M {{ {src} }}") };
+        let message = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{src}: {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The example, and `extern rust` functions as values (their Potion bodies
+/// where there is no Rust).
+#[test]
+fn pure_lambdas_example_and_rust_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let roots = r#"
+extern rust module f64 as F64 {
+    pure function sqrt(x: float): float { return x / 2.0; }
+}
+module Roots {
+    export pure function roots(xs: list<float>): list<float> -> List.map(xs, F64.sqrt);
+    export pure function with(f: (float) => float, x: float): float -> f(F64.sqrt(x));
+    export pure function twice(x: float): float -> with((y) => F64.sqrt(y), x);
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-lambdas-example-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("PureLambdas.potion", &read_example("PureLambdas.potion")), ("Roots.potion", roots)], &options, &dir);
+        let rooted = match mode {
+            Mode::BeamOnly => [
+                "'Potion.Roots':roots([16.0]) =:= [8.0]",
+                "'Potion.Roots':with(fun(X) -> X + 1.0 end, 16.0) =:= 9.0",
+                "'Potion.Roots':twice(16.0) =:= 4.0",
+            ],
+            _ => [
+                "'Potion.Roots':roots([16.0]) =:= [4.0]",
+                "'Potion.Roots':with(fun(X) -> X + 1.0 end, 16.0) =:= 5.0",
+                "'Potion.Roots':twice(16.0) =:= 2.0",
+            ],
+        };
+        let mut all = vec![
+            mode.probe("PureLambdas"),
+            "'Potion.PureLambdas':discounted([100, 50], 10) =:= [90, 45]".into(),
+            "'Potion.PureLambdas':total_over([1, 5, 9], 4) =:= 14".into(),
+            "'Potion.PureLambdas':count_even([1, 2, 4]) =:= 2".into(),
+            "'Potion.PureLambdas':count_if([1, 2, 4], fun(X) -> self() ! X, X > 3 end) =:= 1".into(),
+            "'Potion.PureLambdas':shares([1, 2]) =:= [<<\"4\">>, <<\"7\">>]".into(),
+            "'Potion.PureLambdas':broken(101) =:= [<<\"even\">>, <<\"small\">>]".into(),
+            "'Potion.PureLambdas':powers([<<\"2\">>, <<\"x\">>, <<\"9\">>]) =:= [{ok, 1 bsl 32}, none, {ok, 3433683820292512484657849089281}]".into(),
+            "'Potion.PureLambdas':noisy([1, 2]) =:= 1".into(),
+        ];
+        all.extend(rooted.iter().map(|c| c.to_string()));
+        let all: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        assert_erlang(&dir, &all);
+    }
+}
+
+/// Constants in the head of function clauses: the module's own and another
+/// module's, alone, inside other patterns and as the ends of a range.
+#[test]
+fn constants_in_clauses() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let sizes = r#"module Sizes { export const SMALL = 1; export const LARGE = 10; export const NAME = "xl"; }"#;
+    let clauses = r#"
+struct Box(size: int);
+module Clauses {
+    const MID = 5;
+    export pure function describe(n: int): string;
+    function describe(Sizes.LARGE) -> "the largest";
+    function describe(MID) -> "middle";
+    function describe(Sizes.SMALL..MID) -> "small";
+    function describe(6..Sizes.LARGE) -> "big";
+    function describe(_) -> "other";
+
+    export function within(b: (Option<int>, list<int>, string)): int;
+    function within((Ok(Sizes.LARGE), _, _)) -> 1;
+    function within((_, [Sizes.SMALL | MID, ..._], _)) -> 2;
+    function within((_, _, Sizes.NAME)) -> 3;
+    function within(_) -> 4;
+
+    export function boxed(size: int): bool -> large(Box(size));
+    function large(b: Box): bool;
+    function large(Box(Sizes.LARGE)) -> true;
+    function large(_) -> false;
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("constants-in-clauses-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Sizes.potion", sizes), ("Clauses.potion", clauses)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                "['Potion.Clauses':describe(N) || N <- [10, 5, 1, 4, 6, 9, 11, 0]] =:= \
+                 [<<\"the largest\">>, <<\"middle\">>, <<\"small\">>, <<\"small\">>, <<\"big\">>, <<\"big\">>, <<\"other\">>, <<\"other\">>]",
+                "['Potion.Clauses':within(X) || X <- [{{ok, 10}, [], <<>>}, {none, [1], <<>>}, {none, [5, 2], <<>>}, {{ok, 1}, [2], <<\"xl\">>}, {none, [], <<>>}]] =:= [1, 2, 2, 3, 4]",
+                "['Potion.Clauses':boxed(N) || N <- [10, 1]] =:= [true, false]",
+            ],
+        );
+    }
+    for (pattern, want) in [
+        ("==n", "`==` does not go in a clause's patterns"),
+        ("Ok(==n)", "`==` does not go in a clause's patterns"),
+        ("Sizes.HUGE", "module `Sizes` has no constant `HUGE`"),
+    ] {
+        let src = format!("module V {{ export function f(a: Option<int>, n: int): int; function f({pattern}, _) -> 1; function f(_, _) -> 2; }}");
+        let message = compile_error(&[("Sizes.potion", sizes), ("V.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+/// Lists in native code are made of pieces (one or many elements each):
+/// taking them apart, building on a part and going over them agree with the
+/// BEAM, and so does arithmetic that needs 128 bits on the way or not.
+#[test]
+fn pieces_of_lists_and_wide_arithmetic() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"{
+    export PURE function parts(xs: list<int>): list<list<int>> {
+        const out = match (xs) {
+            [a, b, ...rest] -> [rest, [a, ...rest], [0, 1, ...rest], [...rest, ...xs], [...xs, ...rest], List.reverse([b, ...rest]), List.drop(rest, 1), List.take([9, ...xs], 3)],
+            [a, ...rest] -> [rest, [a, ...rest], [...rest, ...rest]],
+            [] -> [[], [1, ...xs], [1, 2, ...xs]],
+        };
+        return out;
+    }
+    export PURE function walk(n: int): (int, int, list<int>, bool) {
+        let xs: list<int> = [];
+        for (const i in 1..n) { xs = i % 3 == 0 ? [i, -i, ...xs] : [i, ...xs]; }
+        let total = 0;
+        let rest = [...xs, ...xs];
+        while (const [x, ...more] = rest) { total += x; rest = more; }
+        for (const x in [7, ...xs]) { total += x; }
+        return (total, List.length([0, ...xs]), List.take(xs, 4), xs == [...xs, ...rest]);
+    }
+    export PURE function texts(xs: list<string>): list<list<string>> {
+        let out: list<list<string>> = [];
+        let rest = xs;
+        while (const [x, ...more] = rest) { out = [[x, ...more], ...out]; rest = more; }
+        return out;
+    }
+    export PURE function wide(a: int, b: int, m: int): (int, int, bool, bool, bool) ->
+        (a * b % m, (a * b - 1) / m, a * b > m, -a - b <= m * 2, (a + b) * 3 == m);
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("list-pieces-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = format!("module Pure {}", body.replace("PURE", "pure"));
+        let plain = format!("module Plain {}", body.replace("PURE ", ""));
+        build_bodies(&[("Pure.potion", &pure), ("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                "begin [] = [{F, A, X, Y} || {F, A} <- [{parts, [lists:seq(1, N)]} || N <- lists:seq(0, 6)] ++ \
+                 [{walk, [N]} || N <- [0, 1, 2, 3, 10, 100000]] ++ \
+                 [{texts, [[<<\"a\">>, <<\"b\">>, <<\"c\">>]]}, {texts, [[]]}] ++ \
+                 [{wide, [A, B, M]} || A <- [0, 7, -7, 1 bsl 32, (1 bsl 63) - 1, -(1 bsl 63), 1 bsl 63], B <- [3, -1, 1 bsl 31, (1 bsl 63) - 1, -(1 bsl 63)], M <- [1, -1, 10, 0, (1 bsl 61) - 1]], \
+                 R <- [fun(M) -> try apply(M, F, A) catch C:E -> {C, E} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+            ],
+        );
+    }
+}
+
+/// Generic pure functions: called from pure code they run in Rust, one copy
+/// for each set of types; ordinary code runs their BEAM copy with any types.
+#[test]
+fn generic_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"
+struct NAMEBox<T>(value: T, tag: string) {
+    export PURE function put<T>(b: NAMEBox<T>, value: T): NAMEBox<T> -> {...b, value: value};
+    export PURE function same<T>(a: NAMEBox<T>, b: NAMEBox<T>): bool -> a.value == b.value;
+}
+module NAME {
+    type Tree<T> = #leaf | (Tree<T>, T, Tree<T>);
+
+    export PURE function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) { if (test(x)) { n += 1; } }
+        return n;
+    }
+    export PURE function counts(xs: list<int>, ws: list<string>): (int, int, int) ->
+        (count_if(xs, (x) => x > 1), count_if(ws, (w) => w == "b"), count_if([1.5, 2.5], (f) => f > 2.0));
+
+    // No function type: generic is enough.
+    export PURE function pair_up<A, B>(a: A, b: B): list<(A, B)> -> [(a, b), (a, b)];
+    export PURE function swap<A, B>(p: (A, B)): (B, A) { const (a, b) = p; return (b, a); }
+    export PURE function pairs(x: int, s: string): (list<(int, string)>, (string, int), ((bool, int), string)) ->
+        (pair_up(x, s), swap((x, s)), swap((s, swap((x, x > 1)))));
+
+    // Recursion, on itself and on another.
+    export PURE function last<T>(xs: list<T>, or: T): T -> match (xs) { [] -> or, [x] -> x, [_, ...rest] -> last(rest, or) };
+    PURE function evens<T>(xs: list<T>): list<T> -> match (xs) { [] -> [], [x, ...rest] -> [x, ...odds(rest)] };
+    PURE function odds<T>(xs: list<T>): list<T> -> match (xs) { [] -> [], [_, ...rest] -> evens(rest) };
+    export PURE function every_other(xs: list<int>, fs: list<float>): (list<int>, list<float>, int, float) ->
+        (evens(xs), odds(fs), last(xs, -1), last(fs, 0.5));
+
+    PURE function insert<T>(t: Tree<T>, x: T, less: (T, T) => bool): Tree<T> -> match (t) {
+        #leaf -> (#leaf, x, #leaf),
+        (l, y, r) -> less(x, y) ? (insert(l, x, less), y, r) : (l, y, insert(r, x, less)),
+    };
+    PURE function flat<T>(t: Tree<T>, rest: list<T>): list<T> -> match (t) { #leaf -> rest, (l, x, r) -> flat(l, [x, ...flat(r, rest)]) };
+    export PURE function tree_sort<T>(xs: list<T>, less: (T, T) => bool): list<T> {
+        let t: Tree<T> = #leaf;
+        for (const x in xs) { t = insert(t, x, less); }
+        return flat(t, []);
+    }
+    export PURE function sorted(xs: list<int>, fs: list<float>): (list<int>, list<float>) ->
+        (tree_sort(xs, (a, b) => a < b), tree_sort(fs, (a, b) => a > b));
+
+    // The wider of the types a parameter is given.
+    PURE function same<T>(a: T, b: T): bool -> a == b;
+    PURE function either<T>(a: T, b: T, first: bool): T -> first ? a : b;
+    export PURE function mixed(x: int | string, n: int): (bool, bool, int | string, list<atom | int>) ->
+        (same(n, x), same(x, x), either(n, x, n > 1), [either(#none, n, false), either(#none, 1, true)]);
+
+    // Named generic functions as values, and `Option` of `T`.
+    export PURE function firsts(xss: list<list<int>>): (list<Option<int>>, list<int>) -> (List.map(xss, head), List.map(xss, List.length));
+    export PURE function head<T>(xs: list<T>): Option<T> -> match (xs) { [x, ..._] -> Ok(x), [] -> #none };
+
+    PURE function compose<A, B, C>(f: (A) => B, g: (B) => C): (A) => C -> (x) => g(f(x));
+    export PURE function composed(x: int): string { const f = compose((n: int) => n * 2.5, Float.to_string); return f(x); }
+
+    export PURE function boxes(x: int): (string, bool, int) {
+        const b = NAMEBox(x, "t");
+        const c = b.put(x + 1);
+        return (c.tag, b.same(c), c.value);
+    }
+    // Wider type arguments.
+    PURE function tagged(b: NAMEBox<int | string>): string -> b.tag;
+    export PURE function wider(x: int, b: NAMEBox<int | string>): (string, NAMEBox<int | string>, bool) ->
+        (tagged(NAMEBox(x, "w")), b.put(x), NAMEBox(x, "t") == b);
+    export PURE function compared(xs: list<int>, ys: list<int | string>, o: Option<int | string>): (bool, bool) {
+        const first: Option<int> = head(xs);
+        return (xs == ys, first == o);
+    }
+    // `int` past 64 bits, where only the caller, or only the callee, has one.
+    PURE function twice<T>(x: T, f: (T) => T): T -> f(f(x));
+    export PURE function grown(x: int): int -> twice(x, (n) => n * n);
+    PURE function size<T>(xs: list<T>): int64 { let n: int64 = 0; for (const _ in xs) { n += 1; } return n; }
+    export PURE function sizes(xs: list<string>): int64 -> size(xs) + size([xs, xs]);
+    export PURE function sorts(xs: list<string>): list<string> -> order(xs);
+    export PURE function order<T>(xs: list<T>): list<T> -> List.unique(List.sort(xs));
+    export PURE function defaults<T>(x: T, times: int = 2): list<T> -> [_ in 1..times -> x];
+    // A call of itself with other types is not a round of its loop.
+    PURE function laps<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string ->
+        n == 0 ? out : laps(b, a, sb, sa, n - 1, "${out}${sa(a)}");
+    PURE function turns<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string {
+        if (n == 0) { return out; }
+        if (n > 5) { return turns(a, b, sa, sb, n - 1, "${out}."); }
+        return turns(b, a, sb, sa, n - 1, "${out}${sa(a)}");
+    }
+    export PURE function lapped(x: int, f: float): (string, string) ->
+        (laps(x, f, Int.to_string, Float.to_string, 5, ""), turns(x, f, Int.to_string, Float.to_string, 8, ""));
+}
+"#;
+    let other = r#"
+module Other {
+    export pure function far(xs: list<string>): (int, string, list<string>) ->
+        (Pure.count_if(xs, (x) => x != ""), Pure.last(xs, "none"), Pure.defaults("x"));
+    export function ordinary(pids: list<pid<int>>): int -> Pure.count_if(pids, (p) => { send(p, 1); return true; });
+    export function sorted(xs: list<atom>): list<atom> -> Pure.order(xs);
+    export function wider(x: int): (string, bool, int | string) { const (t, b, same) = Pure.wider(x, PureBox(7, "t")); return (t, same, b.value); }
+}
+"#;
+    let calls = [
+        ("counts", "[[1, 2, 3], [<<\"a\">>, <<\"b\">>]]"),
+        ("count_if", "[[a, {b}], fun(X) -> X =:= a end]"),
+        ("pairs", "[1, <<\"s\">>]"),
+        ("pair_up", "[#{}, self()]"),
+        ("every_other", "[[1, 2, 3], [1.0, 2.0]]"),
+        ("every_other", "[lists:seq(1, 5000), []]"),
+        ("every_other", "[[1 bsl 80, 2, 3], []]"),
+        ("sorted", "[[3, 1, 2], [1.5, 2.5]]"),
+        ("sorted", "[lists:seq(1, 600), [1.0]]"),
+        ("tree_sort", "[[c, a, b], fun(A, B) -> A < B end]"),
+        ("mixed", "[1, 1]"),
+        ("mixed", "[<<\"x\">>, 2]"),
+        ("firsts", "[[[1, 2], [], [3]]]"),
+        ("composed", "[3]"),
+        ("boxes", "[3]"),
+        ("compared", "[[1], [1], {ok, 1}]"),
+        ("compared", "[[1], [1, <<\"a\">>], {ok, <<\"a\">>}]"),
+        ("grown", "[3]"),
+        ("grown", "[1 bsl 40]"),
+        ("sizes", "[[<<\"a\">>]]"),
+        ("sorts", "[[<<\"b\">>, <<\"a\">>, <<\"b\">>]]"),
+        ("defaults", "[x]"),
+        ("defaults", "[x, 3]"),
+        ("lapped", "[7, 1.5]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("generic-pure-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = body.replace("NAME", "Pure").replace("PURE", "pure");
+        let plain = body.replace("NAME", "Plain").replace("PURE ", "");
+        build_bodies(&[("Pure.potion", &pure), ("Other.potion", other)], &options, &dir);
+        build_bodies(&[("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                "'Potion.Other':far([<<\"a\">>, <<>>]) =:= {1, <<>>, [<<\"x\">>, <<\"x\">>]}",
+                "'Potion.Other':wider(7) =:= {<<\"w\">>, true, 7}",
+                "'Potion.Other':ordinary([self()]) =:= 1",
+                "'Potion.Other':sorted([b, a, b]) =:= [a, b]",
+            ],
+        );
+    }
+}
+
+/// examples/PureGenerics.potion.
+#[test]
+fn pure_generics_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-generics-example-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("PureGenerics.potion", &read_example("PureGenerics.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("PureGenerics"),
+                "'Potion.PureGenerics':high_scores([5, 200, 100]) =:= {[200, 100, 5], 2}",
+                "'Potion.PureGenerics':by_price([{<<\"Sencha\">>, 2.0}, {<<\"Assam\">>, 1.0}]) =:= [<<\"Assam!\">>, <<\"Sencha!\">>]",
+                "'Potion.PureGenerics':sorted([b, c, a], fun(A, B) -> A < B end) =:= [a, b, c]",
+                "('Potion.PureGenerics':compose(fun(X) -> [X] end, fun length/1))(a) =:= 1",
+            ],
+        );
+    }
+}
+
+/// `stream<T>`, `Stream` and `for` over them and over structs with a pure
+/// `iterate`: the same values as in ordinary functions.
+#[test]
+fn streams_in_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"
+struct NAMEPage<A>(rows: list<A>, number: int): Iterable<A> {
+    export PURE function iterate<A>(p: NAMEPage<A>): stream<A> -> Stream.from(p.rows);
+}
+struct NAMEDown(from: int): Iterable<int> {
+    export PURE function iterate(d: NAMEDown): stream<int> ->
+        Stream.iterate(d.from, (n) => n - 1) |> Stream.take_while((n) => n > 0);
+}
+module NAME {
+    export PURE function evens(n: int): list<int> ->
+        Stream.range(1, n) |> Stream.filter((x) => x % 2 == 0) |> Stream.map((x) => x * x) |> Stream.to_list();
+    export PURE function every(xs: list<int>, n: int): list<list<int>> {
+        const s = Stream.from(xs);
+        return [
+            s |> Stream.take(n) |> Stream.to_list(),
+            s |> Stream.drop(n) |> Stream.to_list(),
+            s |> Stream.take_while((x) => x < n) |> Stream.to_list(),
+            s |> Stream.drop_while((x) => x < n) |> Stream.to_list(),
+            s |> Stream.flat_map((x) => [x, x + n]) |> Stream.to_list(),
+            Stream.unfold(n, (i) => i > 0 ? Ok((i, i - 2)) : #none) |> Stream.to_list(),
+        ];
+    }
+    export PURE function zips(xs: list<int>, ws: list<string>): (list<(int, string)>, Option<(int, string)>, Option<string>, int) {
+        const z = Stream.zip(Stream.from(xs), Stream.from(ws));
+        return (Stream.to_list(z), Stream.first(z), Stream.find(Stream.from(ws), (w) => w == "b"), Stream.reduce(z, 0, (sum, p) => { const (a, _) = p; return sum + a; }));
+    }
+    export PURE function chunks(xs: list<int>, n: int): list<list<int>> -> Stream.from(xs) |> Stream.chunk(n) |> Stream.to_list();
+    export PURE function loops(n: int): (int, list<int>, list<string>) {
+        let sum = 0;
+        outer: for (const x in Stream.iterate(1, (x) => x * 2), y in [x, x + 1]) {
+            if (y > n) { break outer; }
+            if (y % 3 == 0) { continue; }
+            sum += y;
+        }
+        return (sum, [a in Stream.range(1, 3), b in Stream.range(a, 3) if a != b -> a * b], [p in NAMEPage(["a", "b"], 1) -> p]);
+    }
+    export PURE function structs(n: int): (int, list<int>) {
+        let product = 1;
+        for (const x in NAMEDown(n)) { product *= x; }
+        const page = NAMEPage([n, n + 1], 2);
+        return (product, [x in page -> x + 1]);
+    }
+    export PURE function long(n: int): (int, int, Option<int>) {
+        let sum = 0;
+        for (const x in Stream.range(1, n) |> Stream.map((x) => x + 1)) { sum += x; }
+        return (sum, List.length(Stream.to_list(Stream.range(1, n))), Stream.range(1, n) |> Stream.drop(n - 1) |> Stream.find((x) => x > 0));
+    }
+    export PURE function widened(n: int): list<int | string> {
+        const s: stream<int | string> = n > 2 ? Stream.from([1, "a"]) : Stream.range(1, n);
+        return Stream.to_list(s);
+    }
+    export PURE function given(s: stream<int>): int -> Stream.reduce(s, 0, (a, b) => a + b);
+    export PURE function made(n: int): stream<int> -> Stream.range(1, n);
+    export PURE function through(n: int): int -> given(made(n) |> Stream.take(3));
+    export PURE function held(n: int): Option<int> {
+        const all = [Stream.range(1, n), Stream.from([7])];
+        return match (List.last(all)) { Ok(s) -> Stream.first(s), #none -> #none };
+    }
+    export PURE function later(xs: list<int>, n: int): list<int> {
+        let out: list<int> = [];
+        let ys = xs;
+        for (const x in Stream.range(1, n), y in ys) {
+            out = [x * 10 + y, ...out];
+            ys = [y];
+        }
+        return out;
+    }
+    export PURE function none(n: int): list<int> { for (const x in Stream.iterate(n, (x) => x + 1)) { if (x > 5) { return [x]; } } return []; }
+    export PURE function last_of(xs: list<int>, or: int): int -> match (xs) {
+        [] -> or,
+        [x] -> x + 1,
+        [_, ...rest] -> last_of(rest, or),
+    };
+    export PURE function mixed(n: int): (list<int>, list<(int, int)>) {
+        const p: list<(int, int)> = [a in 1..n, b in Stream.range(a, n) -> (a, b)];
+        return ([x in Stream.from([1, 2, 3]) if x != 2 -> x], p);
+    }
+}
+"#;
+    let calls = [
+        ("evens", "[20]"),
+        ("evens", "[0]"),
+        ("every", "[[1, 2, 3, 4, 5], 3]"),
+        ("every", "[[], 3]"),
+        ("every", "[[5, 1], 0]"),
+        ("every", "[[1 bsl 70], 1]"),
+        ("zips", "[[1, 2, 3], [<<\"a\">>, <<\"b\">>]]"),
+        ("zips", "[[], []]"),
+        ("chunks", "[[1, 2, 3, 4, 5], 2]"),
+        ("chunks", "[[1, 2], 2]"),
+        ("chunks", "[[1], 0]"),
+        ("chunks", "[[], 1]"),
+        ("loops", "[100]"),
+        ("loops", "[1 bsl 80]"),
+        ("structs", "[6]"),
+        ("structs", "[30]"),
+        ("long", "[10]"),
+        ("long", "[200000]"),
+        ("widened", "[2]"),
+        ("widened", "[3]"),
+        ("through", "[9]"),
+        ("held", "[1]"),
+        ("later", "[[1, 2, 3], 3]"),
+        ("none", "[1]"),
+        ("none", "[1 bsl 66]"),
+        ("mixed", "[3]"),
+        ("last_of", "[lists:seq(1, 200000), 0]"),
+        ("last_of", "[[1, 2, 1 bsl 70], 0]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{{f}, {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-streams-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Pure.potion", &body.replace("NAME", "Pure").replace("PURE", "pure"))], &options, &dir);
+        build_bodies(&[("Plain.potion", &body.replace("NAME", "Plain").replace("PURE ", ""))], &options, &dir);
+        build_bodies(&[("PureStreams.potion", &read_example("PureStreams.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                // With a stream in the signature: BEAM code for the BEAM.
+                "'Potion.Pure':given(fun() -> {5, fun() -> done end} end) =:= 5",
+                "begin {1, Rest} = ('Potion.Pure':made(2))(), {2, _} = Rest(), true end",
+                "'Potion.PureStreams':first_primes(5) =:= [2, 3, 5, 7, 11]",
+                "'Potion.PureStreams':longest_below(20) =:= {18, 21}",
+                "'Potion.PureStreams':batches([3, 4, 5, 6, 7], 2) =:= [7, 11, 7]",
+                "'Potion.PureStreams':total(('Potion.Stream':range(1, 4))) =:= 10",
+            ],
+        );
+    }
+}
+
+/// What streams cannot do in pure functions.
+#[test]
+fn streams_in_pure_functions_errors() {
+    let up = "struct Up(n: int): Iterable<int> { export function iterate(u: Up): stream<int> -> Stream.range(1, u.n); }\n";
+    for (src, want) in [
+        (format!("{up}module M {{ export pure function f(n: int): int {{ let s = 0; for (const x in Up(n)) {{ s += x; }} return s; }} }}"), "cannot call `Up.iterate` in a pure function: it is not pure"),
+        ("module M { export pure function f(xs: Iterable<int>): int { return 1; } }".into(), "cannot use `Iterable<int>` in a pure function yet"),
+        ("module M { export pure function f(n: int): bool { const a = [Stream.range(1, n)]; return a == a; } }".into(), "cannot compare `list<stream<int>>` values in a pure function: they hold functions"),
+        ("module M { export pure function f(n: int): int { return List.length(List.unique([Stream.range(1, n)])); } }".into(), "cannot look for equal elements in a `list<stream<int>>` in a pure function"),
+    ] {
+        let error = potion::compile_to_forms(&src).err().unwrap_or_else(|| panic!("compiled: {src}")).to_string();
+        assert!(error.contains(want), "{src}\n{error}");
+    }
+}
+
+/// What a generic pure function cannot do.
+#[test]
+fn generic_pure_functions_errors() {
+    let mut wrong = Vec::new();
+    for (src, want) in [
+        ("export pure function f<T: number>(x: T): T -> x;", "a pure function cannot have constraints on its type parameters yet"),
+        ("export pure function f<T: json>(x: T): string -> Json.encode(x);", "a pure function cannot have constraints on its type parameters yet"),
+        ("export pure function f<T>(x: T): T -> g(x); function g<T>(x: T): T -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f<T>(x: T, n: int): int -> n == 0 ? 0 : f([x], n - 1);", "`f` calls itself with ever larger types (`T` = `T`, then `T` = `list<T>`, ...)"),
+        ("export pure function f<T>(x: T, n: int): int -> g((x, x), n); pure function g<T>(x: T, n: int): int -> n == 0 ? 0 : f(x, n - 1);", "with ever larger types"),
+        ("pure function eq<T>(a: T, b: T): bool -> a == b; export pure function f(): bool { const g = (x: int) => x; return eq(g, g); }", "cannot call `M.eq` with `T` = `(int) => int` in a pure function: it compares"),
+        ("pure function top<T>(xs: list<T>): list<T> -> List.sort(xs); export pure function f(xs: list<atom>): list<atom> -> top(xs);", "cannot call `M.top` with `T` = `atom` in a pure function yet: it sorts `atom` values"),
+        ("pure function a<T>(xs: list<T>): Option<T> -> b(xs); pure function b<T>(xs: list<T>): Option<T> -> List.max(xs); export pure function f(xs: list<(atom, int)>): int -> match (a(xs)) { Ok(_) -> 1, _ -> 0 };", "in a pure function yet: it compares `(atom, int)` values (in `"),
+    ] {
+        let src = format!("module M {{ {src} }}");
+        let message = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{src}: {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Handing types round comes to an end, and so do larger types that no
+    // call goes on with.
+    let fine = "module M { \
+        export pure function turn<A, B, C>(a: A, b: B, c: C, n: int): int -> n == 0 ? 0 : turn(b, c, [1], n - 1); \
+        pure function wrap<T>(x: T): list<list<T>> -> [[x]]; \
+        export pure function f(): int -> List.length(wrap(wrap(wrap(1)))) + turn(1, \"a\", 2.0, 5); }";
+    potion::compile_sources_with(vec![(PathBuf::from("M.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.error.message));
+}
+
+/// `"""..."""` and `html"..."`: the examples, and values by their places.
+#[test]
+fn html_pages() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = r####"
+struct Box(content: Html, note: string) {}
+module M {
+    function show(h: Html): string -> Html.to_string(h);
+    function maybe(n: int): Option<int> -> n > 0 ? Ok(n) : #none;
+    export function text(s: string, x: float, a: atom, u: string | int | #none): string -> show(html"<p>${s}|${x}|${a}|${u}|${5}|${true}</p>");
+    export function parts(xs: list<int>): string {
+        return show(html"<ul>${[x in xs -> x > 1 ? html"<li>${x}</li>" : #none]}</ul>${[]}${xs == [] ? "none" : [html"<b>1</b>", html"<i></i>"]}");
+    }
+    export function attributes(b: bool, n: int, s: string): string {
+        return show(html"""<input class="a ${s} ${b ? #on : #none}" DISABLED=${b} max = ${maybe(n) ?? #none} value=${s} aria-busy=${b} draggable=${b}/><p title='${s}'></p>""");
+    }
+    export function urls(u: string, s: string): list<string> {
+        return [show(html"<a href=${u}></a>"), show(html"""<a href="${u}/${s}"></a>"""), show(html"""<a href=" ${u}"></a>"""),
+            show(html"""<a href="/a/${s}?q=${s}#${1}"></a>"""), show(html"""<a href="https://x.y/${s}"></a>"""),
+            show(html"""<a href="mailto:${s}?subject=${s}"></a>"""), show(html"""<img src="data:image/png;base64,AA==" alt="${s}">""")];
+    }
+    export function only_text(s: string): string -> show(html"<title>a <b ${s}</title><textarea>${s}</textarea>");
+    export function keeps(): string {
+        return show(html"<!-- a \"b\" <c> --><!DOCTYPE html><br><br/><svg><path d=\"M0 0\"/><title/></svg><my-list>&nbsp;\d \${x} > </my-list><script>if (a < b) { f(\"</b>\"); }</script><P></p><input checked value=a/b>");
+    }
+    export function in_order(log: pid<int>): string -> show(html"<a href=${step(log, 1)} class=\"${step(log, 2)}\">${step(log, 3)}</a>");
+    function step(log: pid<int>, n: int): int { send(log, n); return n; }
+    export function kept(b: Box): string -> show(b.content);
+    export function boxed(s: string): string -> kept(Box(html"<b>${s}</b>", "x"));
+    export function which(v: Html | string): string -> match (v) { s: string -> s, h: Html -> show(h) };
+    export function both(): (string, string) -> (which("<"), which(html"${"<"}"));
+}
+"####;
+    let dir = out_dir("html_pages");
+    build_files(&[("TextBlocks.potion", &read_example("TextBlocks.potion")), ("Pages.potion", &read_example("Pages.potion")), ("M.potion", cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.TextBlocks':reminder(<<"Ada">>, [<<"a">>, <<"b">>]) =:= <<"Dear Ada,\n\nyour \"tea box\" is waiting:\n  a and 1 more">>"##,
+            r##"'Potion.TextBlocks':answer() =:= <<"She said \"yes\".">>"##,
+            r##"'Potion.TextBlocks':manual() =:= <<"\"Hello ${name}\" puts a value into a string.\n\"\"\" starts a text of several lines.">>"##,
+            r##"'Potion.Pages':link(<<"JavaScript:alert(1)">>, <<"<">>) =:= <<"<a href=\"about:invalid\">&lt;</a>">>"##,
+            r##"'Potion.Pages':signature() =:= <<"<footer><i>The tea shop</i></footer>">>"##,
+            r##"nomatch =/= binary:match('Potion.Html':to_string('Potion.Pages':shop([], none)), <<"<title>Tea &amp; more</title>">>)"##,
+            r##"'Potion.M':text(<<"<a b=\"c\">'&">>, 1.5, '<x>', none) =:= <<"<p>&lt;a b=&quot;c&quot;&gt;&#39;&amp;|1.5|&lt;x&gt;||5|true</p>">>"##,
+            r##"'Potion.M':parts([1, 2, 3]) =:= <<"<ul><li>2</li><li>3</li></ul><b>1</b><i></i>">>"##,
+            r##"'Potion.M':parts([]) =:= <<"<ul></ul>none">>"##,
+            r##"'Potion.M':attributes(true, 3, <<"\"'">>) =:= <<"<input class=\"a &quot;&#39; on\" DISABLED max=\"3\" value=\"&quot;&#39;\" aria-busy=\"true\" draggable=\"true\"/><p title='&quot;&#39;'></p>">>"##,
+            r##"'Potion.M':attributes(false, 0, <<>>) =:= <<"<input class=\"a  \" value=\"\" aria-busy=\"false\" draggable=\"false\"/><p title=''></p>">>"##,
+            r##"'Potion.M':urls(<<"/x?a=1&b">>, <<"a/b@+ ">>) =:= [<<"<a href=\"/x?a=1&amp;b\"></a>">>, <<"<a href=\"/x?a=1&amp;b/a%2Fb%40%2B%20\"></a>">>, <<"<a href=\" /x?a=1&amp;b\"></a>">>, <<"<a href=\"/a/a%2Fb%40%2B%20?q=a%2Fb%40%2B%20#1\"></a>">>, <<"<a href=\"https://x.y/a%2Fb%40%2B%20\"></a>">>, <<"<a href=\"mailto:a%2Fb@+%20?subject=a%2Fb%40%2B%20\"></a>">>, <<"<img src=\"data:image/png;base64,AA==\" alt=\"a/b@+ \">">>]"##,
+            r##"[hd('Potion.M':urls(U, <<>>)) || U <- [<<"HTTP://a">>, <<"tel:1">>, <<"#a:b">>, <<"a">>, <<>>]] =:= [<<"<a href=\"HTTP://a\"></a>">>, <<"<a href=\"tel:1\"></a>">>, <<"<a href=\"#a:b\"></a>">>, <<"<a href=\"a\"></a>">>, <<"<a href=\"\"></a>">>]"##,
+            r##"[] =:= [U || U <- [<<"javascript:a">>, <<" javascript:a">>, <<"java\tscript:a">>, <<1, "javascript:a">>, <<"data:text/html,x">>, <<"vbscript:a">>, <<":a">>], hd('Potion.M':urls(U, <<>>)) =/= <<"<a href=\"about:invalid\"></a>">>]"##,
+            r##"'Potion.M':only_text(<<"</title>">>) =:= <<"<title>a <b &lt;/title&gt;</title><textarea>&lt;/title&gt;</textarea>">>"##,
+            r##"'Potion.M':keeps() =:= <<"<!-- a \"b\" <c> --><!DOCTYPE html><br><br/><svg><path d=\"M0 0\"/><title/></svg><my-list>&nbsp;\\d ${x} > </my-list><script>if (a < b) { f(\"</b>\"); }</script><P></p><input checked value=a/b>">>"##,
+            r##"'Potion.M':in_order(self()) =:= <<"<a href=\"1\" class=\"2\">3</a>">> andalso [1, 2, 3] =:= [receive N -> N end || _ <- "abc"]"##,
+            r##"'Potion.M':boxed(<<"<">>) =:= <<"<b>&lt;</b>">>"##,
+            r##"'Potion.M':both() =:= {<<"<">>, <<"&lt;">>}"##,
+        ],
+    );
+}
+
+#[test]
+fn html_errors() {
+    let mut wrong = Vec::new();
+    for (code, want) in [
+        ("<p>a", "`<p>` is not closed: each `html\"...\"` closes the tags it opens (`</p>`)"),
+        ("a</p>", "`</p>` closes nothing: each `html\"...\"` opens the tags it closes"),
+        ("<b><i></b></i>", "`</b>` comes before the `</i>` of the `<i>` inside it"),
+        ("<b></i></b>", "`</i>` closes nothing here: the open tag is `<b>`"),
+        ("<br></br>", "`br` has no end tag: write `<br>` alone"),
+        ("<div/>", "`<div/>` does not close a `div` in HTML: write `<div></div>`"),
+        ("<my-tag/>", "write `<my-tag></my-tag>`"),
+        ("a < b", "to write a `<`, use `&lt;`"),
+        ("a <", "to write a `<`, use `&lt;`"),
+        ("</ p>", "a tag's name goes after `</`"),
+        ("<p", "the tag `<p` is not closed with `>`"),
+        ("<p></p", "`</p` is not closed with `>`"),
+        ("<p a=\"1\" A='2'></p>", "the attribute `A` is given twice"),
+        ("<p a=${s} a=${s}></p>", "the attribute `a` is given twice"),
+        ("<p a=\"1></p>", "the value of `a` is not closed with `\"`"),
+        ("<p a=></p>", "`a=` needs a value"),
+        ("<p a=b\"c\"></p>", "unexpected `\"` in the value of `a`"),
+        ("<p \"a\"></p>", "unexpected `\"` in the tag `<p`"),
+        ("<!-- a", "this comment is not closed"),
+        ("<!-- ${s} -->", "cannot be used in an HTML comment"),
+        ("<!doctype ${s}>", "cannot be used in `<!doctype ...>`"),
+        ("<script>${s}</script>", "cannot be used in a `<script>`: put the value in an attribute (`data-id=\"${id}\"`)"),
+        ("<style>${s}</style>", "cannot be used in a `<style>`"),
+        ("<script>a", "`<script>` is not closed"),
+        ("<p onclick=\"f('${s}')\"></p>", "cannot be used in `onclick`, which is a script"),
+        ("<p onClick=${s}></p>", "cannot be used in `onClick`, which is a script"),
+        ("<p style=\"color: ${s}\"></p>", "cannot be used in `style`"),
+        ("<iframe srcdoc=${s}></iframe>", "cannot be used in `srcdoc`"),
+        ("<${s}></p>", "cannot be a tag's name"),
+        ("<p></${s}>", "cannot be a tag's name"),
+        ("<h${s}></h1>", "cannot be a part of a tag's name"),
+        ("<p ${s}></p>", "cannot be an attribute or its name: write the attribute with the value, as in `disabled=${closed}`"),
+        ("<p data-${s}=\"a\"></p>", "cannot be an attribute or its name"),
+        ("<p id=x${s}></p>", "the value of `id` has text and a `${...}`: put it in quotes"),
+        ("<p id=${s}x></p>", "the value of `id` goes on after `${...}`: put it in quotes"),
+        ("<a href=\"javascript:f(${s})\"></a>", "cannot be used in a `javascript:` URL"),
+        ("<a href=\"data:${s}\"></a>", "cannot be used in a `data:` URL"),
+        ("<a href=\"${s}:80\"></a>", "a `:` after the `${...}` at the start of a URL"),
+        ("<a href=\"java${s}:80\"></a>", "a `:` after the `${...}`"),
+        ("${o}", "cannot write a `(#ok, string) | #none` here: take the value out first, as in `${name ?? \"\"}`"),
+        ("${[s]}", "cannot write a `list<string>` here: write each element as `Html`"),
+        ("${b}", "cannot write a `B` here: put in its fields"),
+        ("${(1, 2)}", "it takes `string`, numbers, `bool`, atoms, `Html`, `list<Html>` and `#none`"),
+        ("<p id=\"${h}\"></p>", "cannot write a `Html` here: only text goes in an attribute"),
+        ("<title>${h}</title>", "cannot write a `Html` here: only text goes in"),
+        ("<p id=${o}></p>", "take the value out first"),
+        ("${nope}", "unknown variable `nope`"),
+        ("${}", "needs an expression inside"),
+        ("${s", "`${` is not closed with `}`"),
+    ] {
+        let source = format!("struct B(n: int);\nmodule M {{ export function f(s: string, o: Option<string>, h: Html, b: B): Html {{ return html\"\"\"{code}\"\"\"; }} }}");
+        let message = compile_error(&[("M.potion", &source)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    for (code, want) in [
+        ("function f(h: Html): string -> \"${h}\";", "`Html.to_string` gives its text"),
+        ("function f(h: Html): string -> h;", "Html"),
+        ("function f(): Html -> \"<b></b>\";", "Html"),
+        ("function f(): Html -> A; const A = html\"a\";", "a constant's value is"),
+        ("function f(h: Html): int -> match (h) { html\"a\" -> 1, _ -> 2 };", "`html\"...\"` is not a pattern"),
+        ("pure function f(h: Html): int -> 1;", "cannot use `Html` in a pure function"),
+        ("pure function f(): int { const a = html\"a\"; return 1; }", "cannot use `html\"...\"` in a pure function"),
+        ("function f(): Html -> html\"<a b=\"c\"></a>\";", "to have `\"` inside, write `html\"\"\"...\"\"\"`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("module M {{ export {code} }}"))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `Json.decode_texts<T>`: a struct from the texts of a form.
+#[test]
+fn json_decode_texts() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+struct In(item: string, n: int, m: int = 7, big: int64 = 1, price: float = 1.5, gift: bool = true, note: Option<string>, max: Option<int>, tags: list<string>, nums: list<int> = [1], day: Option<Date>, at: Option<DateTime>, @Json.name("kind-of") kind: #red | #green = #red);
+struct Bad(n: map<string, int>);
+module T {
+    function read(m: map<string, list<string>>): string -> match (Json.decode_texts<In>(m)) { Ok(v) -> Json.encode(v), Error(e) -> Json.encode(e) };
+    function any<T: json>(m: map<string, list<string>>): Result<T, map<string, string>> -> Json.decode_texts<T>(m);
+    export function all(): string -> read({"item": ["", " tea "], "n": [" 3 "], "note": [""], "max": ["4"], "tags": ["a", ""], "nums": ["1", "2"], "gift": ["on"], "day": ["2026-01-02"], "at": ["2026-01-02T03:04:05Z"], "kind-of": ["green"], "price": ["2"]});
+    export function empty(): string -> read({"item": [""], "n": ["-1"], "m": [""], "max": [" "]});
+    export function wrong(): Result<In, map<string, string>> -> any<In>({"n": ["x"], "m": ["1.5"], "big": ["9223372036854775808"], "price": ["a"], "gift": ["maybe"], "max": ["x"], "nums": ["1", "b"], "day": ["2026-13-01"], "at": ["2026-01-02T03:04"], "kind-of": ["blue"]});
+    export function missing(): string -> read({});
+    export function bad(): Result<Result<Bad, map<string, string>>, Failure> -> try any<Bad>({});
+}
+"#;
+    let dir = out_dir("decode_texts");
+    build_files(&[("T.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.T':all() =:= <<"{\"item\":\" tea \",\"n\":3,\"m\":7,\"big\":1,\"price\":2.0,\"gift\":true,\"note\":null,\"max\":4,\"tags\":[\"a\",\"\"],\"nums\":[1,2],\"day\":\"2026-01-02\",\"at\":\"2026-01-02T03:04:05.000Z\",\"kind-of\":\"green\"}">>"##,
+            r##"'Potion.T':empty() =:= <<"{\"item\":\"\",\"n\":-1,\"m\":7,\"big\":1,\"price\":1.5,\"gift\":false,\"note\":null,\"max\":null,\"tags\":[],\"nums\":[1],\"day\":null,\"at\":null,\"kind-of\":\"red\"}">>"##,
+            r##"'Potion.T':wrong() =:= {error, #{<<"item">> => <<"is required">>, <<"n">> => <<"must be a whole number">>, <<"m">> => <<"must be a whole number">>, <<"big">> => <<"is out of range">>, <<"price">> => <<"must be a number">>, <<"gift">> => <<"must be true or false">>, <<"max">> => <<"must be a whole number">>, <<"nums">> => <<"must be a whole number">>, <<"day">> => <<"must be a date, such as 2026-12-24">>, <<"at">> => <<"must be a date and time with its zone, such as 2026-12-24T09:30:00Z">>, <<"kind-of">> => <<"must be one of: green, red">>}}"##,
+            r##"'Potion.T':missing() =:= <<"{\"item\":\"is required\",\"n\":\"is required\"}">>"##,
+            r##"case 'Potion.T':bad() of {error, {error, <<"Json.decode_texts cannot read the field `n`", _/binary>>}} -> true end"##,
+        ],
+    );
+    let error = |code: &str| compile_error(&[("M.potion", &format!("struct Bad(n: map<string, int>);\nmodule M {{ export {code} }}"))], &potion::Options::default());
+    let message = error("function f(): Result<Bad, map<string, string>> -> Json.decode_texts<Bad>({});");
+    assert!(message.contains("cannot read the field `n` of `Bad`, a `map<string, int>`: a text gives"), "{message}");
+    let message = error("function f(): Result<int, map<string, string>> -> Json.decode_texts<int>({});");
+    assert!(message.contains("`Json.decode_texts` gives a struct, with a field for each name, not an `int`"), "{message}");
+    let message = error("pure function f(m: map<string, list<string>>): bool { const x = Json.decode_texts<Bad>(m); return true; }");
+    assert!(message.contains("pure"), "{message}");
+}
+
+/// The checks of `@Json.min(...)` and the like in `Json.decode_texts`: an
+/// error for each field, and none for a default or an empty `Option`.
+#[test]
+fn json_decode_texts_checks() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+struct In(@Json.min_length(2) name: string, @Json.min(18) @Json.max(99) age: int, @Json.min(1) page: int = 0, @Json.max(5) stars: Option<int>, @Json.min(0) price: float = -1.0, @Json.min_length(1) tags: list<string>, @Json.min_length(3) ids: list<int> = [1]);
+module T {
+    export function read(m: map<string, list<string>>): Result<In, map<string, string>> -> Json.decode_texts<In>(m);
+    export function text(m: map<string, list<string>>): string -> match (read(m)) { Ok(v) -> Json.encode(v), Error(e) -> Json.encode(e) };
+    export function good(): string -> text({"name": ["Ada"], "age": ["18"], "page": ["1"], "stars": ["5"], "price": ["0"], "tags": ["a"], "ids": ["1", "2", "3"]});
+    export function defaults(): string -> text({"name": ["Ada"], "age": ["99"], "page": [""], "stars": [""], "tags": ["a"]});
+    export function broken(): Result<In, map<string, string>> -> read({"name": ["A"], "age": ["17"], "page": ["0"], "stars": ["6"], "price": ["-0.5"], "ids": ["1"]});
+    export function wrong(): Result<In, map<string, string>> -> read({"name": [""], "age": ["x"], "tags": ["a"]});
+    export function missing(): Result<In, map<string, string>> -> read({"age": ["100"]});
+}
+"#;
+    let dir = out_dir("decode_texts_checks");
+    build_files(&[("T.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.T':good() =:= <<"{\"name\":\"Ada\",\"age\":18,\"page\":1,\"stars\":5,\"price\":0.0,\"tags\":[\"a\"],\"ids\":[1,2,3]}">>"##,
+            r##"'Potion.T':defaults() =:= <<"{\"name\":\"Ada\",\"age\":99,\"page\":0,\"stars\":null,\"price\":-1.0,\"tags\":[\"a\"],\"ids\":[1]}">>"##,
+            r##"'Potion.T':broken() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a number of at least 18">>, <<"page">> => <<"must be a number of at least 1">>, <<"stars">> => <<"must be a number of at most 5">>, <<"price">> => <<"must be a number of at least 0">>, <<"tags">> => <<"must have a length of at least 1">>, <<"ids">> => <<"must have a length of at least 3">>}}"##,
+            r##"'Potion.T':wrong() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a whole number">>}}"##,
+            r##"'Potion.T':missing() =:= {error, #{<<"name">> => <<"is required">>, <<"age">> => <<"must be a number of at most 99">>, <<"tags">> => <<"must have a length of at least 1">>}}"##,
+        ],
+    );
+}
+
+/// Checking one file, as an editor does: the defaults of another module's
+/// parameters and fields mean what that module's `use` lines say.
+#[test]
+fn check_file_defaults_elsewhere() {
+    let dir = out_dir("defaults_elsewhere");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("Lib")).unwrap();
+    std::fs::write(dir.join("potion.toml"), "[project]\nname = \"boxes\"\nversion = \"0.1.0\"\n").unwrap();
+    let files = [
+        ("Lib/Box.potion", "namespace Lib;\nstruct Box(n: int = Sizes.SMALL);\nmodule Sizes { export const SMALL = 1; export function big(): int -> 9; }"),
+        ("Pages.potion", "use Lib;\nstruct Page(box: Box = Box(2), n: int = 3);\nmodule Pages {\n    export function show(b: Box = Box(), n: int = Sizes.SMALL): int -> b.n + n;\n}"),
+        ("Renamed.potion", "use Lib as L;\nmodule Renamed { export function show(b: L.Box = L.Box()): int -> b.n; }"),
+        ("Main.potion", "module Main {\n    export function main(): int -> Pages.show() + Page().box.n + Renamed.show();\n}"),
+    ];
+    for (name, text) in files {
+        std::fs::write(src.join(name), text).unwrap();
+    }
+    for (name, text) in files {
+        if let Err(e) = potion::check_file(&src.join(name), text, &[]) {
+            panic!("{}", e.render(name, text));
+        }
+    }
+}
+
+#[test]
+fn narrowing() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/narrow_cases.potion").unwrap();
+    let source = |name: &str, pure: &str| cases.replace("NAME", name).replace("PURE ", pure);
+    // (The two share the struct.)
+    let pure = source("NarP", "pure ").lines().filter(|l| !l.starts_with("struct ")).map(|l| format!("{l}\n")).collect::<String>();
+    // What a pure function cannot do.
+    let ordinary = "struct Order(note: string | #none, count: int | #none = #none);\n\
+    module NarO {\n\
+        export function read(m: map<string, int | #none>, key: string): int {\n\
+            if (unchecked m[\"tea\"] == #none || unchecked m[key] == #none) { return 0; }\n\
+            m[\"milk\"] = #none;\n\
+            return m[\"tea\"] + Map.size(m);\n\
+        }\n\
+        function key(): string { IO.println(\"key\"); return \"x\"; }\n\
+        export function fills(n: int | #none): map<string, int | #none> {\n\
+            let m: map<string, int | #none> = {\"x\": n};\n\
+            unchecked m[key()] ??= 5;\n\
+            m[\"x\"] ??= 6;\n\
+            m[\"x\"] += 1;\n\
+            return m;\n\
+        }\n\
+        export function names(m: map<string, int | #none>): map<string, int> { return {(k, v) in m if v != #none -> [k]: v + 1}; }\n\
+        export function lambdas(n: int | #none): int {\n\
+            let x = n;\n\
+            if (x == #none) { x = 1; }\n\
+            const f = () => (x as const) + 1;\n\
+            x = #none;\n\
+            const y: #none = x;\n\
+            return y == #none ? f() : 0;\n\
+        }\n\
+        export function declared(): (list<int>, Option<int>, int) {\n\
+            let r: Option<int> = #none;\n\
+            const mapped = Option.map(r, (n) => n + 1);\n\
+            const count = Option.unwrap_or(r, 4);\n\
+            r = Ok(3);\n\
+            const Ok(n) = r;\n\
+            return ([count, n], mapped, r ?? 0);\n\
+        }\n\
+        export function parts(order: Order): string {\n\
+            order.count ??= 2;\n\
+            order.note ??= \"none\";\n\
+            const note: string = order.note;\n\
+            const n: int = order.count;\n\
+            return note + String.repeat(\"!\", n);\n\
+        }\n\
+        export function ends(xs: list<int | #none>): int {\n\
+            let sum = 0;\n\
+            for (const x in xs) { if (x == #none) { continue; } sum += x; }\n\
+            return sum;\n\
+        }\n\
+        export function taken(): int { let r: Option<int> = Ok(1); const Ok(n) = r else { return 0; }; r = #none; return n; }\n\
+        export function tested(message: int | #stop | #none): string {\n\
+            return match (message) { #stop -> \"stop\", m if m != #none -> \"${m + 1}\", _ -> \"none\" };\n\
+        }\n\
+    }\n"
+        .replace("note + String.repeat(\"!\", n)", "\"${note}${n}\"");
+    let same = "[ begin P = 'Potion.NarP':F(X), {F, X, P} = {F, X, 'Potion.NarB':F(X)} end || F <- [early, fallback, 'cond', arms, same, again, copy, iflet, fill_int, need, three, after_none, dropped], X <- [none, 1, 7], not (F =:= need andalso X =:= none), erlang:function_exported('Potion.NarB', F, 1) ] =/= []";
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("narrow-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(
+            &[("NarB.potion", &source("NarB", "")), ("NarP.potion", &pure), ("NarO.potion", &ordinary), ("Narrowing.potion", &read_example("Narrowing.potion"))],
+            &options,
+            &dir,
+        );
+        assert_erlang(
+            &dir,
+            &[
+                same,
+                "[ {M, 80, 81, 81, 5} = {M, M:early(none), M:fallback(none), M:fill_int(none), M:'cond'(4)} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ {M, 9, 4, 81, 5, true} = {M, M:biggest([3, 9, 2]), M:wait(), M:reuse(), M:opt({ok, 5}), M:again(3)} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ {M, [1, 5], 6, 11, 14, 80} = {M, M:total([1, none, 5]), M:status(5), M:typed(), M:unopt(), M:known()} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ [0, 1, 7, 2, 102] = [M:three(X) || X <- [none, <<\"a\">>, 7, <<\"zz\">>, 2]] || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ begin U = #'Potion.Person':'Person'{name = <<\"Ada\">>, email = E, age = none}, {<<\"none\">>, 19, 0, 0, 8} = {M:mail(U), M:fill(U), M:pick(U), M:pick2(U), M:field(U)} end || M <- ['Potion.NarB', 'Potion.NarP'], E <- [none] ] =/= []",
+                "[ (try M:need(none) catch error:R -> R end) || M <- ['Potion.NarB', 'Potion.NarP'] ] =:= [<<\"no port\">>, <<\"no port\">>]",
+                "'Potion.NarO':read(#{<<\"tea\">> => 3, <<\"x\">> => 1}, <<\"x\">>) =:= 6",
+                "['Potion.NarO':fills(N) || N <- [none, 1]] =:= [#{<<\"x\">> => 6}, #{<<\"x\">> => 2}]",
+                "'Potion.NarO':names(#{<<\"a\">> => 1, <<\"b\">> => none}) =:= #{<<\"a\">> => 2}",
+                "['Potion.NarO':lambdas(N) || N <- [none, 5]] =:= [2, 6]",
+                "'Potion.NarO':declared() =:= {[4, 3], none, 3}",
+                "'Potion.NarO':parts(#'Potion.Order':'Order'{note = none, count = none}) =:= <<\"none2\">>",
+                "'Potion.NarO':ends([1, none, 4]) =:= 5",
+                "'Potion.NarO':taken() =:= 1",
+                "['Potion.NarO':tested(M) || M <- [stop, none, 4]] =:= [<<\"stop\">>, <<\"none\">>, <<\"5\">>]",
+                "'Potion.Narrowing':demo() =:= [<<\"80 4001\">>, <<\"443 none\">>, <<\"true false\">>, <<\"12\">>, <<\"9 0\">>, <<\"Ada <ada@potion.dev> 2, Bob\">>, <<\"0 8\">>]",
+            ],
+        );
+    }
+}
+
+/// A map read needs its key to be known, or `unchecked`.
+#[test]
+fn map_keys() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/map_key_cases.potion").unwrap();
+    let dir = out_dir("map_keys");
+    build_files(&[("Keys.potion", &cases)], &potion::Options::default(), &dir);
+    let example = read_example("MapKeys.potion");
+    let example_dir = out_dir("map_keys_example");
+    build_files(&[("MapKeys.potion", &example)], &potion::Options::default(), &example_dir);
+    assert_erlang(&example_dir, &["'Potion.MapKeys':demo() =:= [25, 0, 3, 30, 26, 19, 0, 60, -1]"]);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Keys':literal() =:= 20",
+            "'Potion.Keys':checked(#{<<\"a\">> => 3}, <<\"a\">>) =:= 3",
+            "'Potion.Keys':checked(#{}, <<\"a\">>) =:= 0",
+            "'Potion.Keys':sides(#{<<\"tea\">> => 3, <<\"milk\">> => 4}, <<\"milk\">>) =:= 4",
+            "'Potion.Keys':assigned(#{}, <<\"x\">>) =:= 8",
+            "'Potion.Keys':field(<<\"k\">>) =:= 8",
+            "'Potion.Keys':sure(#{<<\"tea\">> => 3}) =:= 7",
+            "'Potion.Keys':bump(#{<<\"tea\">> => 3}, <<\"tea\">>) =:= 4",
+            "try 'Potion.Keys':bump(#{}, <<\"tea\">>) of _ -> false catch error:{badkey, <<\"tea\">>} -> true end",
+            "'Potion.Keys':deep(#{<<\"a\">> => #{<<\"k\">> => 1}, <<\"b\">> => #{<<\"k\">> => 2}}, <<\"k\">>) =:= 4",
+            "'Potion.Keys':apart(#{tea => 1, milk => 2}) =:= 5",
+            "'Potion.Keys':apart(#{tea => 1}) =:= 1",
+            "'Potion.Keys':loop(#{<<\"tea\">> => 3}, [<<\"tea\">>, <<\"x\">>]) =:= 3",
+            "'Potion.Keys':comp(#{<<\"tea\">> => 3}, [<<\"tea\">>, <<\"x\">>]) =:= [3]",
+            "'Potion.Keys':computed(#{<<\"tea\">> => 3}) =:= 3",
+            "'Potion.Keys':arm(#{milk => 2}) =:= 4",
+            "'Potion.Keys':piped(#{<<\"tea\">> => 3}) =:= <<\"3\">>",
+            "'Potion.Keys':lambda(#{<<\"tea\">> => 3}, [<<\"tea\">>]) =:= [6]",
+            "'Potion.Keys':methods() =:= {3, 3, 3, #{tea => 3}, 5}",
+            "'Potion.Keys':guard(#{<<\"tea\">> => 3}, <<\"tea\">>) =:= 3",
+        ],
+    );
+}
+
+#[test]
+fn map_key_errors() {
+    let module = |body: &str| {
+        format!(
+            "struct U(n: int); module M {{ function next(): string -> \"a\";\n\
+             export function f(m: map<string, int>, a: map<atom, int>, k: string, j: string): int {{\n{body}\n}} export function g(): string -> next(); }}"
+        )
+    };
+    let read = |r: &str| format!("nothing here says that the map has this key, and `{r}` raises `badkey` without it: check with `Map.has_key(");
+    let apart = "nothing here says that the map has this key, and this pattern raises `badkey` without it: ".to_string();
+    let nothing = "`unchecked` goes before a map read, `unchecked m[key]`".to_string();
+    let mut wrong = Vec::new();
+    for (body, want) in [
+        ("return m[k];", read("m[k]") + "m, k)`, use a default, `Map.get(m, k) ?? ...`, or write `unchecked m[k]` if you are sure"),
+        ("return a.tea;", read("a.tea") + "a, #tea)`"),
+        ("return m[next()];", read("m[next()]")),
+        ("m[k] += 1; return 1;", read("m[k]")),
+        ("m[k] ??= 1; return 1;", read("m[k]")),
+        ("const {tea} = a; return tea;", apart.clone() + "write `let {tea} = unchecked a;` if you are sure, or add `else { ... }`"),
+        ("const {tea} = {milk: 1}; return tea;", apart.clone()),
+        ("const [{tea}, ..._] = [a]; return tea;", apart.clone()),
+        // What was known ends when the map or the key is assigned.
+        ("if (Map.has_key(m, k)) { m = {}; return m[k]; } return 0;", read("m[k]")),
+        ("let i = k; if (Map.has_key(m, i)) { i = j; return m[i]; } return 0;", read("m[i]")),
+        ("let s = 0; m[k] = 1; for (const x in [1]) { s += m[k] + x; m = {}; } return s;", read("m[k]")),
+        // Only what the condition says.
+        ("if (Map.has_key(m, k)) { return m[j]; } return 0;", read("m[j]")),
+        ("if (Map.has_key(m, k) || j == \"x\") { return m[k]; } return 0;", read("m[k]")),
+        ("if (Map.has_key(m, k)) { m[k] = 1; } return m[k];", read("m[k]")),
+        ("return match (k) { x if m[x] > 1 -> 1, _ -> 0 };", read("m[x]")),
+        // Reads that may not run tell nothing.
+        ("const b = Map.has_key(m, k) && unchecked m[j] > 1; return b ? 0 : m[j];", read("m[j]")),
+        ("const f = () => unchecked m[j]; return f() + m[j];", read("m[j]")),
+        // `unchecked` is for a read.
+        ("return unchecked (m[\"a\"] + 1);", read("m[\"a\"]")),
+        ("const s = unchecked k; return 1;", nothing.clone()),
+        ("const c = unchecked m; return 1;", nothing.clone()),
+        ("const s = unchecked next(); return 1;", nothing),
+        ("unchecked m[k] = 1; return 1;", "this assignment reads no key, it sets one: leave out `unchecked`".to_string()),
+        ("let u = U(1); unchecked u.n += 1; return u.n;", "`unchecked` goes before a map read, `unchecked m[key]`".to_string()),
+        ("const {tea} = unchecked a else { return 0; }; return tea;", "this pattern may fail to match, as when a key is missing: leave out `unchecked`".to_string()),
+    ] {
+        let message = compile_error(&[("M.potion", &module(body))], &potion::Options::default());
+        if !message.contains(&want) {
+            wrong.push(format!("{body}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let message = compile_error(&[("M.potion", "module M { export function f({tea}: map<atom, int>): int { return tea; } }")], &potion::Options::default());
+    assert!(message.contains(&(apart + "take it apart in the body")), "{message}");
+}
+
+#[test]
+fn narrowing_errors() {
+    let module = |body: &str| {
+        format!(
+            "struct User(email: string | #none, n: int | #none = #none);\n\
+             module M {{ function next(): int | #none {{ return 1; }} function yes(): bool {{ return true; }}\n\
+             export function f(p: int | #none, m: map<string, int | #none>, key: string, u: User) {{\n{body}\n}} }}"
+        )
+    };
+    let wide = "operator `+` cannot be applied to `#none | int` and `int`";
+    let mut wrong = Vec::new();
+    for (body, want) in [
+        // What was known ends where it may change.
+        ("if (unchecked m[key] == #none) { return; } m[\"tea\"] = #none; const x = m[key] + 1;", wide),
+        ("let k = key; if (unchecked m[k] == #none) { return; } k = \"b\"; const x = unchecked m[k] + 1;", wide),
+        ("if (u.n == #none) { return; } u = User(\"a\"); const x = u.n + 1;", wide),
+        ("if (p == #none) { return; } p = next(); const x = p + 1;", wide),
+        ("let x: int | #none = 1; while (yes()) { const y = x + 1; x = #none; }", wide),
+        ("let x: int | #none = 1; for (const i in 1..3) { x = #none; } const y = x + 1;", wide),
+        ("let x = next(); while (x == #none) { if (yes()) { break; } x = next(); } const y = x + 1;", wide),
+        ("outer: while (p == #none) { while (yes()) { break outer; } } const y = p + 1;", wide),
+        ("let x = p; match (x) { #none -> { x = 1; }, _ -> { x = #none; } } const y = x + 1;", wide),
+        // Only what the condition says.
+        ("if (p == #none && yes()) { return; } const y = p + 1;", wide),
+        ("if (yes() || (p != #none && p > 3)) { const y = p + 1; }", wide),
+        ("const y = match (p) { #none if 1 > 2 -> 0, n -> n + 1 };", wide),
+        ("const y = match (p) { 0 -> 0, n -> n + 1 };", wide),
+        ("p += 1;", wide),
+        ("let x = p; if (x == #none) { return; } const l = () => x + 1; x = #none;", "`x` is assigned, so this lambda must say which value it reads"),
+        ("if (p == #none) { return; } const y = match (p) { 1 -> 0 };", "this `match` does not cover every `int`"),
+        // `??=`.
+        ("let r: Option<int> = Ok(1); r ??= 3;", "`(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`"),
+        ("let r = 1; r ??= 3;", "this `??=` can never run: `r` is a `int`, which has no `#none`"),
+        ("let c = {\"a\": 1}; c[\"a\"] ??= 3;", "A missing key raises `badkey`"),
+        ("const x = next(); x ??= 3;", "`x` is a `const` and cannot be assigned"),
+        ("p ??= \"x\";", "this is a `string`"),
+        ("next() ??= 3;", "only a variable, or a field or key of one, can be assigned"),
+        ("for (let i = next(); yes(); i ??= 1) { }", "the step of `for` assigns a variable"),
+    ] {
+        let message = compile_error(&[("M.potion", &module(body))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{body}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // For editors: the reads that are narrower than declared.
+    let src = module("if (p == #none || u.n == #none) { return; }\nconst x = p + u.n;\nconst y = p;\np = #none;\nconst z = p;");
+    let (r, seen) = potion::typecheck::with_narrowed_types(|| potion::check_file(Path::new("M.potion"), &src, &[]));
+    r.unwrap_or_else(|e| panic!("{}", e.message));
+    let seen: Vec<(String, usize, usize, String)> = seen.into_iter().map(|b| (b.name, b.span.line, b.span.col, b.ty.to_string())).collect();
+    let want = |n: &str, line, col, t: &str| (n.to_string(), line, col, t.to_string());
+    assert_eq!(seen, [want("p", 5, 11, "int"), want("u.n", 5, 15, "int"), want("p", 6, 11, "int"), want("p", 8, 11, "#none")]);
 }

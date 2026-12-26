@@ -732,6 +732,7 @@ fn shape_only(e: &Expr, uses: &mut HashMap<&str, usize>) -> Result<(), CompileEr
         ExprKind::Binary(..) | ExprKind::Unary(..) => not("an operator", e.span),
         ExprKind::Match(..) => not("`match`", e.span),
         ExprKind::Cond(..) => not("`c ? a : b`", e.span),
+        ExprKind::Default(..) => not("`??`", e.span),
         ExprKind::Template(_) => not("a string with `${...}`", e.span),
         ExprKind::Lambda(_) => not("a function", e.span),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => not("a map's `...` (a pattern's map lists its keys)", e.span),

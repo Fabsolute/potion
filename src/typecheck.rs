@@ -406,6 +406,42 @@ fn json_keys(module: &Module) -> Vec<(String, String)> {
     out
 }
 
+/// `Json.Tagged<#say>`, `Json.Tagged<#say, #kind>` among the interfaces a
+/// struct implements: the tag and its key.
+fn json_tag(implements: &[(Type, Span)]) -> Option<(&str, &str)> {
+    implements.iter().find_map(|(t, _)| match t {
+        Type::Interface(n, args) if n == crate::ast::JSON_TAGGED => match args.as_slice() {
+            [Type::AtomLit(tag), Type::AtomLit(key)] => Some((tag.as_str(), key.as_str())),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// A struct's `Json.Tagged<...>`, written at `span`: a tag and a key that
+/// are atom literals, and no field with that key.
+fn check_json_tag(module: &Module, args: &[Type], span: Span) -> Result<()> {
+    let mine = module.name.rsplit('.').next().unwrap_or(&module.name);
+    if module.server {
+        return Err(CompileError::new(format!("a server cannot implement `Json.Tagged`: it has no JSON form, and `{mine}`'s state is in its process"), span));
+    }
+    for (i, what) in [(0, "tag"), (1, "key")] {
+        if !matches!(&args[i], Type::AtomLit(_)) {
+            let example = if i == 0 { format!("Json.Tagged<#{}>", mine.to_lowercase()) } else { format!("Json.Tagged<#{}, #kind>", mine.to_lowercase()) };
+            return Err(CompileError::new(format!("the {what} in `Json.Tagged` is one atom literal, as in `{example}`, not `{}`", args[i]), span));
+        }
+    }
+    let Type::AtomLit(key) = &args[1] else { unreachable!() };
+    let keys = json_keys(module);
+    if let Some(f) = module.fields.iter().flatten().find(|f| keys.iter().find(|(n, _)| *n == f.name).map_or(&f.name, |(_, k)| k) == key) {
+        return Err(CompileError::new(
+            format!("field `{}` has the JSON key `{key}`, and so has the tag of `Json.Tagged`: give the field another with `@Json.name(...)`, or the tag, as in `Json.Tagged<{}, #kind>`", f.name, args[0]),
+            f.span,
+        ));
+    }
+    Ok(())
+}
+
 fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotation> {
     module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
 }
@@ -754,7 +790,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                     return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
                 }
             }
-            generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
+            generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
             // How a stream or a task works at run time is the lib's own
             // business yet.
             let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
@@ -1223,6 +1259,9 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                 format!("a server cannot implement `Iterable`: a `for` goes over a value, and `{mine}`'s state is in its process. Give it a `call` that gives what to go over"),
                 span,
             ));
+        }
+        if iname == crate::ast::JSON_TAGGED && head.lib {
+            check_json_tag(module, args, span)?;
         }
         if iname == crate::ast::SQL_DATABASE && !module.extern_server {
             return Err(CompileError::new(
@@ -1772,6 +1811,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pure: false,
                 portable: false,
                 try_ok: std::cell::Cell::new(true),
+                unchecked: Default::default(),
                 receives: None,
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
@@ -1810,8 +1850,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let module_name = module.name.clone();
     let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
     for f in &mut module.functions {
-        generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
+        generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
         check_bounds(f)?;
+        if let Some(b) = f.bounds.first().filter(|_| f.pure) {
+            return Err(CompileError::new(
+                format!("`{}`: a pure function cannot have constraints on its type parameters yet (`{}` has one); without them it can be generic", f.name, b.param),
+                b.span,
+            ));
+        }
         BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
         let mut scopes = Scopes::new();
         for p in &f.params {
@@ -1855,6 +1901,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             pure: (f.pure || f.portable),
             portable: f.portable,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: f.receives.clone(),
             // In a server, its handlers and private functions run in its process.
             server_self: server_self.clone().filter(|_| (f.visibility != Visibility::Export || f.handler.is_some()) && tests.part != Some(f.span.file) && !tests.blocks.iter().any(|t| t.function == f.name)),
@@ -2152,6 +2199,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 pure: false,
                 portable: false,
                 try_ok: std::cell::Cell::new(true),
+                unchecked: Default::default(),
                 receives: None,
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
@@ -2286,6 +2334,7 @@ fn check_consts(module: &mut Module, sigs: &Interface, others: &Interfaces) -> R
             pure: false,
             portable: false,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: None,
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -2627,6 +2676,272 @@ struct Scopes {
     kinds: Vec<HashMap<String, Kind>>,
     /// Levels below this one are outside the lambda being checked.
     floor: usize,
+    /// What is known here about variables, and fields and keys of them,
+    /// beyond the type they were declared with (see [`Fact`]). Statements
+    /// change nothing else in the scopes around them.
+    facts: Facts,
+}
+
+/// What is known at one point of the code.
+#[derive(Clone, Default)]
+struct Facts {
+    /// The narrowed places: one without an entry has its declared type.
+    places: HashMap<Place, Fact>,
+    /// Keys known to be in their map: `m["tea"]` can be read.
+    keys: HashSet<Place>,
+    /// A check above can never go this way (`port != #none` right after
+    /// `port = #none;`): this point says nothing about the code after it.
+    never: bool,
+}
+
+/// A variable (`port`), or a part of one reached by field names and keys
+/// (`user.email`, `m["tea"]`, `m[key]`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct Place {
+    /// The level that declares the variable.
+    level: usize,
+    name: String,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Step {
+    /// A field, or a key written as a literal (its text).
+    Key(String),
+    /// The value of a variable: its level and name.
+    Var(usize, String),
+    /// Some key (only in what an assignment changes).
+    Any,
+}
+
+impl Step {
+    /// Whether the two are never the same key.
+    fn apart(&self, other: &Step) -> bool {
+        matches!((self, other), (Step::Key(a), Step::Key(b)) if a != b)
+    }
+}
+
+/// What a check or an assignment told about a place of a union type: `now`
+/// holds the members it can still be. It can be given any `declared` value.
+#[derive(Clone, PartialEq, Debug)]
+struct Fact {
+    now: Type,
+    declared: Type,
+}
+
+/// `facts` where two ways through the code meet: a place is what it is on
+/// one of them.
+fn join_facts(facts: &mut Facts, other: &Facts) {
+    if other.never {
+        return;
+    }
+    if facts.never {
+        *facts = other.clone();
+        return;
+    }
+    facts.keys.retain(|k| other.keys.contains(k));
+    facts.places.retain(|place, fact| {
+        let Some(o) = other.places.get(place) else { return false };
+        match Type::union(vec![fact.now.clone(), o.now.clone()]) {
+            Ok(t) if t.members().len() < fact.declared.members().len() => {
+                fact.now = t;
+                true
+            }
+            _ => false,
+        }
+    });
+}
+
+/// The members of union `t` that `keep` takes, as a type; `None` when that
+/// is all of them, or none (code that never runs keeps the type), or `t` is
+/// no union.
+fn only_members(t: &Type, keep: &dyn Fn(&Type) -> bool) -> Option<Type> {
+    let Type::Union(parts) = t.unfold() else { return None };
+    let mut left = Vec::new();
+    let mut dropped = false;
+    for part in parts {
+        let members = part.members();
+        let kept: Vec<Type> = members.iter().filter(|m| keep(m)).cloned().collect();
+        if kept.len() == members.len() {
+            // (A recursive type stays under its name.)
+            left.push(part);
+        } else {
+            dropped = true;
+            left.extend(kept);
+        }
+    }
+    if !dropped || left.is_empty() {
+        return None;
+    }
+    Type::union(left).ok()
+}
+
+/// The text of a key that is a literal, or `None`.
+fn key_text(k: &Expr) -> Option<String> {
+    match &k.kind {
+        ExprKind::Atom(a) => Some(format!("#{a}")),
+        ExprKind::Bool(b) => Some(format!("#{b}")),
+        ExprKind::Str(t) => Some(format!("{t:?}")),
+        ExprKind::Int(n) => Some(n.trim_start_matches('0').to_string()),
+        ExprKind::Tuple(xs) => Some(format!("({})", xs.iter().map(key_text).collect::<Option<Vec<_>>>()?.join(", "))),
+        _ => None,
+    }
+}
+
+/// For the value of `user.address.city = "Lund";` (`{...user, address:
+/// {...user.address, city: "Lund"}}`): the keys from variable `name` to the
+/// part assigned, that part as it is read, and its new value.
+fn assigned_part<'e>(name: &str, value: &'e Expr) -> (Vec<&'e Expr>, Expr, &'e Expr) {
+    let same_key = |a: &Expr, b: &Expr| match (&a.kind, &b.kind) {
+        (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+        _ => key_text(a).is_some() && key_text(a) == key_text(b),
+    };
+    fn same(a: &Expr, b: &Expr, same_key: &dyn Fn(&Expr, &Expr) -> bool) -> bool {
+        match (&a.kind, &b.kind) {
+            (ExprKind::Unchecked(x, _), _) => same(x, b, same_key),
+            (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+            (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same(x, y, same_key),
+            (ExprKind::Index(x, k), ExprKind::Index(y, l)) => same_key(k, l) && same(x, y, same_key),
+            _ => false,
+        }
+    }
+    let mut read = Expr::new(ExprKind::Var(name.to_string()), value.span);
+    let mut keys = Vec::new();
+    let mut e = value;
+    loop {
+        match &e.kind {
+            // `m[next()] = 1`: the key is named first.
+            ExprKind::Match(_, arms) if arms.len() == 1 && matches!(&arms[0].pattern, Pattern::Name(n, _) if n.starts_with("key@")) => match &arms[0].body {
+                ArmBody::Expr(b) => e = b,
+                ArmBody::Block(_) => break,
+            },
+            ExprKind::MapUpdate(base, entries) if entries.len() == 1 && same(base, &read, &same_key) => {
+                let (k, v) = &entries[0];
+                keys.push(k);
+                let step = match &k.kind {
+                    ExprKind::Atom(f) => ExprKind::Field(Box::new(read), f.clone()),
+                    _ => ExprKind::Index(Box::new(read), Box::new(k.clone())),
+                };
+                read = Expr::new(step, k.span);
+                e = v;
+            }
+            _ => break,
+        }
+    }
+    (keys, read, e)
+}
+
+/// The type of a checked value before it was widened to the type expected
+/// where it is: for a `match` or `c ? a : b`, what its arms give.
+fn given_type(e: &Expr) -> Option<Type> {
+    let parts: Vec<&Expr> = match &e.kind {
+        ExprKind::Match(_, arms) => arms.iter().filter_map(|a| if let ArmBody::Expr(b) = &a.body { Some(b) } else { None }).collect(),
+        ExprKind::Cond(_, a, b) => vec![a, b],
+        _ => return e.ty.clone(),
+    };
+    let types: Option<Vec<Type>> = parts.into_iter().filter(|p| !p.raises()).map(given_type).collect();
+    match types {
+        Some(ts) if !ts.is_empty() => Type::union(ts).ok(),
+        _ => e.ty.clone(),
+    }
+}
+
+/// Whether condition `c` may tell something about a variable: it compares
+/// with an atom, asks for a key, or reads one with `unchecked`.
+fn compares_atom(c: &Expr) -> bool {
+    match &c.kind {
+        _ if key_asked(c).is_some() => true,
+        ExprKind::Unary(UnOp::Not, x) => compares_atom(x),
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, b) => compares_atom(a) || compares_atom(b),
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if matches!(a.kind, ExprKind::Atom(_)) != matches!(b.kind, ExprKind::Atom(_)) => true,
+        _ => has_unchecked(c),
+    }
+}
+
+/// The map and the key of `Map.has_key(m, key)`, also `m |>
+/// Map.has_key(key)` and, by a `use` line, `has_key(m, key)`.
+fn key_asked(c: &Expr) -> Option<(&Expr, &Expr)> {
+    let (call, piped) = match &c.kind {
+        ExprKind::Pipe(m, call) => (&**call, Some(&**m)),
+        _ => (c, None),
+    };
+    let args = match &call.kind {
+        ExprKind::RemoteCall(m, f, args) if m == "Map" && f == "has_key" => args,
+        ExprKind::Call(f, args) if f == "has_key" => args,
+        _ => return None,
+    };
+    match (args.as_slice(), piped) {
+        ([m, k], None) => Some((m, k)),
+        ([k], Some(m)) => Some((m, k)),
+        _ => None,
+    }
+}
+
+/// Moves the `unchecked` of `unchecked m[key].total()` to the read whose
+/// function is called; `false` if there is no read.
+fn mark_receiver(e: &mut Expr) -> bool {
+    match &mut e.kind {
+        ExprKind::MethodCall(t, ..) | ExprKind::TypeArgs(t, _) => mark_receiver(t),
+        ExprKind::Field(..) | ExprKind::Index(..) => {
+            let read = std::mem::replace(e, Expr::new(ExprKind::Bool(false), e.span));
+            *e = Expr::new(ExprKind::Unchecked(Box::new(read), true), e.span);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Element `i` of a tuple, in a path of keys (no key is written so).
+fn element(i: usize) -> Step {
+    Step::Key(format!("@{i}"))
+}
+
+fn has_map_pattern(p: &Pattern) -> bool {
+    matches!(p, Pattern::Map(..)) || p.children().into_iter().any(has_map_pattern)
+}
+
+fn has_unchecked(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Unchecked(..)) || (!matches!(e.kind, ExprKind::Lambda(_) | ExprKind::SpawnBlock(..)) && e.children().into_iter().any(has_unchecked))
+}
+
+/// How the error of a key that may be missing starts.
+const UNKNOWN_KEY: &str = "nothing here says that the map has this key";
+
+/// The key reads marked `unchecked` that `e` surely does when it is
+/// evaluated.
+fn unchecked_reads<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &e.kind {
+        ExprKind::Unchecked(inner, _) => {
+            let mut at = &**inner;
+            while let ExprKind::MethodCall(t, ..) | ExprKind::TypeArgs(t, _) = &at.kind {
+                at = t;
+            }
+            while let ExprKind::Field(t, _) | ExprKind::Index(t, _) = &at.kind {
+                out.push(at);
+                at = t;
+            }
+            unchecked_reads(at, out);
+        }
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, _) | ExprKind::Default(a, _) | ExprKind::Cond(a, _, _) | ExprKind::Match(a, _) => unchecked_reads(a, out),
+        ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_) | ExprKind::TryCatch(_) => {}
+        _ => e.children().into_iter().for_each(|c| unchecked_reads(c, out)),
+    }
+}
+
+/// The assignments in `stmts`, also in the blocks in them: the variable,
+/// and the value where only a part of it changes.
+fn assignments<'e>(stmts: &'e [Stmt], out: &mut Vec<(&'e str, Option<&'e Expr>)>) {
+    fn in_expr<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Option<&'e Expr>)>) {
+        e.blocks().into_iter().for_each(|b| assignments(b, out));
+        e.children().into_iter().for_each(|c| in_expr(c, out));
+    }
+    for s in stmts {
+        if let Stmt::Assign { name, value, path, .. } = s {
+            out.push((name, path.then_some(value)));
+        }
+        s.blocks().into_iter().for_each(|b| assignments(b, out));
+        s.exprs().into_iter().for_each(|e| in_expr(e, out));
+    }
 }
 
 /// How a variable was declared.
@@ -2980,6 +3295,34 @@ fn record(name: &str, span: Span, ty: &Type) {
     });
 }
 
+thread_local! {
+    static NARROWED: std::cell::RefCell<Option<Vec<BindingType>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `e` reads a narrowed variable, field or key: a `t` here.
+#[inline(never)]
+fn note_narrowed(e: &Expr, t: &Type, scopes: &Scopes) {
+    NARROWED.with(|n| {
+        if let (Some(v), Some(_)) = (n.borrow_mut().as_mut(), scopes.fact(e)) {
+            // (Some code is checked more than once: the last time counts.)
+            let name = e.written().unwrap_or_default();
+            v.retain(|b| b.span != e.span || b.name != name);
+            v.push(BindingType { name, span: e.span, ty: t.clone() });
+        }
+    });
+}
+
+/// Runs `f` (which type-checks) and also returns, for editors, the reads of
+/// variables, fields and keys that are narrower there than declared: what is
+/// read as written (`port`, `user.email`), where it starts, and its type
+/// there.
+pub fn with_narrowed_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
+    let outer = NARROWED.with(|b| b.replace(Some(Vec::new())));
+    let r = f();
+    let got = NARROWED.with(|b| b.replace(outer)).unwrap_or_default();
+    (r, got)
+}
+
 /// Runs `f` (which type-checks) and also returns the types of the names
 /// bound while checking, for editors. A check that fails still returns the
 /// bindings seen before the error.
@@ -2992,7 +3335,7 @@ pub fn with_binding_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
 
 impl Scopes {
     fn new() -> Scopes {
-        Scopes { stack: vec![HashMap::new()], kinds: vec![HashMap::new()], floor: 0 }
+        Scopes { stack: vec![HashMap::new()], kinds: vec![HashMap::new()], floor: 0, facts: Facts::default() }
     }
 
     fn push(&mut self, level: HashMap<String, Type>) {
@@ -3003,10 +3346,195 @@ impl Scopes {
     fn pop(&mut self) {
         self.stack.pop();
         self.kinds.pop();
+        let n = self.stack.len();
+        let lives = |p: &Place| p.level < n && !p.steps.iter().any(|s| matches!(s, Step::Var(l, _) if *l >= n));
+        self.facts.places.retain(|p, _| lives(p));
+        self.facts.keys.retain(lives);
     }
 
+    /// The type of variable `name` here: the declared one, or what is left
+    /// of it (see [`Fact`]).
     fn lookup(&self, name: &str) -> Option<Type> {
-        self.stack.iter().rev().find_map(|s| s.get(name).cloned())
+        let level = self.level(name)?;
+        if !self.facts.places.is_empty() {
+            if let Some(f) = self.facts.places.get(&Place { level, name: name.to_string(), steps: Vec::new() }) {
+                return Some(f.now.clone());
+            }
+        }
+        self.stack[level].get(name).cloned()
+    }
+
+    fn level(&self, name: &str) -> Option<usize> {
+        (0..self.stack.len()).rev().find(|&i| self.stack[i].contains_key(name))
+    }
+
+    fn step(&self, key: &Expr) -> Step {
+        match &key.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) => self.level(n).map_or(Step::Any, |l| Step::Var(l, n.clone())),
+            _ => key_text(key).map_or(Step::Any, Step::Key),
+        }
+    }
+
+    /// The place `e` reads, if it is one.
+    fn place(&self, e: &Expr) -> Option<Place> {
+        let (target, step) = match &e.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) => return Some(Place { level: self.level(n)?, name: n.clone(), steps: Vec::new() }),
+            ExprKind::Field(t, f) => (t, Step::Key(format!("#{f}"))),
+            ExprKind::Index(t, k) => (t, self.step(k)),
+            ExprKind::Unchecked(x, _) => return self.place(x),
+            _ => return None,
+        };
+        if step == Step::Any {
+            return None;
+        }
+        let mut place = self.place(target)?;
+        place.steps.push(step);
+        Some(place)
+    }
+
+    /// The place `e` reads, if it is narrowed here.
+    fn fact(&self, e: &Expr) -> Option<(Place, &Fact)> {
+        if self.facts.places.is_empty() {
+            return None;
+        }
+        let place = self.place(e)?;
+        self.facts.places.get(&place).map(|f| (place, f))
+    }
+
+    /// These scopes with `places` as they were declared.
+    fn without(&self, places: &[Place]) -> Scopes {
+        let mut wide = self.clone();
+        places.iter().for_each(|p| {
+            wide.facts.places.remove(p);
+        });
+        wide
+    }
+
+    /// From here on `place`, declared as `declared`, is a `now`.
+    fn learn(&mut self, place: Place, now: Type, declared: &Type) {
+        if now.members().len() < declared.members().len() {
+            self.facts.places.insert(place, Fact { now, declared: declared.clone() });
+        } else {
+            self.facts.places.remove(&place);
+        }
+    }
+
+    /// Variable `name` gets a new value (its parts at `keys` do, when it
+    /// has some): what was known about it is gone.
+    fn forget(&mut self, name: &str, keys: &[&Expr]) {
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
+            return;
+        }
+        let Some(level) = self.level(name) else { return };
+        let steps: Vec<Step> = keys.iter().map(|k| self.step(k)).collect();
+        self.facts.places.retain(|p, _| {
+            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
+                return false;
+            }
+            // A part around the one assigned stays what it is.
+            (p.level, p.name.as_str()) != (level, name) || p.steps.len() < steps.len() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
+        });
+        self.facts.keys.retain(|p| {
+            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
+                return false;
+            }
+            // `m[other] = x` takes no key away, but the map in `m[other]`
+            // is another one.
+            (p.level, p.name.as_str()) != (level, name) || p.steps.len() <= steps.len() && !steps.is_empty() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
+        });
+    }
+
+    /// Keys known to be in the map that `value` gives, as paths into it: of
+    /// a literal, and of a variable (or a part of one).
+    fn known_keys(&self, value: &Expr) -> Vec<Vec<Step>> {
+        let mut out = Vec::new();
+        let entries = match &value.kind {
+            ExprKind::Map(entries) => entries,
+            // For `let (n, {tea}) = (1, {tea: 2});`.
+            ExprKind::Tuple(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    out.extend(self.known_keys(x).into_iter().map(|rest| [vec![element(i)], rest].concat()));
+                }
+                return out;
+            }
+            ExprKind::MapUpdate(base, entries) => {
+                out = self.known_keys(base);
+                // (A value replaced has keys of its own.)
+                out.retain(|path| path.len() == 1 || entries.iter().all(|(k, _)| path[0].apart(&self.step(k))));
+                entries
+            }
+            _ => {
+                if let Some(place) = self.place(value).filter(|_| !self.facts.keys.is_empty()) {
+                    let n = place.steps.len();
+                    for p in &self.facts.keys {
+                        if (p.level, &p.name) == (place.level, &place.name) && p.steps.len() > n && p.steps[..n] == place.steps[..] {
+                            out.push(p.steps[n..].to_vec());
+                        }
+                    }
+                }
+                return out;
+            }
+        };
+        for (k, v) in entries {
+            let step = self.step(k);
+            if step != Step::Any {
+                out.extend(self.known_keys(v).into_iter().map(|rest| [vec![step.clone()], rest].concat()));
+                out.push(vec![step]);
+            }
+        }
+        out
+    }
+
+    /// The map read `e` is known to find its key.
+    fn learn_key(&mut self, e: &Expr) {
+        if let Some(p) = self.place(e).filter(|p| !p.steps.is_empty()) {
+            self.facts.keys.insert(p);
+        }
+    }
+
+    /// The `unchecked` reads of `e`, which was just evaluated.
+    fn learn_reads(&mut self, e: &Expr) {
+        let mut reads = Vec::new();
+        unchecked_reads(e, &mut reads);
+        reads.into_iter().for_each(|r| self.learn_key(r));
+    }
+
+    /// `place` just got the value of an expression with these known keys.
+    fn learn_keys(&mut self, place: Place, keys: Vec<Vec<Step>>) {
+        for path in keys {
+            let mut p = place.clone();
+            p.steps.extend(path);
+            self.facts.keys.insert(p);
+        }
+    }
+
+    /// A value taken apart by `pattern`: a map pattern's keys were there.
+    fn learn_pattern(&mut self, place: &Place, pattern: &Pattern) {
+        match pattern {
+            Pattern::As(p, _, _) => self.learn_pattern(place, p),
+            Pattern::Map(entries, _, _) => {
+                for (k, _) in entries {
+                    let step = self.step(k);
+                    if step != Step::Any {
+                        self.learn_keys(place.clone(), vec![vec![step]]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Before a loop whose rounds run `bodies`: what they assign may have
+    /// any value at the start of a round, and after the loop.
+    fn before_loop(&mut self, bodies: &[&[Stmt]]) {
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
+            return;
+        }
+        let mut all = Vec::new();
+        bodies.iter().for_each(|b| assignments(b, &mut all));
+        for (name, value) in all {
+            self.forget(name, &value.map(|v| assigned_part(name, v).0).unwrap_or_default());
+        }
     }
 
     /// The level that declares `name`, and how.
@@ -3042,6 +3570,9 @@ struct FnCtx<'a> {
     /// False while checking a place where `?` cannot be compiled (the right
     /// side of `&&`/`||`, a guard, a `match` arm's value).
     try_ok: std::cell::Cell<bool>,
+    /// Checking the read in `unchecked m[key]` (until the read takes it),
+    /// and whether there was a map to read.
+    unchecked: std::cell::Cell<(bool, bool)>,
     /// `receives T` of the function being checked.
     receives: Option<Type>,
     /// In a server's handler or private function: the server's message type
@@ -3229,13 +3760,43 @@ impl FnCtx<'_> {
                 pattern.span().unwrap_or(span),
             ));
         }
-        let vt = self.value_expr(value, scopes, Mode::Value(None))?;
+        // `let {tea} = unchecked m;`
+        let mut unchecked = false;
+        let taken = has_map_pattern(pattern);
+        if let (ExprKind::Unchecked(inner, _), true) = (&mut value.kind, taken) {
+            let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+            let read = matches!(inner.kind, ExprKind::Field(..) | ExprKind::Index(..));
+            if !read && (else_body.is_some() || assert) {
+                return Err(CompileError::new("this pattern may fail to match, as when a key is missing: leave out `unchecked`", value.span));
+            }
+            *value = inner;
+            self.unchecked.set((read, false));
+            unchecked = true;
+        }
+        let place = scopes.place(value);
+        // (Told after what is wrong with the types.)
+        let mut keys = Ok(());
+        if taken && !unchecked && else_body.is_none() && !assert {
+            keys = self.pattern_keys(pattern, &mut Vec::new(), &scopes.known_keys(value), value, scopes);
+        }
+        let vt = self.value_expr(value, scopes, Mode::Value(None));
+        self.unchecked.set((false, false));
+        let mut vt = vt?;
         let mut seen: Vec<&str> = Vec::new();
         for (name, span) in pattern.names() {
             if seen.contains(&name) {
                 return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), span));
             }
             seen.push(name);
+        }
+        // A narrowed variable: whether the pattern can fail, and can match
+        // at all, goes by the declared type.
+        let mut declared = vt.clone();
+        if let Some((_, fact)) = scopes.fact(value) {
+            declared = fact.declared.clone();
+            if !matches!(self.bind_pat(&mut pattern.clone(), &vt, scopes), Ok(Some(_))) {
+                vt = self.subject(value, scopes)?.1;
+            }
         }
         let bound = match self.bind_pat(pattern, &vt, scopes)? {
             Some(bound) => bound,
@@ -3251,7 +3812,7 @@ impl FnCtx<'_> {
         };
         match else_body {
             _ if assert => {
-                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[declared.clone()]).is_none() {
                     return Err(CompileError::new(
                         format!("this pattern matches every `{vt}`, so this `assert` can never fail: write `{} ... = ...;` without `assert`", if constant { "const" } else { "let" }),
                         span,
@@ -3266,7 +3827,7 @@ impl FnCtx<'_> {
             }
             None => {}
             Some(body) => {
-                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[declared.clone()]).is_none() {
                     return Err(CompileError::new("this pattern always matches, so the `else` block never runs: remove it", span));
                 }
                 if !self.block(body, scopes)? {
@@ -3296,13 +3857,63 @@ impl FnCtx<'_> {
         if !parameter && !ids.is_empty() {
             note_let(ids, names, span);
         }
+        keys?;
+        if let Some(place) = place {
+            scopes.learn_pattern(&place, pattern);
+        }
         Ok(false)
+    }
+
+    /// `let {tea} = m;` reads keys as `m.tea` does: those of `pattern`, at
+    /// `path` in `value`, must be among the `known` ones.
+    fn pattern_keys(&self, pattern: &Pattern, path: &mut Vec<Step>, known: &[Vec<Step>], value: &Expr, scopes: &Scopes) -> Result<()> {
+        match pattern {
+            Pattern::As(p, _, _) | Pattern::Typed(p, _, _) => self.pattern_keys(p, path, known, value, scopes),
+            Pattern::Map(entries, _, _) => {
+                for (k, p) in entries {
+                    path.push(scopes.step(k));
+                    if !known.contains(path) {
+                        let v = value.written().filter(|v| !v.contains('@'));
+                        let shown = match &k.kind {
+                            ExprKind::Atom(a) => format!("{{{a}}}"),
+                            _ => "{...}".to_string(),
+                        };
+                        let fix = match &v {
+                            Some(v) => format!("write `let {shown} = unchecked {v};` if you are sure, or add `else {{ ... }}`"),
+                            None if matches!(&value.kind, ExprKind::Var(_)) => format!("take it apart in the body, `let {shown} = unchecked stock;` if you are sure, or with `else {{ ... }}`"),
+                            None => "write `= unchecked ...;` if you are sure, or add `else { ... }`".to_string(),
+                        };
+                        return Err(CompileError::new(format!("{UNKNOWN_KEY}, and this pattern raises `badkey` without it: {fix}"), k.span));
+                    }
+                    self.pattern_keys(p, path, known, value, scopes)?;
+                    path.pop();
+                }
+                Ok(())
+            }
+            _ => {
+                let mut fields: Vec<(Step, &Pattern)> = Vec::new();
+                if let Pattern::Struct(_, fs, _) = pattern {
+                    fields = fs.iter().map(|(f, p)| (f.as_ref().map_or(Step::Any, |f| Step::Key(format!("#{f}"))), p)).collect();
+                } else if let Pattern::Tuple(ps, _) = pattern {
+                    fields = ps.iter().enumerate().map(|(i, p)| (element(i), p)).collect();
+                } else {
+                    fields.extend(pattern.children().into_iter().map(|p| (Step::Any, p)));
+                }
+                for (step, p) in fields {
+                    path.push(step);
+                    self.pattern_keys(p, path, known, value, scopes)?;
+                    path.pop();
+                }
+                Ok(())
+            }
+        }
     }
 
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
             Stmt::Let { name, ty, value, constant, span } => {
                 let let_span = *span;
+                let keys = scopes.known_keys(value);
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 if vt == Type::Void || *ty == Some(Type::Void) {
                     return Err(CompileError::new(
@@ -3314,6 +3925,13 @@ impl FnCtx<'_> {
                     Some(declared) => {
                         coerce(declared, value, &vt)?;
                         declared.clone()
+                    }
+                    // `let copy = port;`: declared as `port` is, and known to
+                    // be what `port` is known to be.
+                    None if scopes.fact(value).is_some() => {
+                        let declared = scopes.fact(value).unwrap().1.declared.clone();
+                        *ty = Some(declared.clone());
+                        declared
                     }
                     None if has_unknown(&vt) => {
                         return Err(CompileError::new(
@@ -3330,7 +3948,11 @@ impl FnCtx<'_> {
                         note_let(vec![id], vec![name.clone()], let_span);
                     }
                 }
+                let given = given_type(value);
                 scopes.declare(name, vt, kind, let_span)?;
+                self.assigned(name, given, scopes);
+                let place = Place { level: scopes.stack.len() - 1, name: name.clone(), steps: Vec::new() };
+                scopes.learn_keys(place, keys);
                 Ok(false)
             }
             Stmt::IfLet { .. } => {
@@ -3369,6 +3991,7 @@ impl FnCtx<'_> {
                 match pattern {
                     Some(pattern) => self.let_pattern(pattern, value, None, *constant, *span, true, scopes),
                     None => {
+                        let test = compares_atom(value).then(|| value.clone());
                         let t = self.expr(value, scopes)?;
                         if t != Type::Bool {
                             return Err(CompileError::new(
@@ -3376,11 +3999,14 @@ impl FnCtx<'_> {
                                 value.span,
                             ));
                         }
+                        if let Some(test) = test {
+                            self.assume(&test, true, scopes);
+                        }
                         Ok(false)
                     }
                 }
             }
-            Stmt::Assign { name, value, span, .. } => {
+            Stmt::Assign { name, value, span, path } => {
                 let span = *span;
                 let Some((level, kind)) = scopes.declared(name) else {
                     return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
@@ -3408,6 +4034,7 @@ impl FnCtx<'_> {
                     }
                 };
                 let want = scopes.stack[level][name.as_str()].clone();
+                let known = scopes.known_keys(if *path { assigned_part(name, value).2 } else { value });
                 let vt = self.value_expr(value, scopes, Mode::Value(Some(want.clone())))?;
                 coerce(&want, value, &vt).map_err(|e| {
                     let mut lits = Vec::new();
@@ -3423,6 +4050,26 @@ impl FnCtx<'_> {
                     }
                 })?;
                 ASSIGNED.with(|a| a.borrow_mut().insert(id));
+                if *path {
+                    let (keys, read, part) = assigned_part(name, value);
+                    scopes.forget(name, &keys);
+                    // The keys on the way were read, the last one is set.
+                    let mut at = &read;
+                    while let ExprKind::Field(t, _) | ExprKind::Index(t, _) = &at.kind {
+                        scopes.learn_key(at);
+                        at = t;
+                    }
+                    self.assigned_part(&read, given_type(part), scopes);
+                    if let Some(place) = scopes.place(&read) {
+                        scopes.learn_keys(place, known);
+                    }
+                } else {
+                    scopes.forget(name, &[]);
+                    self.assigned(name, given_type(value), scopes);
+                    // (A key that is the variable itself was another value.)
+                    let known = known.into_iter().filter(|p| !p.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name))).collect();
+                    scopes.learn_keys(Place { level, name: name.clone(), steps: Vec::new() }, known);
+                }
                 Ok(false)
             }
             Stmt::While { label, binding, pattern, cond, body, init, step, span } => {
@@ -3434,6 +4081,7 @@ impl FnCtx<'_> {
                 }
                 // `for (let i = 0; ...)`: `i` is seen only by the loop.
                 scopes.push(HashMap::new());
+                let mut test = None;
                 let r = (|| -> Result<()> {
                     for s in init.iter_mut() {
                         self.no_try(|| self.stmt(s, scopes))?;
@@ -3446,6 +4094,10 @@ impl FnCtx<'_> {
                     // The condition is part of each round: a `break` in it
                     // leaves this loop.
                     self.loops.borrow_mut().push(label.clone());
+                    scopes.before_loop(&[body, step]);
+                    if pattern.is_none() && compares_atom(cond) && !breaks_out(body, label.as_deref(), 0) {
+                        test = Some(cond.clone());
+                    }
                     let r = self.while_inner(*binding, pattern.as_mut(), cond, body, scopes, span);
                     self.loops.borrow_mut().pop();
                     r?;
@@ -3454,6 +4106,10 @@ impl FnCtx<'_> {
                     }
                     Ok(())
                 })();
+                // It ends when the condition does not hold.
+                if let (Ok(()), Some(test)) = (&r, &test) {
+                    self.assume(test, false, scopes);
+                }
                 scopes.pop();
                 r?;
                 // `while true { ... }` that nothing leaves: the code after it
@@ -3517,14 +4173,32 @@ impl FnCtx<'_> {
                 coerce(&self.ret, value, &vt)?;
                 Ok(true)
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If { cond, then_body, else_body, fill, .. } => {
+                if *fill {
+                    self.check_fill(cond, scopes)?;
+                }
+                let test = compares_atom(cond).then(|| cond.clone());
                 let ct = self.expr(cond, scopes)?;
                 expect_type(&Type::Bool, &ct, cond.span)?;
+                let start = scopes.facts.clone();
+                if let Some(test) = &test {
+                    self.assume(test, true, scopes);
+                }
                 let t = self.block(then_body, scopes)?;
+                let then = std::mem::replace(&mut scopes.facts, start);
+                if let Some(test) = &test {
+                    self.assume(test, false, scopes);
+                }
                 let e = match else_body {
                     Some(body) => self.block(body, scopes)?,
                     None => false,
                 };
+                // After it: what holds at the end of each block that goes on.
+                if e {
+                    scopes.facts = then;
+                } else if !t {
+                    join_facts(&mut scopes.facts, &then);
+                }
                 Ok(t && e)
             }
             Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Match(..)) => {
@@ -3537,8 +4211,131 @@ impl FnCtx<'_> {
                 Ok(true)
             }
             Stmt::Expr { expr, .. } => {
+                if let ExprKind::For(f) = &expr.kind {
+                    if let ForBody::Each(body) = &f.body {
+                        scopes.before_loop(&[body]);
+                    }
+                }
+                let expr_as_written = has_unchecked(expr).then(|| expr.clone());
                 self.expr(expr, scopes)?;
+                if let Some(e) = expr_as_written {
+                    scopes.learn_reads(&e);
+                }
                 Ok(false)
+            }
+        }
+    }
+
+    /// `port ??= 80;`: the type `port` is declared with has a `#none` to
+    /// fill, and no `Ok(value)` that would keep its wrapping.
+    #[inline(never)]
+    fn check_fill(&self, cond: &Expr, scopes: &Scopes) -> Result<()> {
+        let ExprKind::Binary(_, read, _) = &cond.kind else { unreachable!("`x == #none`") };
+        let places: Vec<Place> = scopes.place(read).into_iter().collect();
+        let t = self.expr(&mut (**read).clone(), &scopes.without(&places))?;
+        let x = read.written().filter(|w| !w.contains('@')).unwrap_or_else(|| "this".into());
+        let members = t.members();
+        let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
+        if members.iter().any(is_ok) {
+            return Err(CompileError::new(
+                format!("`??=` gives a value to what is `#none`, and `{t}` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = {x} ?? ...;`"),
+                read.span,
+            ));
+        }
+        if !members.contains(&Type::AtomLit("none".into())) {
+            let hint = match &read.kind {
+                ExprKind::Index(..) => ". A missing key raises `badkey`; to add it, write `if (!Map.has_key(...)) { ... }`",
+                _ => "",
+            };
+            return Err(CompileError::new(format!("this `??=` can never run: `{x}` is a `{t}`, which has no `#none`{hint}"), read.span));
+        }
+        Ok(())
+    }
+
+    /// Variable `name` was just given a value of type `given`: until the
+    /// next assignment it is one of the members that takes it.
+    fn assigned(&self, name: &str, given: Option<Type>, scopes: &mut Scopes) {
+        let Some(level) = scopes.level(name) else { return };
+        let declared = scopes.stack[level][name].clone();
+        if let Some(now) = given.and_then(|t| landing(&declared, &t)) {
+            scopes.learn(Place { level, name: name.to_string(), steps: Vec::new() }, now, &declared);
+        }
+    }
+
+    /// [`FnCtx::assigned`] for a field or key: `read` reads it.
+    #[inline(never)]
+    fn assigned_part(&self, read: &Expr, given: Option<Type>, scopes: &mut Scopes) {
+        let Some(place) = scopes.place(read).filter(|p| !p.steps.is_empty()) else { return };
+        let Ok(declared) = self.expr(&mut read.clone(), scopes) else { return };
+        if let Some(now) = given.and_then(|t| landing(&declared, &t)) {
+            scopes.learn(place, now, &declared);
+        }
+    }
+
+    /// Narrows `scopes` to where condition `c` is `truth`: `==` and `!=`
+    /// with an atom, on a variable, field or key of a union type.
+    #[inline(never)]
+    fn assume(&self, c: &Expr, truth: bool, scopes: &mut Scopes) {
+        if !matches!(c.kind, ExprKind::Unary(UnOp::Not, _) | ExprKind::Binary(BinOp::And | BinOp::Or, ..)) {
+            scopes.learn_reads(c);
+        }
+        if let Some((m, k)) = key_asked(c).filter(|_| truth) {
+            // (Not a function of the program's own.)
+            let lib = self.others.get("Map").and_then(|i| i.get("has_key")).is_some_and(|s| s.lib);
+            let own = matches!(c.kind, ExprKind::Call(..)) && (scopes.level("has_key").is_some() || self.sigs.contains_key("has_key"));
+            if lib && !own {
+                scopes.learn_key(&Expr::new(ExprKind::Index(Box::new(m.clone()), Box::new(k.clone())), c.span));
+            }
+        }
+        match &c.kind {
+            ExprKind::Unary(UnOp::Not, x) => self.assume(x, !truth, scopes),
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) if compares_atom(c) => {
+                if (*op == BinOp::And) == truth {
+                    self.assume(a, truth, scopes);
+                    self.assume(b, truth, scopes);
+                } else {
+                    // One of them decided: the left one, or the right one
+                    // after the left did not.
+                    let start = scopes.facts.clone();
+                    self.assume(a, truth, scopes);
+                    let first = std::mem::replace(&mut scopes.facts, start);
+                    self.assume(a, !truth, scopes);
+                    self.assume(b, truth, scopes);
+                    join_facts(&mut scopes.facts, &first);
+                }
+            }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
+                let equal = (*op == BinOp::Eq) == truth;
+                let (x, atom) = match (&a.kind, &b.kind) {
+                    (_, ExprKind::Atom(at)) => (a, at),
+                    (ExprKind::Atom(at), _) => (b, at),
+                    _ => return,
+                };
+                let Some(place) = scopes.place(x) else { return };
+                let Ok(now) = self.expr(&mut (**x).clone(), scopes) else { return };
+                let atom = Type::AtomLit(atom.clone());
+                let keep = |m: &Type| if equal { !Type::disjoint(m, &atom) } else { *m != atom };
+                if !now.members().iter().any(keep) {
+                    scopes.facts.never = true;
+                } else if let Some(left) = only_members(&now, &keep) {
+                    let declared = scopes.facts.places.get(&place).map_or(now, |f| f.declared.clone());
+                    scopes.learn(place, left, &declared);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks the value a `match` (or a pattern) takes apart: its type, and
+    /// the type it is declared with, when it is narrowed here. The value is
+    /// then typed as declared: a pattern may be for a member it cannot be
+    /// here.
+    fn subject(&self, value: &mut Expr, scopes: &Scopes) -> Result<(Type, Type)> {
+        match scopes.fact(value) {
+            Some((place, fact)) => Ok((fact.now.clone(), self.expr(value, &scopes.without(&[place]))?)),
+            None => {
+                let t = self.expr(value, scopes)?;
+                Ok((t.clone(), t))
             }
         }
     }
@@ -3556,6 +4353,15 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
+        let written = has_unchecked(e).then(|| e.clone());
+        let t = self.value_expr_here(e, scopes, mode)?;
+        if let Some(e) = written {
+            scopes.learn_reads(&e);
+        }
+        Ok(t)
+    }
+
+    fn value_expr_here(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
         if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
@@ -3563,12 +4369,54 @@ impl FnCtx<'_> {
             Ok(self.match_expr(e, scopes, mode)?.0)
         } else if let (ExprKind::Cond(..), Mode::Value(expected)) = (&e.kind, &mode) {
             self.cond_expr(e, expected.as_ref(), scopes)
+        } else if let (ExprKind::Default(..), Mode::Value(expected)) = (&e.kind, &mode) {
+            self.default_expr(e, expected.as_ref(), scopes)
         } else {
             self.expr(e, scopes)
         }
     }
 
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        if scopes.facts.places.is_empty() || matches!(e.kind, ExprKind::Match(..) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unchecked(..) | ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_)) {
+            return self.expr_here(e, scopes);
+        }
+        self.expr_narrowed(e, scopes)
+    }
+
+    /// Checks `e`, whose operands may be narrowed. What the narrower type
+    /// does not allow is checked with the declared one: `port == #none` where
+    /// `port` is known to be an `int`, or a generic call that takes its
+    /// types from an `Option` known to be `#none`.
+    #[inline(never)]
+    fn expr_narrowed(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        fn operand(e: &Expr) -> &Expr {
+            match &e.kind {
+                ExprKind::NamedArg(_, x) | ExprKind::Typed(x, _) => operand(x),
+                _ => e,
+            }
+        }
+        let places: Vec<Place> = e.children().into_iter().filter_map(|c| scopes.fact(operand(c)).map(|(p, _)| p)).collect();
+        if places.is_empty() {
+            return self.expr_here(e, scopes);
+        }
+        let mut copy = e.clone();
+        let (want, explicit, pipe) = (self.want.borrow().clone(), self.explicit.borrow().clone(), self.pipe.borrow().clone());
+        let (try_ok, spawning) = (self.try_ok.get(), self.spawning.get());
+        let err = match self.expr_here(e, scopes) {
+            Ok(t) => return Ok(t),
+            Err(err) => err,
+        };
+        *self.want.borrow_mut() = want;
+        *self.explicit.borrow_mut() = explicit;
+        *self.pipe.borrow_mut() = pipe;
+        self.try_ok.set(try_ok);
+        self.spawning.set(spawning);
+        let t = self.expr_here(&mut copy, &scopes.without(&places)).map_err(|_| err)?;
+        *e = copy;
+        Ok(t)
+    }
+
+    fn expr_here(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         if !self.spawning.get() {
             if let Some(ordered) = in_written_order(e) {
@@ -3582,6 +4430,9 @@ impl FnCtx<'_> {
         if matches!(e.kind, ExprKind::Cond(..)) {
             return self.cond_expr(e, None, scopes);
         }
+        if matches!(e.kind, ExprKind::Default(..)) {
+            return self.default_expr(e, None, scopes);
+        }
         // `decode(text)`, `decode` as a value: a function of another
         // module, by a `use` line, unless a variable or this module's
         // function has the name.
@@ -3593,7 +4444,8 @@ impl FnCtx<'_> {
             }
         }
         let ty = match &mut e.kind {
-            ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
+            ExprKind::Match(..) | ExprKind::Cond(..) | ExprKind::Default(..) => unreachable!(),
+            ExprKind::Unchecked(..) => return self.unchecked_read(e, scopes),
             // An argument of a pattern used as a value (see `crate::patterns`):
             // checked against its parameter's type, then the value itself.
             ExprKind::Typed(..) => {
@@ -3658,7 +4510,15 @@ impl FnCtx<'_> {
                 }
                 for piece in lit.pieces.iter_mut() {
                     if let SqlPiece::Value { value, merge, conv, .. } = piece {
-                        let t = self.expr(value, scopes)?;
+                        let mut t = self.expr(value, scopes)?;
+                        // How a value goes in depends on the type it is
+                        // declared with (`#none` is NULL, and a `Json`'s
+                        // `#null` is not); only that it is not NULL counts.
+                        if let Some((_, fact)) = scopes.fact(value) {
+                            let none = Type::AtomLit("none".into());
+                            let there = if fact.now.members().contains(&none) { None } else { only_members(&fact.declared, &|m| *m != none) };
+                            t = there.filter(|t| crate::sql::param_conv(t, &sql_types()).is_ok()).unwrap_or_else(|| fact.declared.clone());
+                        }
                         if t == sql_type() {
                             *merge = true;
                         } else {
@@ -3671,6 +4531,39 @@ impl FnCtx<'_> {
                 crate::sql::check_text(lit, span)?;
                 lit.checked = true;
                 sql_type()
+            }
+            ExprKind::Html(lit) => {
+                if self.pure {
+                    return Err(CompileError::new("cannot use `html\"...\"` in a pure function", span));
+                }
+                crate::html::check(lit, span)?;
+                for piece in lit.pieces.iter_mut() {
+                    if let HtmlPiece::Value { value, place, .. } = piece {
+                        // (A literal may be checked more than once.)
+                        if matches!(&value.kind, ExprKind::ExternCall(c) if c.module == "Potion.html@") {
+                            continue;
+                        }
+                        let place = place.as_ref().expect("checked");
+                        let t = self.expr(value, scopes)?;
+                        crate::html::writable(&t, place, value.span)?;
+                        let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
+                        if *place == crate::html::Place::Text && t.members().iter().all(content) {
+                            continue;
+                        }
+                        // `Potion.html@` writes the rest (in lib/Html.potion).
+                        let text = matches!(place, crate::html::Place::Text | crate::html::Place::Plain) && t == Type::String;
+                        let function = if text { "escape" } else { place.function() };
+                        let mut args = Vec::new();
+                        if let crate::html::Place::Attribute(name, _) = place {
+                            args.push(Expr { ty: Some(Type::String), ..Expr::new(ExprKind::Str(name.clone()), value.span) });
+                        }
+                        let at = value.span;
+                        args.push(std::mem::replace(value, Expr::new(ExprKind::Bool(true), at)));
+                        value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None });
+                        value.ty = Some(Type::unknown());
+                    }
+                }
+                crate::html::html_type()
             }
             ExprKind::Raise(_) => {
                 return Err(CompileError::new(
@@ -4122,6 +5015,8 @@ impl FnCtx<'_> {
                 }
             }
             ExprKind::Field(target, field) => {
+                let unchecked = self.unchecked.get().0;
+                self.unchecked_target(target);
                 if let ExprKind::Var(name) = &target.kind {
                     // `App.cache`: a supervisor's child, by its registered name.
                     if scopes.lookup(name).is_none() && self.is_supervisor(name) {
@@ -4150,6 +5045,10 @@ impl FnCtx<'_> {
                 let want = self.want.borrow_mut().take();
                 let tt = self.expr(target, scopes)?;
                 *self.want.borrow_mut() = want;
+                if matches!(&tt, Type::Map(kt, _) if **kt == Type::Atom || list_widens(&Type::Atom, kt)) {
+                    let key = Expr::new(ExprKind::Atom(field.clone()), span);
+                    self.key_there(unchecked, target, &key, &format!(".{field}"), scopes, span)?;
+                }
                 match &tt {
                     Type::Struct(s, args) => {
                         let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, span))?;
@@ -4246,6 +5145,9 @@ impl FnCtx<'_> {
                 if list_widens(&at, &bt) { at } else { bt }
             }
             ExprKind::Index(target, key) => {
+                let unchecked = self.unchecked.get().0;
+                self.unchecked_target(target);
+                let written = (**key).clone();
                 let tt = self.expr(target, scopes)?;
                 let Type::Map(kt, vt) = &tt else {
                     let hint = if matches!(tt, Type::List(_)) {
@@ -4260,6 +5162,8 @@ impl FnCtx<'_> {
                 }
                 let t = self.expr(key, scopes)?;
                 coerce(kt, key, &t)?;
+                let shown = format!("[{}]", written.written().unwrap_or_else(|| "...".into()));
+                self.key_there(unchecked, target, &written, &shown, scopes, span)?;
                 (**vt).clone()
             }
             ExprKind::AsConst(name) => {
@@ -4273,6 +5177,9 @@ impl FnCtx<'_> {
             }
             ExprKind::Var(name) => match scopes.lookup(name) {
                 Some(t) => {
+                    if !scopes.facts.places.is_empty() {
+                        note_narrowed(&Expr::new(ExprKind::Var(name.clone()), span), &t, scopes);
+                    }
                     if let Some((level, Some(Kind::Var(id)))) = scopes.declared(name) {
                         if level < scopes.floor {
                             let kind = if self.in_defer.get() {
@@ -4437,14 +5344,10 @@ impl FnCtx<'_> {
             }
             ExprKind::Binary(op, l, r) => {
                 let op = *op;
-                let mut lt = self.expr(l, scopes)?;
-                let mut rt = if matches!(op, BinOp::And | BinOp::Or) {
-                    let before = self.try_ok.replace(false);
-                    let t = self.expr(r, scopes);
-                    self.try_ok.set(before);
-                    t?
+                let (mut lt, mut rt) = if matches!(op, BinOp::And | BinOp::Or) {
+                    self.both_sides(op == BinOp::And, l, r, scopes)?
                 } else {
-                    self.expr(r, scopes)?
+                    (self.expr(l, scopes)?, self.expr(r, scopes)?)
                 };
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
@@ -4504,6 +5407,9 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("`%` is for integers, and `{lt}` may be a `float`"), span));
                 }
                 let t = binary_type(op, &lt, &rt, span)?;
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.native_equality(&lt, span)?;
+                }
                 if let (Some(v), Some(f)) = (number_var(&lt), num_op(op)) {
                     let (a, b) = (std::mem::replace(&mut **l, Expr::new(ExprKind::Bool(false), span)), std::mem::replace(&mut **r, Expr::new(ExprKind::Bool(false), span)));
                     e.kind = ExprKind::ExternCall(num_call(f, &v, vec![a, b], span));
@@ -4657,8 +5563,8 @@ impl FnCtx<'_> {
         // of the JSON runtime with a description of the concrete type.
         if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
             let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
-            if lib && m == "Json" && (f == "decode" || f == "encode") {
-                let target = if f == "decode" {
+            if lib && m == "Json" && matches!(f.as_str(), "decode" | "decode_texts" | "encode") {
+                let target = if f != "encode" {
                     ty.members().into_iter().find_map(|t| match t {
                         Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
                         _ => None,
@@ -4668,6 +5574,9 @@ impl FnCtx<'_> {
                 };
                 let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
                 let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
+                if f == "decode_texts" {
+                    self.only_texts(&target, span)?;
+                }
                 if self.pure {
                     if let Err(m) = crate::rustjson::check(&spec) {
                         let m = if mentions_rec(&target, "Json.Json", &mut Vec::new()) { "cannot use the type `Json` in a pure function yet".to_string() } else { m };
@@ -4688,6 +5597,10 @@ impl FnCtx<'_> {
         if self.pure {
             pure_type(self.name, &ty, span, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()))?;
         }
+        let ty = match e.kind {
+            ExprKind::Field(..) | ExprKind::Index(..) if !scopes.facts.places.is_empty() => self.narrowed_part(e, ty, scopes),
+            _ => ty,
+        };
         // A recursive type that is a list, tuple, ... is used as one (a
         // union stays: `match` opens it).
         let ty = match ty.unfold() {
@@ -4696,6 +5609,90 @@ impl FnCtx<'_> {
         };
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// The types of the two sides of `l && r` (`and`) or `l || r`: the right
+    /// one runs only when the left one is true, or false.
+    #[inline(never)]
+    fn both_sides(&self, and: bool, l: &mut Expr, r: &mut Expr, scopes: &Scopes) -> Result<(Type, Type)> {
+        let test = compares_atom(l).then(|| l.clone());
+        let lt = self.expr(l, scopes)?;
+        let before = self.try_ok.replace(false);
+        let rt = match test {
+            Some(test) => {
+                let mut right = scopes.clone();
+                self.assume(&test, and, &mut right);
+                self.expr(r, &right)
+            }
+            None => self.expr(r, scopes),
+        };
+        self.try_ok.set(before);
+        Ok((lt, rt?))
+    }
+
+    /// `unchecked m[key]`: the read, which may find no key.
+    #[inline(never)]
+    fn unchecked_read(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let ExprKind::Unchecked(inner, strict) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        let span = e.span;
+        *e = *inner;
+        // `unchecked m[key].total()` calls a function of the value read.
+        if matches!(e.kind, ExprKind::MethodCall(..) | ExprKind::TypeArgs(..)) && mark_receiver(e) {
+            return self.expr(e, scopes);
+        }
+        let read = matches!(e.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::FnRef(..));
+        self.unchecked.set((read, false));
+        let t = self.expr(e, scopes);
+        let (_, map) = self.unchecked.replace((false, false));
+        let t = t?;
+        if strict && (!read || !map) {
+            return Err(CompileError::new(
+                "`unchecked` goes before a map read, `unchecked m[key]`, whose key is then not known to be there (or a `sql\"...\"` query, or an extern function)",
+                span,
+            ));
+        }
+        Ok(t)
+    }
+
+    /// `unchecked` is for the whole path of a read, `unchecked m[a][b]`, and
+    /// for nothing else in it.
+    fn unchecked_target(&self, target: &Expr) {
+        let (on, map) = self.unchecked.get();
+        self.unchecked.set((on && matches!(target.kind, ExprKind::Field(..) | ExprKind::Index(..)), map));
+    }
+
+    /// Reads key `key` of map `target`: it must be known to be there, or
+    /// marked `unchecked`. `shown`: the key as read, `[key]` or `.tea`.
+    #[inline(never)]
+    fn key_there(&self, unchecked: bool, target: &Expr, key: &Expr, shown: &str, scopes: &Scopes, span: Span) -> Result<()> {
+        if unchecked {
+            self.unchecked.set((false, true));
+            return Ok(());
+        }
+        let step = scopes.step(key);
+        let known = step != Step::Any
+            && (scopes.place(target).is_some_and(|mut p| {
+                p.steps.push(step.clone());
+                scopes.facts.keys.contains(&p)
+            }) || scopes.known_keys(target).contains(&vec![step]));
+        if known {
+            return Ok(());
+        }
+        let m = target.written().filter(|m| !m.contains('@')).unwrap_or_else(|| "m".into());
+        let k = key.written().filter(|k| !k.contains('@')).unwrap_or_else(|| "key".into());
+        let shown = if shown.contains('@') { "[...]" } else { shown };
+        Err(CompileError::new(
+            format!("{UNKNOWN_KEY}, and `{m}{shown}` raises `badkey` without it: check with `Map.has_key({m}, {k})`, use a default, `Map.get({m}, {k}) ?? ...`, or write `unchecked {m}{shown}` if you are sure"),
+            span,
+        ))
+    }
+
+    /// The type of `e`, a field or key read of declared type `ty`, here.
+    #[inline(never)]
+    fn narrowed_part(&self, e: &Expr, ty: Type, scopes: &Scopes) -> Type {
+        let Some((_, fact)) = scopes.fact(e) else { return ty };
+        note_narrowed(e, &fact.now, scopes);
+        fact.now.clone()
     }
 
     /// Whether this module may use struct (or struct module) `s`: a struct
@@ -6201,7 +7198,7 @@ impl FnCtx<'_> {
         }
         if !self.try_ok.get() {
             return Err(CompileError::new(
-                "`?` cannot be used here (on the right of `&&`/`||`, in a guard, in a `match` arm's value or in a side of `c ? a : b`): compute it in a `let` first",
+                "`?` cannot be used here (on the right of `&&`, `||` or `??`, in a guard, in a `match` arm's value or in a side of `c ? a : b`): compute it in a `let` first",
                 span,
             ));
         }
@@ -6337,6 +7334,7 @@ impl FnCtx<'_> {
             }
             Pattern::Equal(e) => {
                 let vt = self.expr(e, scopes)?;
+                self.native_equality(&vt, e.span)?;
                 let fits = t.members().iter().any(|m| comparable(m, &vt));
                 if !fits && t.members().len() == 1 && IN_MEMBER.get() == 0 {
                     return Err(CompileError::new(format!("`{}` is a `{vt}`: it can never equal a value of type `{t}`", var_name(e)), e.span));
@@ -6540,14 +7538,18 @@ impl FnCtx<'_> {
         let mut inner = scopes.clone();
         match pattern {
             None => {
+                let test = compares_atom(cond).then(|| cond.clone());
                 let t = self.no_try(|| self.expr(cond, &inner))?;
                 expect_type(&Type::Bool, &t, cond.span)?;
+                if let Some(test) = test {
+                    self.assume(&test, true, &mut inner);
+                }
             }
             Some(p) => {
                 if p.has_or() {
                     return Err(CompileError::new("`|` alternatives cannot be used in `while (const ...)`: write two loops, or a `match` in the body", p.span().unwrap_or(span)));
                 }
-                let vt = self.no_try(|| self.expr(cond, &inner))?;
+                let (_, vt) = self.no_try(|| self.subject(cond, &inner))?;
                 let mut seen: Vec<&str> = Vec::new();
                 for (name, s) in p.names() {
                     if seen.contains(&name) {
@@ -6725,14 +7727,24 @@ impl FnCtx<'_> {
                             ));
                         };
                         if self.pure {
-                            return Err(CompileError::new(format!("cannot go over a `{t}` in a pure function yet: its `iterate` gives a stream"), src.from.span));
-                        }
+                            // Rust has to know the function: the struct's own `iterate`.
+                            let at = src.from.span;
+                            let Type::Struct(s, _) = &t else {
+                                return Err(CompileError::new(format!("cannot go over a `{t}` in a pure function yet: its `iterate` is found when the program runs"), at));
+                            };
+                            let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
+                            let call = if *s == self.module { ExprKind::Call("iterate".into(), vec![value]) } else { ExprKind::RemoteCall(s.clone(), "iterate".into(), vec![value]) };
+                            src.from = Expr::new(call, at);
+                            self.expr(&mut src.from, inner)?;
+                            item
+                        } else {
                         // The stream its `iterate` gives, once.
                         let at = src.from.span;
                         let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
                         src.from = Expr::new(ExprKind::ExternCall(ExternCall { module, function: "iterate".into(), args: vec![value], check: false, rust: None }), at);
                         src.from.ty = Some(Type::Native("stream".into(), vec![item.clone()]));
                         item
+                        }
                     }
                 },
             };
@@ -6767,8 +7779,12 @@ impl FnCtx<'_> {
             declare_kinds_across(inner, &names, at);
         }
         if let Some(g) = &mut f.filter {
+            let test = compares_atom(g).then(|| g.clone());
             let gt = self.expr(g, inner)?;
             expect_type(&Type::Bool, &gt, g.span)?;
+            if let Some(test) = test {
+                self.assume(&test, true, inner);
+            }
         }
         Ok(())
     }
@@ -6779,6 +7795,7 @@ impl FnCtx<'_> {
     fn cond_expr(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let ExprKind::Cond(c, a, b) = &mut e.kind else { unreachable!() };
+        let test = compares_atom(c).then(|| c.clone());
         let ct = self.expr(c, scopes)?;
         if ct != Type::Bool {
             return Err(CompileError::new(format!("the condition of `c ? a : b` must be a `bool`, found `{ct}`"), c.span));
@@ -6787,6 +7804,12 @@ impl FnCtx<'_> {
         // `c ? #big :small`, written as atoms were, reads `small` as a variable.
         let atom_then = matches!(a.kind, ExprKind::Atom(_));
         for (i, side) in [&mut **a, &mut **b].into_iter().enumerate() {
+            let narrowed = test.as_ref().map(|test| {
+                let mut s = scopes.clone();
+                self.assume(test, i == 0, &mut s);
+                s
+            });
+            let scopes = narrowed.as_ref().unwrap_or(scopes);
             if matches!(side.kind, ExprKind::Raise(_)) {
                 self.raise(side, scopes)?;
                 continue;
@@ -6842,11 +7865,141 @@ impl FnCtx<'_> {
         Ok(ty)
     }
 
+    /// `a ?? b`: a `match` on `a`. With an `Ok(T)` member its value is the
+    /// `T`, and all else is no value; without one, `#none` is. When `b` may
+    /// be an `Ok(..)` itself, `a` stays as it is: the first one found.
+    fn default_expr(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Default(mut a, mut b) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        // `m["tea"] ?? 0`: a missing key raises.
+        let read = match &a.kind {
+            ExprKind::Index(m, k) => Some((m.clone(), k.written())),
+            ExprKind::Field(m, k) => Some((m.clone(), Some(format!("#{k}")))),
+            _ => None,
+        };
+        let mut t = self.expr(&mut a, scopes).map_err(|err| match &read {
+            Some((m, key)) if err.message.starts_with(UNKNOWN_KEY) => {
+                let (map, key) = (m.written().unwrap_or_else(|| "m".into()), key.clone().unwrap_or_else(|| "key".into()));
+                let or = b.written().unwrap_or_else(|| "...".into());
+                CompileError::new(format!("a missing key raises `badkey`, also on the left of `??`: write `Map.get({map}, {key}) ?? {or}`"), a.span)
+            }
+            _ => err,
+        })?;
+        let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
+        let none = Type::AtomLit("none".into());
+        // A variable known to have a value here, or none: `??` goes by the
+        // type it is declared with.
+        if let Some((place, _)) = scopes.fact(&a) {
+            let ms = t.members();
+            let ok = ms.iter().filter(|m| is_ok(m)).count();
+            let there = if ok > 0 { ok } else { ms.iter().filter(|m| **m != none).count() };
+            if there == 0 || there == ms.len() {
+                t = self.expr(&mut a, &scopes.without(&[place]))?;
+            }
+        }
+        let members: Vec<Type> = t.members();
+        let wraps = members.iter().any(is_ok);
+        let gone = |m: &Type| if wraps { !is_ok(m) } else { *m == none };
+        let there: Vec<Type> = members.iter().filter(|m| !gone(m)).cloned().collect();
+        if there.len() == members.len() {
+            let mut hint = String::new();
+            if let Some((m, key)) = read {
+                if matches!(self.expr(&mut m.clone(), scopes), Ok(Type::Map(..))) {
+                    let (map, key) = (m.written().unwrap_or_else(|| "m".into()), key.unwrap_or_else(|| "key".into()));
+                    let or = b.written().unwrap_or_else(|| "...".into());
+                    hint = format!(". A missing key raises `badkey`; write `Map.get({map}, {key}) ?? {or}`");
+                }
+            }
+            let message = if wraps { format!("`{t}` always has a value") } else { format!("`{t}` has no `#none` or `Ok(...)` member, so it always is a value") };
+            return Err(CompileError::new(format!("the right side of this `??` can never run: {message}{hint}"), a.span));
+        }
+        if there.is_empty() {
+            return Err(CompileError::new(format!("the left side of this `??` never has a value: it is `{t}`"), a.span));
+        }
+        let union = |ts: Vec<Type>| Type::union(ts).map_err(|m| CompileError::new(format!("`??` on `{t}`: {m}"), span));
+        let values = |ms: &[Type]| ms.iter().map(|m| match m { Type::Tuple(ts) if wraps => ts[1].clone(), m => m.clone() }).collect::<Vec<_>>();
+        let value = union(values(&there))?;
+        let other = if b.raises() {
+            self.raise(&mut b, scopes)?;
+            None
+        } else {
+            let before = self.try_ok.replace(false);
+            // A literal or a function takes its type from the left side, if
+            // it can.
+            let literal = matches!(b.kind, ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_) | ExprKind::Tuple(_) | ExprKind::Lambda(_))
+                || self.takes_expected(&b, scopes);
+            let hinted = if expected.is_none() && literal {
+                let mut probe = b.clone();
+                let r = self.expr_expecting(&mut probe, Some(&value), scopes);
+                r.ok().map(|t| {
+                    b = probe;
+                    t
+                })
+            } else {
+                None
+            };
+            let r = match hinted {
+                Some(t) => Ok(t),
+                None => self.expr_expecting(&mut b, expected, scopes),
+            };
+            self.try_ok.set(before);
+            let r = r?;
+            if r == Type::Void {
+                return Err(CompileError::new("the right side of this `??` gives no value (`void`)", b.span));
+            }
+            Some(r)
+        };
+        let keep = wraps && other.as_ref().is_some_and(|t| t.unfold().members().iter().any(is_ok));
+        // The value of `a`, under a name no program can write.
+        let name = crate::ast::DEFAULT_VALUE.to_string();
+        let bound = if keep { union(there)? } else { value };
+        let whole = Pattern::Name(name.clone(), span);
+        let ok = |p: Pattern| Pattern::Tuple(vec![Pattern::Literal(Expr::new(ExprKind::Atom("ok".into()), span)), p], span);
+        let (mut first, mut rest) = match (wraps, keep) {
+            (true, true) => (Pattern::As(Box::new(ok(Pattern::Skip)), name.clone(), span), Pattern::Skip),
+            (true, false) => (ok(whole), Pattern::Skip),
+            (false, _) => (Pattern::Typed(Box::new(whole), bound.clone(), span), Pattern::Literal(Expr::new(ExprKind::Atom("none".into()), b.span))),
+        };
+        for p in [&mut first, &mut rest] {
+            self.bind_pat(p, &t, scopes)?;
+        }
+        let mut found = Expr::new(ExprKind::Var(name), span);
+        found.ty = Some(bound.clone());
+        let ty = match (expected, &other) {
+            (Some(want), _) => {
+                coerce(want, &mut found, &bound)?;
+                if let Some(t) = &other {
+                    coerce(want, &mut b, t)?;
+                }
+                want.clone()
+            }
+            (None, None) => bound,
+            (None, Some(other)) => join(&mut [&mut found, &mut *b], &[bound.clone(), other.clone()], false).map_err(|_| {
+                CompileError::new(format!("the two sides of this `??` give values of types that cannot be told apart at run time: `{bound}`, `{other}`"), span)
+            })?,
+        };
+        let arm = |pattern, body, span| MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Expr(body), span };
+        let other_span = b.span;
+        let mut arms = vec![arm(first, found, span), arm(rest, *b, other_span)];
+        if !wraps {
+            arms.reverse();
+        }
+        e.kind = ExprKind::Match(a, arms);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
         let kw = if matches!(value.kind, ExprKind::Receive(_)) { "receive" } else { "match" };
-        let vt = self.expr(value, scopes)?;
+        // Patterns go by the declared type, missing arms by what is left.
+        let place = scopes.place(value);
+        let (now, vt) = self.subject(value, scopes)?;
+        let mut left = MembersLeft::new(&now, &vt, place.is_some() || arms.iter().any(|a| matches!(a.pattern, Pattern::Name(..))));
+        let start = scopes.facts.clone();
+        // What holds at the end of the arms so far that go on.
+        let mut end: Option<Facts> = None;
         let mut arm_types: Vec<(usize, Type)> = Vec::new();
         let mut all_return = true;
         for (i, arm) in arms.iter_mut().enumerate() {
@@ -6857,7 +8010,24 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self.bind_pat(&mut arm.pattern, &vt, scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
+            scopes.facts = start.clone();
+            let takes = left.arm(self, arm, scopes);
+            scopes.facts.never |= takes == Some(Type::Void);
+            let takes = takes.filter(|t| *t != Type::Void);
+            // A plain name after `#none -> ...` is never `#none`.
+            let rest = takes.as_ref().filter(|_| matches!(arm.pattern, Pattern::Name(..)));
+            let bound = self.bind_pat(&mut arm.pattern, rest.unwrap_or(&vt), scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
+            if let (Some(rest), true) = (rest, self.pure) {
+                // Native code converts the value.
+                let name = std::mem::replace(&mut arm.pattern, Pattern::Skip);
+                arm.pattern = Pattern::Typed(Box::new(name), rest.clone(), arm.span);
+            }
+            if let Some(place) = &place {
+                if let Some(t) = takes {
+                    scopes.learn(place.clone(), t, &vt);
+                }
+                scopes.learn_pattern(place, &arm.pattern);
+            }
             for (name, s) in arm.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -6873,18 +8043,26 @@ impl FnCtx<'_> {
                     LETS.with(|l| l.borrow_mut().pop());
                 }
             }
+            let mut goes_on = true;
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {
+                    let test = compares_atom(g).then(|| g.clone());
                     let before = self.try_ok.replace(false);
                     let gt = self.expr(g, scopes);
                     self.try_ok.set(before);
                     expect_type(&Type::Bool, &gt?, g.span)?;
                     self.guard_calls(g);
                     guard_safe(g)?;
+                    if let Some(test) = test {
+                        self.assume(&test, true, scopes);
+                    }
                 }
                 match &mut arm.body {
                     // `_ -> raise "text"` fits any type.
-                    ArmBody::Expr(body) if matches!(body.kind, ExprKind::Raise(_)) => self.raise(body, scopes)?,
+                    ArmBody::Expr(body) if matches!(body.kind, ExprKind::Raise(_)) => {
+                        self.raise(body, scopes)?;
+                        goes_on = false;
+                    }
                     ArmBody::Expr(body) => {
                         let before = self.try_ok.replace(false);
                         let t = self.expr(body, scopes);
@@ -6907,13 +8085,21 @@ impl FnCtx<'_> {
                             ));
                         }
                         all_return &= returns;
+                        goes_on = !returns;
                     }
                 }
                 Ok(())
             })();
             scopes.pop();
             result?;
+            if goes_on {
+                match &mut end {
+                    Some(end) => join_facts(end, &scopes.facts),
+                    None => end = Some(scopes.facts.clone()),
+                }
+            }
         }
+        scopes.facts = end.unwrap_or(start);
         // Arms that can never run, and values no arm matches.
         let clauses = self.clauses.filter(|(s, _)| *s == span).map(|(_, c)| c);
         let mut rows: Vec<Vec<P>> = Vec::new();
@@ -6936,7 +8122,13 @@ impl FnCtx<'_> {
             }
         }
         // A call to typed clauses has arguments that fit one of them.
-        let open = if clauses == Some(Clauses::Typed) { None } else { useful(&rows, &[P::Any], std::slice::from_ref(&vt)) };
+        let open = if clauses == Some(Clauses::Typed) {
+            None
+        } else if now == vt {
+            useful(&rows, &[P::Any], std::slice::from_ref(&vt))
+        } else {
+            left.missing()
+        };
         if let Some(w) = open {
             let missing = w[0].to_string();
             if clauses.is_some() {
@@ -6947,7 +8139,7 @@ impl FnCtx<'_> {
                 ));
             }
             let msg = if missing == "_" {
-                format!("this `{kw}` does not cover every `{vt}`: add a `_ -> ...` arm")
+                format!("this `{kw}` does not cover every `{now}`: add a `_ -> ...` arm")
             } else {
                 format!("this `{kw}` does not cover `{missing}`: add an arm for it, or `_ -> ...`")
             };
@@ -7174,15 +8366,8 @@ impl FnCtx<'_> {
         }
         if !sig.type_params.is_empty() {
             let ret = self.generic_call(name, sig, args, scopes, span, explicit)?;
-            // Native code sorts in the BEAM's term order, which for atoms is
-            // their text: an atom's text is not at hand there.
-            if self.pure && matches!(name, "List.sort" | "List.min" | "List.max") {
-                if let Some(Type::List(e)) = args.first().and_then(|a| a.ty.as_ref()) {
-                    if holds_atom(e, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()), &mut Vec::new()) {
-                        let what = if name == "List.sort" { "sort" } else { "compare the elements of" };
-                        return Err(CompileError::new(format!("cannot {what} a `list<{e}>` in a pure function yet: its elements hold `atom` values"), span));
-                    }
-                }
+            if self.pure {
+                self.native_order(name, args, span)?;
             }
             return Ok(ret);
         }
@@ -7206,6 +8391,47 @@ impl FnCtx<'_> {
             coerce(pt, arg, &at)?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// `==` in a pure function: native code has no equality of functions that
+    /// is the BEAM's.
+    fn native_equality(&self, t: &Type, span: Span) -> Result<()> {
+        let fields = |n: &str| self.struct_sig(n).and_then(|s| s.fields.clone());
+        if self.pure && holds(t, &holds_code, &fields, &mut Vec::new()) {
+            return Err(CompileError::new(format!("cannot compare `{t}` values in a pure function: they hold functions"), span));
+        }
+        Ok(())
+    }
+
+    /// What native code cannot sort and compare, for a call of lib function
+    /// `name`: it sorts in the BEAM's term order, which for atoms is their
+    /// text (not at hand there), and a function has no order or equality
+    /// that is the BEAM's.
+    fn native_order(&self, name: &str, args: &[Expr], span: Span) -> Result<()> {
+        let what = match name {
+            "List.sort" | "List.sort_by" => "sort",
+            "List.min" | "List.max" => "compare the elements of",
+            "List.contains" | "List.unique" => "look for equal elements in",
+            _ => return Ok(()),
+        };
+        let fields = |n: &str| self.struct_sig(n).and_then(|s| s.fields.clone());
+        let list = args.first().and_then(|a| a.ty.as_ref());
+        // What is compared: the elements, or their keys.
+        let (by, shown) = match (list, args.get(1).and_then(|a| a.ty.as_ref())) {
+            (_, Some(Type::Fn(_, key))) if name == "List.sort_by" => (&**key, format!("a list by `{key}` keys")),
+            (Some(Type::List(e)), _) => (&**e, format!("a `list<{e}>`")),
+            _ => return Ok(()),
+        };
+        let held = if holds(by, &holds_code, &fields, &mut Vec::new()) {
+            "functions"
+        } else if !matches!(name, "List.contains" | "List.unique") && holds(by, &|t| *t == Type::Atom, &fields, &mut Vec::new()) {
+            "`atom` values"
+        } else {
+            return Ok(());
+        };
+        let whose = if name == "List.sort_by" { "they hold" } else { "its elements hold" };
+        let yet = if held == "functions" { "" } else { " yet" };
+        Err(CompileError::new(format!("cannot {what} {shown} in a pure function{yet}: {whose} {held}"), span))
     }
 
     /// `x |> f(a)`: becomes `f(x, a)` (`f(a, x)` for `f(a, _)`) when the
@@ -7399,6 +8625,7 @@ impl FnCtx<'_> {
     fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         match e.kind {
             ExprKind::Cond(..) => self.cond_expr(e, expected, scopes),
+            ExprKind::Default(..) => self.default_expr(e, expected, scopes),
             ExprKind::Lambda(_) => {
                 let t = self.lambda(e, expected, scopes)?;
                 e.ty = Some(t.clone());
@@ -7669,9 +8896,6 @@ impl FnCtx<'_> {
     /// known (then parameter and return types may be left out).
     fn lambda(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
-        if self.pure {
-            return Err(CompileError::new("cannot use lambdas or function values in a pure function yet", span));
-        }
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
         // A lambda given for `(..., Request) => Reply` writes its
         // parameters' types.
@@ -7721,9 +8945,11 @@ impl FnCtx<'_> {
             module: self.module,
             ret,
             name: self.name,
-            pure: false,
-            portable: false,
+            // (A lambda written in a pure function may run in Rust.)
+            pure: self.pure,
+            portable: self.portable,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: None,
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -7819,6 +9045,7 @@ impl FnCtx<'_> {
             pure: false,
             portable: false,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: receives.clone(),
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -7840,9 +9067,42 @@ impl FnCtx<'_> {
         Ok(t)
     }
 
-    /// A call of a generic function: each type parameter is inferred from the
-    /// arguments, like the element type of a list literal of the values it
-    /// stands for (numbers mix to float, distinct types form a union).
+    /// `Json.decode_texts<T>` takes a struct whose fields a text can give (a
+    /// `T: json` is checked when the call runs).
+    fn only_texts(&self, t: &Type, span: Span) -> Result<()> {
+        let name = match t {
+            Type::Var(_) => return Ok(()),
+            Type::Struct(name, _) if !matches!(name.as_str(), "Date" | "DateTime") => name,
+            _ => return Err(CompileError::new(format!("`Json.decode_texts` gives a struct, with a field for each name, not {} `{t}`", a_or_an(&t.to_string())), span)),
+        };
+        let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
+        let Some(sig) = iface.and_then(|i| i.get(STRUCT)) else { return Ok(()) };
+        let one = |t: &Type| match t {
+            Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::String | Type::AtomLit(_) | Type::Var(_) => true,
+            Type::Struct(n, _) => n == "Date" || n == "DateTime",
+            Type::Union(ms) => ms.iter().all(|m| matches!(m, Type::AtomLit(_))),
+            _ => false,
+        };
+        for f in sig.fields.as_deref().unwrap_or_default() {
+            let some = f.ty.members().into_iter().find_map(|m| match m {
+                Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
+                _ => None,
+            });
+            let fits = match (&f.ty, some) {
+                (Type::List(e), _) => one(e),
+                (_, Some(inner)) => one(&inner),
+                (t, None) => one(t),
+            };
+            if !fits {
+                return Err(CompileError::new(
+                    format!("`Json.decode_texts` cannot read the field `{}` of `{name}`, a `{}`: a text gives a `string`, a number, a `bool`, a `Date`, a `DateTime` or an atom literal, or an `Option` or a list of one", f.name, f.ty),
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The description of type `t` the JSON runtime reads and writes by
     /// (see `Potion.json@` in lib/Json.potion), or an error for a type with no JSON
     /// form. `stack` holds the recursive types and structs being described.
@@ -7898,6 +9158,11 @@ impl FnCtx<'_> {
                 }
                 stack.push(id.clone());
                 let mut fields = Vec::new();
+                // The tag comes first, under a name that no field has.
+                if let Some((tag, key)) = sig.iface.as_ref().and_then(|i| json_tag(&i.implements)) {
+                    let d = tuple(vec![atom("atoms"), list(vec![tuple(vec![text(tag), atom(tag)])])]);
+                    fields.push(tuple(vec![text(key), tuple(vec![atom("tag"), atom(tag)]), d, atom("required")]));
+                }
                 let bind = |ft: &Type| ft.subst(&|v| sig.type_params.iter().position(|p| p == v).map(|i| args[i].clone())).map_err(|m| CompileError::new(m, span));
                 for f in sig.fields.as_deref().unwrap_or_default() {
                     let ft = bind(&f.ty)?;
@@ -7967,10 +9232,39 @@ impl FnCtx<'_> {
                         m => others.push(m.clone()),
                     }
                 }
+                // Several structs: their tags tell them apart.
+                let is_object = |m: &Type| matches!(m, Type::Struct(n, _) if n != "Date" && n != "DateTime" && n != "Duration");
+                let structs: Vec<Type> = others.iter().filter(|m| is_object(m)).cloned().collect();
+                let mut tagged: Option<(String, Vec<(String, Type)>)> = None;
+                if structs.len() > 1 {
+                    others.retain(|m| !is_object(m));
+                    for m in structs {
+                        let Type::Struct(name, _) = &m else { unreachable!() };
+                        let sig = self.struct_sig(name).ok_or_else(|| unknown_struct(name, span))?;
+                        let Some((tag, key)) = sig.iface.as_ref().and_then(|i| json_tag(&i.implements)) else {
+                            let short = name.rsplit('.').next().unwrap_or(name);
+                            return none(&format!(
+                                "its structs look alike in JSON, and `{m}` has no tag: give each one its own, as in `struct {short}(...): Json.Tagged<#{}>`",
+                                short.to_lowercase()
+                            ));
+                        };
+                        let (the_key, taken) = tagged.get_or_insert_with(|| (key.to_string(), Vec::new()));
+                        if the_key != key {
+                            return none(&format!("the tag of `{}` has the key `{the_key}`, and that of `{m}` the key `{key}`: give them one key", taken[0].1));
+                        }
+                        if let Some((_, other)) = taken.iter().find(|(t, _)| t == tag) {
+                            return none(&format!("`{other}` and `{m}` have the same tag, `#{tag}`"));
+                        }
+                        taken.push((tag.to_string(), m));
+                    }
+                }
                 // Members of the same JSON kind could not be told apart.
                 let mut seen: Vec<(&str, String)> = Vec::new();
                 if !atoms.is_empty() {
                     seen.push(("string", "atom literals".to_string()));
+                }
+                if let Some((_, structs)) = &tagged {
+                    seen.push(("object", format!("`{}`", structs[0].1)));
                 }
                 for m in &others {
                     for k in json_kinds(m) {
@@ -7988,6 +9282,13 @@ impl FnCtx<'_> {
                 }
                 for m in &others {
                     specs.push(self.json_spec(m, stack, what, span)?);
+                }
+                if let Some((key, structs)) = tagged {
+                    let mut members = Vec::new();
+                    for (tag, m) in structs {
+                        members.push(tuple(vec![text(&tag), self.json_spec(&m, stack, what, span)?]));
+                    }
+                    specs.push(tuple(vec![atom("tagged"), text(&key), list(members)]));
                 }
                 if specs.len() == 1 {
                     specs.pop().unwrap()
@@ -8022,6 +9323,9 @@ impl FnCtx<'_> {
         })
     }
 
+    /// A call of a generic function: each type parameter is inferred from the
+    /// arguments, like the element type of a list literal of the values it
+    /// stands for (numbers mix to float, distinct types form a union).
     fn generic_call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
         // Type arguments given by hand: they decide, the arguments must fit.
         if let Some(types) = explicit {
@@ -8257,15 +9561,9 @@ impl FnCtx<'_> {
 
 /// Checks a generic function's type parameters: each appears in the
 /// signature, and pure functions have none.
-fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: bool, name: &str, span: Span) -> Result<()> {
+fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, name: &str, span: Span) -> Result<()> {
     if tparams.is_empty() {
         return Ok(());
-    }
-    if pure {
-        return Err(CompileError::new(
-            format!("`{name}`: a pure function cannot be generic yet"),
-            span,
-        ));
     }
     let mut used = Vec::new();
     params.iter().for_each(|p| p.ty.vars(&mut used));
@@ -8591,6 +9889,69 @@ thread_local! {
     /// Reads of an outer `let` in a lambda, without `as const`: an error if
     /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
     static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span, u8)>> = Default::default();
+}
+
+/// The members of union `declared` that values of type `given` are held as,
+/// if that can be told. A recursive type counts as one member: a `Json`
+/// given a `5` stays a `Json`.
+fn landing(declared: &Type, given: &Type) -> Option<Type> {
+    let Type::Union(parts) = declared else { return None };
+    let given = given.members();
+    let holds = |m: &Type, g: &Type| m == g || list_widens(m, g);
+    if !given.iter().all(|g| parts.iter().any(|m| holds(m, g))) {
+        return None;
+    }
+    let taken: Vec<Type> = parts.iter().filter(|m| given.iter().any(|g| holds(m, g))).cloned().collect();
+    if taken.len() == parts.len() { None } else { Type::union(taken).ok() }
+}
+
+/// The members of a `match`'s value that its arms so far leave.
+struct MembersLeft {
+    /// Each member, and the unguarded arms that may match it.
+    members: Vec<(Type, Vec<Vec<P>>)>,
+    declared: Type,
+    /// False for a value of no union, or when nothing asks.
+    wanted: bool,
+}
+
+impl MembersLeft {
+    /// For a value of type `now`, declared as `declared`; `wanted`: whether
+    /// anything asks.
+    fn new(now: &Type, declared: &Type, wanted: bool) -> MembersLeft {
+        let wanted = wanted && matches!(declared.unfold(), Type::Union(_));
+        MembersLeft { wanted, members: if wanted { now.members().into_iter().map(|m| (m, Vec::new())).collect() } else { Vec::new() }, declared: declared.clone() }
+    }
+
+    /// What the value is in `arm`, the next one: the members left that its
+    /// pattern may match. `None` when that says nothing new, `void` when
+    /// there are none.
+    fn arm(&mut self, ctx: &FnCtx, arm: &MatchArm, scopes: &Scopes) -> Option<Type> {
+        if !self.wanted || matches!(arm.pattern, Pattern::After(_)) {
+            return None;
+        }
+        let mut fits = Vec::new();
+        for (m, rows) in &mut self.members {
+            let mut pattern = arm.pattern.clone();
+            if matches!(ctx.bind_pat(&mut pattern, m, scopes), Ok(Some(_))) {
+                fits.push(m.clone());
+                if arm.guard.is_none() {
+                    rows.push(vec![to_p(&pattern)]);
+                }
+            }
+        }
+        if arm.guard.is_none() {
+            self.members.retain(|(m, rows)| rows.is_empty() || useful(rows, &[P::Any], std::slice::from_ref(m)).is_some());
+        }
+        if fits.is_empty() {
+            return Some(Type::Void);
+        }
+        only_members(&self.declared, &|m| fits.contains(m))
+    }
+
+    /// A value no arm matches.
+    fn missing(&self) -> Option<Vec<W>> {
+        self.members.iter().find_map(|(m, rows)| useful(rows, &[P::Any], std::slice::from_ref(m)))
+    }
 }
 
 /// Whether a `break` in `body` leaves the loop whose body it is (labelled
@@ -8952,6 +10313,10 @@ fn printable(t: &Type, span: Span) -> Result<()> {
         )),
         Type::Struct(..) => Err(CompileError::new(
             format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
+            span,
+        )),
+        t if *t == crate::html::html_type() => Err(CompileError::new(
+            "`${...}` cannot put a `Html` into a string, only into another `html\"...\"`; `Html.to_string` gives its text",
             span,
         )),
         _ => Err(CompileError::new(
@@ -9339,8 +10704,11 @@ fn guard_safe(e: &Expr) -> Result<()> {
         }
         ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
+        // (`a ?? b` is a `match` by now.)
+        ExprKind::Match(_, arms) if arms.iter().any(|a| a.pattern.names().iter().any(|(n, _)| *n == crate::ast::DEFAULT_VALUE)) => return bad("`??`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
         ExprKind::Cond(..) => return bad("`c ? a : b`"),
+        ExprKind::Default(..) => return bad("`??`"),
         ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
@@ -9828,19 +11196,21 @@ fn has_unknown(t: &Type) -> bool {
     }
 }
 
-/// Values of type `t` can hold an `atom` (not an atom literal type).
-fn holds_atom(t: &Type, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> bool {
+/// Values of type `t` can hold one of a type that `is` says yes to.
+fn holds(t: &Type, is: &dyn Fn(&Type) -> bool, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> bool {
+    if is(t) {
+        return true;
+    }
     match t {
-        Type::Atom => true,
-        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds_atom(t, fields, seen)),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds(t, is, fields, seen)),
         Type::Struct(n, ts) => {
-            ts.iter().any(|t| holds_atom(t, fields, seen)) || fields(n).unwrap_or_default().iter().any(|f| holds_atom(&f.ty, fields, seen))
+            ts.iter().any(|t| holds(t, is, fields, seen)) || fields(n).unwrap_or_default().iter().any(|f| holds(&f.ty, is, fields, seen))
         }
-        Type::List(e) => holds_atom(e, fields, seen),
+        Type::List(e) => holds(e, is, fields, seen),
         Type::Rec(..) if seen.contains(t) => false,
         Type::Rec(..) => {
             seen.push(t.clone());
-            holds_atom(&t.unfold(), fields, seen)
+            holds(&t.unfold(), is, fields, seen)
         }
         _ => false,
     }
@@ -9850,11 +11220,23 @@ fn holds_atom(t: &Type, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen:
 /// a copy of each with the same results.
 pub const NATIVE_BUILTINS: &[&str] = &[
     "erlang.length",
+    "erlang.error",
+    // A stream as its function, and back (lib/Stream.potion).
+    "Wrap.element",
+    "Unwrap.element",
     "lists.reverse",
     "lists.member",
     "lists.sort",
     "lists.uniq",
     "lists.join",
+    "lists.map",
+    "lists.filter",
+    "lists.foreach",
+    "lists.foldl",
+    "lists.any",
+    "lists.all",
+    "lists.flatmap",
+    "lists.keysort",
     "erlang.byte_size",
     "erlang.binary_part",
     "erlang.iolist_to_binary",
@@ -9890,6 +11272,11 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "unicode.characters_to_binary",
 ];
 
+/// A function, or a stream, which holds how to make its elements.
+fn holds_code(t: &Type) -> bool {
+    matches!(t, Type::Fn(..)) || matches!(t, Type::Native(n, _) if n == "stream")
+}
+
 /// Does `t` hold the recursive type `name` (`seen`: the ones looked into)?
 fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
     match t {
@@ -9909,8 +11296,8 @@ fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
 }
 
 /// Whether pure functions can use values of type `t`. `fields` gives a
-/// struct's fields. (A type parameter only occurs in a generic `portable`
-/// lib function: user pure functions cannot be generic.)
+/// struct's fields. (A type parameter of a generic function stands for types
+/// that a pure caller can use.)
 fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>) -> Result<()> {
     pure_type_in(name, t, span, fields, &mut Vec::new())
 }
@@ -9927,10 +11314,11 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     };
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
-        Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
+        Type::Native(n, _) if n == "Sql" || n == "Html" => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
         Type::Native(n, _) if n == "node" => not_yet(t),
-        Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
+        Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),
+        Type::Native(n, _) if n != "regex" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
         Type::List(e) => pure_type(name, e, span, fields),
@@ -9966,7 +11354,8 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Fn(ps, _) if ps.contains(&Type::Rest) => {
             Err(CompileError::new(format!("a function type with `...` (`{t}`) cannot be used in a pure function: it is not called from Potion (in `{name}`)"), span))
         }
-        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
+        Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).try_for_each(|m| pure_type(name, m, span, fields)),
+        Type::Map(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
     }
 }
 
@@ -10851,14 +12240,14 @@ mod tests {
         err("export function f(): int { let a = 1; let b = 2; let (x, y) = {a, b}; return x; }", "for a tuple write `(a, b)`");
         ok("export function f(): int { let m = {tea: 1, cake: 2}; let {tea} = m; let {cake: c, tea: t} = m; return tea + c + t; }");
         ok("export function f(): float { let m: map<float, (int, float)> = {1: (2, 3)}; let {1: (a, b)} = m; return b + a; }");
-        ok("export function f(k: string): int { let m = {\"x\": {y: 1}}; let {[k]: {y}} = m; return y; }");
+        ok("export function f(k: string): int { let m = {\"x\": {y: 1}}; let {[k]: {y}} = unchecked m; return y; }");
         ok("export function f(): int { let ((a, {b}), _) = ((1, {b: 2}), 3); return a + b; }");
         err("export function f(): int { let {a, b} = (1, 2); return a; }", "write `let (a, b) = ...;`");
         ok("export function f(xs: list<int>): int { if (xs == []) { return 0; } let [first, ...rest] = xs; return first + f(rest); }");
         ok("export function f(xs: list<float>): list<float> { return [0, ...xs]; }");
         err("export function f(xs: list<int>): list<float> { return [0.5, ...xs]; }", "expected `list<float>`, found `list<int>`");
         ok("export function f(xs: list<int64>): list<int> { return [...xs, 4, ...[5]]; }");
-        ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
+        ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = unchecked [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
         err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
         err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "type mismatch: expected `int`, found `string`");
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
@@ -10920,7 +12309,7 @@ mod tests {
         err("function f(x: int): int { let y = match (x) { 0 -> [1], _ -> [\"a\"] }; return 1; }", "cannot be told apart");
         // Guards and block arms.
         err("function g(): bool { return true; } function f(x: int): int { return match (x) { n if g() -> n, _ -> 0 }; }", "a guard can only call the built-in functions");
-        ok("function f(m: map<atom, int>): int { return match (m) { _ if m.tea > 1 -> 1, _ -> 0 }; }");
+        ok("function f(m: map<atom, int>): int { return match (m) { _ if unchecked m.tea > 1 -> 1, _ -> 0 }; }");
         err("function f(x: int): int { return 1 + match (x) { 0 -> { return 0; }, _ -> 1 }; }", "only allowed when the `match` is a statement");
         err("function f(x: int): int { let y = match (x) { 0 -> { let z = 1; }, _ -> 1 }; return y; }", "this arm gives no value");
         ok("function f(x: int): int { match (x) { 0 -> { return 1; } _ -> { return 2; } } }");
@@ -11000,7 +12389,8 @@ mod tests {
         err("function f<T>(x: T, y: int): bool { return x == y; }", "cannot be applied to `T` and `int`");
         err("function f<T>(x: T): T | #none { return x; }", "may stand for any type");
         err("type Either<A, B> = A | B; function f() { }", "may stand for any type");
-        err("pure function f<T>(x: T): T { return x; }", "cannot be generic");
+        ok("pure function f<T>(x: T): T { return x; }");
+        err("pure function f<T: number>(x: T): T { return x; }", "cannot have constraints on its type parameters yet");
         err("function f<T>(x: int): int { return x; }", "not used in its parameters");
         err("function f<t>(x: t): t { return x; }", "uppercase");
         err("function f<T, T>(x: T): T { return x; }", "listed twice");

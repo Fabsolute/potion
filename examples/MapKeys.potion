@@ -1,0 +1,69 @@
+// Map reads: `m[key]` is for a key that is known to be there.
+// Run: potion run examples/MapKeys.potion demo
+
+struct Order(lines: map<string, int> = {});
+
+module MapKeys {
+    // After `Map.has_key`, the key is known.
+    export function price(menu: map<string, int>, drink: string): int {
+        if (!Map.has_key(menu, drink)) {
+            return 0;
+        }
+        return menu[drink];
+    }
+
+    // It is known, too, once it was assigned, and in a map written out here.
+    export function order(): Order {
+        const sizes = {small: 1, large: 2};
+        let order = Order();
+        order.lines["tea"] = sizes.small;
+        order.lines["tea"] += sizes.large;
+        return order;
+    }
+
+    // `unchecked` reads anyway, and raises `badkey` if the key is missing.
+    // It is for the read beside it: `(unchecked menu["tea"]) + 5`.
+    export function with_milk(menu: map<string, int>): int {
+        return unchecked menu["tea"] + 5;
+    }
+
+    export function raise_price(old: map<string, int>, drink: string): map<string, int> {
+        let menu = old;
+        unchecked menu[drink] += 1;
+        return menu;
+    }
+
+    // Taking a map apart reads its keys: `unchecked`, or `else`.
+    export function both(stock: map<atom, int>): int {
+        const {tea, coffee} = unchecked stock;
+        return tea + coffee;
+    }
+
+    export function milk(stock: map<atom, int>): int {
+        const {milk} = stock else {
+            return 0;
+        };
+        return milk;
+    }
+
+    // The keys that are there, in one go.
+    export function total(menu: map<string, int>, drinks: list<string>): int {
+        return List.sum([d in drinks if Map.has_key(menu, d) -> menu[d]]);
+    }
+
+    export function demo(): list<int> {
+        const menu = {"tea": 25, "coffee": 35};
+        const stock = {tea: 12, coffee: 7};
+        return [
+            price(menu, "tea"),
+            price(menu, "juice"),
+            unchecked order().lines["tea"],
+            with_milk(menu),
+            unchecked raise_price(menu, "tea")["tea"],
+            both(stock),
+            milk(stock),
+            total(menu, ["tea", "juice", "coffee"]),
+            Map.get(menu, "juice") ?? -1,
+        ];
+    }
+}

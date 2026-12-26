@@ -1,0 +1,20 @@
+module Main {
+    const PRICE = 25;
+    const TITLE = "a price list, ${PRICE} kr and up";
+
+    function describe(ml: int = Sizes.LARGE): string;
+    function describe(Sizes.LARGE) -> "the largest";
+    function describe(1..Sizes.SMALL) -> "a small one";
+    function describe(_) -> "something in between";
+
+    export function main(): (string, list<string>, float) {
+        return (TITLE, [describe(), describe(150), describe(300)], Math.PI);
+    }
+}
+
+// file: Sizes.potion
+module Sizes {
+    export const SMALL = 200;
+    export const LARGE = SMALL * 2 + EXTRA;
+    const EXTRA = 50;
+}

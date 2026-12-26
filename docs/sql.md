@@ -85,7 +85,8 @@ module Users {
 }
 ```
 
-- `sql"..."` is a value of type `Sql`. It may span lines.
+- `sql"..."` is a value of type `Sql`. It may span lines, also as
+  `sql"""..."""`, with `"` in it (see [text of several lines](language.md#text-of-several-lines)).
 - `${value}` is a parameter: the value is sent apart from the text and is
   never part of it, so text that came from a user cannot change the query.
   `${...}` holds any expression, as in a string: `${page * 20}`.
@@ -680,7 +681,7 @@ module Users {
 
     export function count(): Result<int, SqlError> {
         const n = App.Db.one<int>(sql"select count(*) from users")?;
-        return Ok(Option.unwrap_or(n, 0));
+        return Ok(n ?? 0);
     }
 
     export function rename(id: int, name: string): Result<int, SqlError> {

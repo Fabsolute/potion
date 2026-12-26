@@ -1,0 +1,78 @@
+// Narrowing: after a check, a variable has the type that is left of it.
+// Run: potion run examples/Narrowing.potion demo
+
+struct User(name: string, email: string | #none = #none, visits: int | #none = #none);
+
+module Narrowing {
+    // After an `if` that leaves, `port` is an `int`.
+    export function next(port: int | #none): int {
+        if (port == #none) {
+            return 80;
+        }
+        return port + 1;
+    }
+
+    // `x ??= value` gives a value to what is `#none`. After it `port` is an
+    // `int`; it may still be given a `#none` again.
+    export function open(wanted: int | #none): string {
+        let port = wanted;
+        port ??= 80;
+        const secure = port + 363;
+        port = #none;
+        return "${secure} ${port}";
+    }
+
+    // In `c ? a : b`, on the right of `&&` and `||`, in a comprehension.
+    export function cheap(price: int | #none): bool {
+        return price != #none && price < 3;
+    }
+
+    export function prices(all: list<int | #none>): list<int> {
+        return [p in all if p != #none -> p * 2];
+    }
+
+    // The best so far: `#none` until there is one.
+    export function best(xs: list<int>): int | #none {
+        let best: int | #none = #none;
+        for (const x in xs) {
+            if (best == #none || x > best) {
+                best = x;
+            }
+        }
+        return best;
+    }
+
+    // Fields, too, until the field or the variable is assigned.
+    export function visit(guest: User): User {
+        let user = guest;
+        user.visits ??= 0;
+        user.visits += 1;
+        return user;
+    }
+
+    export function greet(user: User): string {
+        return user.email == #none ? user.name : "${user.name} <${user.email}>";
+    }
+
+    // In a `match`, what the arms before took completely is gone: `n` is an
+    // `int` here. It works in pure functions as well.
+    export pure function twice(n: #idle | #busy | int): int {
+        return match (n) {
+            #idle | #busy -> 0,
+            n -> n * 2,
+        };
+    }
+
+    export function demo(): list<string> {
+        const ada = visit(visit(User("Ada", email: "ada@potion.dev")));
+        return [
+            "${next(#none)} ${next(4000)}",
+            open(#none),
+            "${cheap(2)} ${cheap(#none)}",
+            "${List.sum(prices([1, #none, 5]))}",
+            "${best([3, 9, 2]) ?? 0} ${best([]) ?? 0}",
+            "${greet(ada)} ${ada.visits ?? 0}, ${greet(User("Bob"))}",
+            "${twice(#idle)} ${twice(4)}",
+        ];
+    }
+}

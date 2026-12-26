@@ -124,6 +124,17 @@ module Core {
     /// needs a `[sql]` section in potion.toml.
     export native sigil sql: Sql;
 
+    /// A page or a part of one, made by `html"..."` (see docs/html.md). It
+    /// is no `string`: `Html.to_string` gives its text.
+    export native type Html;
+
+    /// HTML: `html"<b>${name}</b>"`. It may span lines, and `html"""..."""`
+    /// may have `"` in it. Its tags are checked when the program is built,
+    /// and each `${...}` is escaped for the place it is in; a `Html`, a list
+    /// of them or `#none` goes in as it is. `\"` writes a `"` and `\$` a
+    /// `$`; nothing else is an escape.
+    export native sigil html: Html;
+
     /// A lazy sequence of values of type `T`: how to make the next one, not
     /// the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
     /// a list. Like a function value it cannot be compared with `==` or be

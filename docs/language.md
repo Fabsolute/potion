@@ -73,7 +73,7 @@ module Greet {
     }
 
     export function greet(name: string, visits: int, rate: float, nick: Option<string>): string {
-        const shown = Option.unwrap_or(nick, name);
+        const shown = nick ?? name;
         return "Hello ${shown}! Visit ${visits + 1} on a ${day(visits)}, ${rate * 100.0}% done, ${visits > 3}";
     }
 }
@@ -81,14 +81,15 @@ module Greet {
 
 - Any expression goes between `${` and `}`: calls, `|>`, `?`, `try`,
   strings with their own `${...}`. They run left to right, once each.
-  `${` and its `}` stay on one line, like the string, and `"${}"` is an
+  `${` and its `}` stay on one line, like the string (not in a `"""`, see
+  [below](#text-of-several-lines)), and `"${}"` is an
   error.
 - A `string` goes in as it is; `int` and `int64` as `Int.to_string` writes
   them, `float` as `Float.to_string`, `bool` as `true`/`false`, an atom as
   its name (`#ok` as `ok`), and so does a union of atoms
   (`#weekday | #weekend`).
 - Any other type is an error: a union such as `int | #none` or
-  `Option<T>` (take it apart with `match` or `Option.unwrap_or` first),
+  `Option<T>` (take it apart with `match` or `??` first),
   a struct (nothing is called by itself: write `${order.to_string()}`),
   lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
   and type parameters.
@@ -96,6 +97,46 @@ module Greet {
 - Not in patterns (`"user:" + id` matches a prefix) and guards (in pure
   functions only of numbers, strings, `bool` and atom literal types), nor in atom names (`#"a ${x}"`), quoted map keys (write
   `{["a ${x}"]: 1}`) or strings in `bytes[...]`.
+
+### Text of several lines
+
+`"""` starts and ends a string that may span lines and have `"` in it:
+
+```potion
+module Letters {
+    export function reminder(name: string, items: list<string>): string {
+        return """
+            Dear ${name},
+
+            your "tea box" is waiting:
+              ${match (items) {
+                [] -> "(nothing yet)",
+                [first, ...rest] -> "${first} and ${List.length(rest)} more",
+              }}
+            """;
+    }
+
+    export function quoted(): string {
+        return """She said "hi".""";
+    }
+}
+```
+
+- The text starts on the line after the `"""`, and the closing `"""` is on
+  a line of its own. Neither of the two line breaks next to the quotes is
+  part of the text: `reminder` ends in `more`. For a line break at the end,
+  leave an empty line there.
+- The closing line's indentation is taken off every line, so the text can
+  be indented like the code around it; `  (nothing yet)` above keeps two
+  spaces. A line that is indented less is an error (an empty one is not),
+  and so are tabs where the closing line has spaces.
+- A `"""` text on one line stays as it is, spaces too: `"""She said
+  "hi"."""`. A `"` may also be the last character (`"""say "hi""""`); three
+  in a row are written `\"""`.
+- Escapes and `${...}` are those of other strings, but here a `${...}` may
+  span lines. The value goes in as it is: its own lines are not indented.
+- It is a `string` like any other, also as a pattern or a constant. `sql`
+  and `html` take it as well: `sql"""..."""`.
 
 ## Tuples
 
@@ -203,7 +244,7 @@ module Listen {
     }
 
     export function port(options: Options): int {
-        return Keyword.get(options, #port) |> Option.unwrap_or(80);
+        return Keyword.get(options, #port) ?? 80;
     }
 
     export function ipv4(): bool {
@@ -255,17 +296,25 @@ module Maps {
     }
 
     export function read(): int {
-        const s = stock();
+        const s = {tea: 12, coffee: 7};
         return s.tea + s[#coffee];            // `s.tea` is `s[#tea]`
     }
 
     export function price(name: string): float {
-        return prices()[name];                // raises {badkey, Name} if missing
+        const all = prices();
+        if (!Map.has_key(all, name)) {
+            return 0;
+        }
+        return all[name];                     // the key is known to be there
+    }
+
+    export function sure(name: string): float {
+        return unchecked prices()[name];      // raises {badkey, Name} if missing
     }
 
     export function restock(item: atom, amount: int): map<atom, int> {
         const s = stock();
-        return {...s, [item]: s[item] + amount, cake: 1};   // add or replace keys
+        return {...s, [item]: unchecked s[item] + amount, cake: 1};   // add or replace keys
     }
 
     export function merged(): map<atom, int> {
@@ -273,7 +322,7 @@ module Maps {
     }
 
     export function take_apart(): int {
-        const {tea, coffee: c} = stock();       // other keys may exist
+        const {tea, coffee: c} = unchecked stock();   // other keys may exist
         return tea + c;
     }
 
@@ -303,8 +352,8 @@ module Maps {
   `let m: map<string, int> = {};`.
 - Reading: `m[key]` for any key type, `m.tea` as short for `m[#tea]`
   (only on maps with atom keys). Reads chain: `shop.minimum.tea`,
-  `m["a"]["b"]`. A missing key raises `{badkey, Key}`, like Erlang's
-  `maps:get/2`.
+  `m["a"]["b"]`. The key must be known to be there, or the read is marked
+  `unchecked`: see [Keys that are there](#keys-that-are-there).
 - `m[key] = value;` (also `m.tea = 1;`, `m[key] += 1;`) puts into `m` a
   copy with that key added or replaced, as `m = {...m, [key]: value};`
   does; other holders of the old map keep it. See
@@ -317,12 +366,73 @@ module Maps {
   value of `#tea`, `coffee: c` binds `c`. Keys are written as in literals
   (`{"tea": t}`, `{[key]: v}`), values can be further patterns
   (`{minimum: {tea}}`, `{pair: (a, b)}`), and the map may have other keys.
-  A missing key raises `{badkey, Key}`.
+  It reads the keys, so they must be known to be there, too; `= unchecked
+  m;` skips that check, and `else { ... }` says what happens without them.
 - Numbers convert to `float` where a `float` is expected, also for keys:
   in a `map<float, V>`, `{1: x}` and `m[1]` use the key `1.0`. Erlang maps
   tell `1` and `1.0` apart, and so do Potion's types.
 - Other map operations (size, keys, removing a key, iterating) go through
   Erlang's or Elixir's map functions with [extern](interop.md).
+
+### Keys that are there
+
+`m[key]` compiles only where the key is known to be in the map:
+
+```potion
+module Keys {
+    export function price(m: map<string, int>, name: string): int {
+        if (!Map.has_key(m, name)) {
+            return 0;
+        }
+        return m[name];
+    }
+
+    export function add(m: map<string, int>, name: string): map<string, int> {
+        m["total"] = 0;
+        m["total"] += 1;                      // just assigned
+        unchecked m[name] += 1;               // raises badkey if missing
+        return m;
+    }
+
+    export function other(m: map<string, int>): int {
+        const n = unchecked m["tea"] + 1;     // (unchecked m["tea"]) + 1
+        return n + m["tea"] + (Map.get(m, "milk") ?? 0);
+    }
+}
+```
+
+- What makes a key known: `Map.has_key(m, key)` in a condition, wherever a
+  check [narrows](#narrowing) a type (`if`, `c ? a : b`, `&&`, `||`,
+  `while`, a guard, the `if` of a comprehension); `m[key] = value;`; a map
+  written out with the key, `const m = {"tea": 3};` (also `{...m, milk: 1}`
+  and a copy of such a map); a pattern with the key; and an earlier
+  statement's `unchecked m[key]`, which would have raised.
+- It ends when `m` or `key` is assigned. `m[other] = 3;` ends nothing, as an
+  assignment takes no key away. In a loop that assigns `m` or `key`, a round
+  starts without it.
+- The map is a variable, a field or a key (`order.lines["tea"]`), and the key
+  a literal or a variable. What a call gives is read with `unchecked`, or put
+  into a variable first.
+- `m.tea`, `m[key] += 1;`, `m[key] ??= 1;` and `let {tea} = m;` read keys and
+  follow the same rule. A pattern that may fail does not: in a `match`, in
+  `let ... else` or in the head of a `for`, a map without the key does not
+  fit. A parameter of a function without clauses cannot be a map pattern:
+  take the map apart in the body.
+- `unchecked m[key]` reads without the check, and raises `{badkey, Key}` if
+  the key is missing, like Erlang's `maps:get/2`. It covers the path of keys
+  and fields after it (`unchecked shop["a"].stock[k]`) and nothing else:
+  `unchecked m[key] + 1` is `(unchecked m[key]) + 1`. Before an assignment it
+  is about the keys that are read: `unchecked m[key] += 1;`.
+- `Map.get(m, key) ?? 0` gives a default instead.
+
+```potion
+// error: nothing here says that the map has this key
+module Wrong {
+    export function price(m: map<string, int>, name: string): int {
+        return m[name];
+    }
+}
+```
 
 ## Union types
 
@@ -632,11 +742,11 @@ module Matching {
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
   error that says so.
-- A plain name has the type of the whole value, also after arms that took
-  some of its members: in `match (v) { #none -> 0.0, s -> s.area() }` on a
-  `Shape | #none`, `s` is still a `Shape | #none`, and the call is an
-  error that says to pick the member with a typed name: `s: Shape ->
-  s.area()`.
+- A plain name has the type of what the arms before it left: in
+  `match (v) { #none -> 0.0, s -> s.area() }` on a `Shape | #none`, `s` is a
+  `Shape`. Only arms without a guard that take a member of the union
+  completely count (`0 -> ...` takes no `int`, `Ok(0) -> ...` no `Ok`). See
+  [Narrowing](#narrowing).
 - `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
   in `let` and `let ... else`. The name has the type of what the pattern
   matched: in `Ok(n) as whole` on a `Result<int, string>`, `whole` is
@@ -665,7 +775,7 @@ module Matching {
   with a guard does not count as covering its pattern. Numbers, strings and
   maps need a `_` (or a name) to be covered. An arm that can never run
   (earlier arms match everything it matches) is an error too.
-- Guards may compare, compute and read map keys (`if m.tea > 1`). The BEAM
+- Guards may compare, compute and read map keys (`if unchecked m.tea > 1`). The BEAM
   runs guards without side effects, so the only functions they can call are
   these lib functions, which become the matching BEAM guard functions with
   the same result: `List.length`, `Map.size`, `Map.has_key`, `Int.abs`,
@@ -689,6 +799,119 @@ module Matching {
   (`0 -> #zero, _ -> #many` gives `#many | #zero`; mixed numbers give
   `float`), or an error if their types cannot be told apart.
 - A `match` statement needs no `;` after its `}`.
+
+## Narrowing
+
+```potion
+struct Guest(name: string, email: string | #none = #none, visits: int | #none = #none);
+
+module Narrow {
+    export function next(port: int | #none): int {
+        if (port == #none) {
+            return 80;
+        }
+        return port + 1;                  // `port` is an `int` here
+    }
+
+    export function best(xs: list<int>): int | #none {
+        let best: int | #none = #none;
+        for (const x in xs) {
+            if (best == #none || x > best) {
+                best = x;                 // the type `best` is declared with stays
+            }
+        }
+        return best;
+    }
+
+    export function visit(guest: Guest): Guest {
+        let user = guest;
+        user.visits ??= 0;                // if it is `#none`
+        user.visits += 1;
+        return user;
+    }
+
+    export function doubled(n: #idle | #busy | int): int {
+        return match (n) {
+            #idle | #busy -> 0,
+            _ -> n * 2,
+        };
+    }
+}
+```
+
+- A check with `==` or `!=` against an atom narrows a variable of a union
+  type to the members it can still be, where the check tells: in the blocks
+  of `if`, and after the `if` when a block leaves (`return`, `raise`,
+  `break`, `continue`); on both sides of `c ? a : b`; on the right of `&&`
+  and `||`; in and after a `while` (after it only when no `break` leaves
+  it); after the `if` of a comprehension or a guard; after `assert` in a
+  test. `!`, `&&` and `||` in the condition count. `#none` is not special:
+  `#idle | #busy | int` narrows the same way. `atom` and `unknown` do not
+  narrow, as they are no unions.
+- An assignment narrows too: after `port = 80;`, or `let port: int | #none =
+  80;`, `port` is an `int`. (A value of a recursive type, a `Json`, stays
+  one.) Where two ways through the code meet, the variable is what it is on
+  either of them.
+- The variable keeps the type it is declared with: it can be assigned any
+  value of it later, `#none` as well. In a loop that assigns it, a round
+  starts with the declared type. `let copy = port;` declares `copy` with the
+  type `port` is declared with, and it is as narrow as `port` is there.
+- A comparison, a pattern or a call that needs the declared type still works
+  where the variable is known to be less: `port == #none`, or an arm for
+  `#none`, is no error where `port` is an `int`. A `match` needs no arm for
+  what the value cannot be there.
+- In a `match`, the members that earlier arms without a guard took
+  completely are gone for the later arms, for a plain name (`n -> n + 1`)
+  and for the variable matched.
+- With an `Option`, `Ok(...)` stays around the value: after `if (r == #none)
+  { return 0; }`, `r` is an `(#ok, int)`, and `const Ok(n) = r;` needs no
+  `else`.
+- Fields (`user.email`) and keys (`m["tea"]`, `m[key]`) of a variable narrow
+  like variables, until that field or key, the variable, or the variable in
+  the key is assigned. An assignment to another key counts when it may be
+  the same one: `m[other] = #none;` ends what was known about `m[key]`.
+  What a call gives does not narrow (`next()`, `Map.get(m, key)`): put it in
+  a variable.
+- A lambda, `defer` or `spawn` block sees what is known where it is written;
+  `port as const` has the type `port` has there.
+
+`port ??= 80;` is `if (port == #none) { port = 80; }`: the right side runs
+only when it is needed, and `port` is an `int` after it. It is a statement, for
+a variable, a field or a key (`user.email ??= "none";`), and the right side
+may be `raise "..."`. A type without `#none` is an error, and so is one with
+`Ok(...)`, whose value would stay wrapped:
+
+```potion
+// error: `??=` gives a value to what is `#none`, and `(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`
+module Wrong {
+    export function f(text: string): int {
+        let r = Int.parse(text);
+        r ??= 80;
+        return r;
+    }
+}
+```
+
+```potion
+// error: operator `+` cannot be applied to `#none | int` and `int`
+module Wrong {
+    function next(): int | #none -> 3;
+
+    export function f(): int {
+        let port = next();
+        while (port == #none) {
+            port = next();
+        }
+        port = next();
+        return port + 1;
+    }
+}
+```
+
+A check with `Map.has_key` tells in the same places that a key is there: see
+[Keys that are there](#keys-that-are-there).
+
+Example: [examples/Narrowing.potion](../examples/Narrowing.potion).
 
 ## `?` and `let ... else`
 
@@ -731,7 +954,7 @@ module Orders {
   `load_cart(find_user(id)?)?`.
 - `?` needs a type with an `(#ok, T)` or a `#ok` member. It cannot be used in
   a `void` function (it would have nowhere to return the error), on the
-  right of `&&`/`||`, in a guard, in a `match` arm's
+  right of `&&`, `||` or `??`, in a guard, in a `match` arm's
   value, or in a side of `c ? a : b`; compute the value in a `let` first. The values in a statement that
   come before a `?` are computed first, so the order of evaluation stays
   left to right.
@@ -787,7 +1010,7 @@ module Shapes {
   shape is the type), no block, no defaults and no clauses.
 - The shape is made of tuples, lists (`[head, ...tail]`), maps with
   constant keys, structs (`User(name: n)`), constants, the parameters and
-  other patterns: no operators, calls, `match` or `c ? a : b`. A pattern
+  other patterns: no operators, calls, `match`, `c ? a : b` or `??`. A pattern
   cannot come back to itself, directly or through other patterns; a
   [recursive type](#recursive-types) can be written with one:
   `type Tree = Node(Tree, Tree) | #leaf;`.
@@ -873,8 +1096,9 @@ module Disk {
 - Without a type, a constant acts as if its value were written in its
   place: `0xFF` is an `int` or an `int64`, and `const STATE = #ok;` is of
   type `#ok`. With one, the value converts to it.
-- In a pattern, `READ ->` and `Files.READ ->` compare with the value, and
-  count as that value for the missing-case check. So a name in capitals
+- In a pattern (of `match` or a clause's head), `READ ->` and
+  `Files.READ ->` compare with the value, and count as that value for the
+  missing-case check. So a name in capitals
   never makes a variable in a pattern: a misspelled `RAED ->` is an error.
   A constant that holds a map, a struct or a regular expression cannot be
   a pattern.
@@ -1230,7 +1454,8 @@ module Boxes {
   `Option<T>`.
 - Types are erased: on the BEAM a generic function is one ordinary
   function, whatever the types at the call.
-- Pure functions cannot be generic yet.
+- Pure functions can be generic, without constraints; see
+  [generic pure functions](pure-functions.md#generic-pure-functions).
 
 ## Interfaces
 
@@ -1299,6 +1524,9 @@ module Drawing {
   the interface, so an implementation writes the same one.
 - Generic interfaces: `interface Bag<Item> for T { function items(b: T):
   list<Item>; }`, implemented as `struct Page<A>(rows: list<A>): Bag<A>`.
+  Type parameters may have defaults, the last ones, as in a `type`:
+  `interface Tagged<Tag, Key = #type> for T {}` is written `Tagged<#say>`
+  or `Tagged<#say, #kind>`.
 - Default bodies and implementations may be written as
   [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
   default body, `T.empty()` is the implementing struct's own function.
@@ -1496,8 +1724,9 @@ module Reports {
   `==` (it may be a stream), be in an `extern` declaration, or form a union
   with a list, a map, a stream, a function type, a struct or another
   interface. It has no JSON form (it may be a stream: read or write a
-  list), and like other interfaces it is not usable in pure functions,
-  and neither is a `for` over a struct there.
+  list), and like other interfaces it is not usable in pure functions.
+  There a `for` goes over a struct whose `iterate` is a [pure
+  function](pure-functions.md#streams).
 - On the BEAM an `Iterable` value is the list, map, stream or struct
   itself. A `for` over a struct calls its module's `iterate`
   (`'Potion.Page':iterate(P)`); over an `Iterable` value or a `T`, the
@@ -2017,6 +2246,8 @@ module Wrappers {
   in order, names in the body cannot clash with names at the call site, and
   `return` and `?` in the body leave only the inlined body. Bodies may have
   several statements and early returns.
+- In a stack trace, what fails in the body is at the line of the call, in
+  the function that has the call.
 - It can be used as a value (`List.map(xss, Wrappers.backwards)`): a
   function is made where it is used.
 - It does not exist on the BEAM, so Erlang and Elixir cannot call it and the
@@ -2151,7 +2382,9 @@ module Lambdas {
 - `==` and `!=` on functions are compile errors. Two function types cannot
   form a union (they cannot be told apart at run time), but a function type
   and other types can.
-- Not in pure functions or guards. `receive` and `self()` cannot be used
+- In a pure function a lambda may only call pure code (see
+  [lambdas in pure functions](pure-functions.md#lambdas-and-function-values)).
+  Not in guards. `receive` and `self()` cannot be used
   inside a lambda (take `let me = self();` before it). Function types have
   no `receives`; to run code in a new process, use
   [`spawn { ... }`](#spawn-blocks).
@@ -2373,8 +2606,9 @@ module Statements {
   and a lambda reading the variable needs `user as const`. It must start
   at a variable: `find(1).age = 5;` is an error.
 - On a map, `=` adds or replaces the key; `+=`, `++` and the others read it
-  first, so a missing key raises `{badkey, Key}`, and so does a missing key
-  in the middle of a path (`m["a"]["b"] = 1;` when `m` has no `"a"`).
+  first, so the key must be [known to be there](#keys-that-are-there), and
+  so must the keys in the middle of a path (`"a"` in `m["a"]["b"] = 1;`);
+  `unchecked m[key] += 1;` raises `{badkey, Key}` if it is missing.
 - Keys and the right side are computed once, left to right:
   `m[next()] += cost();` calls `next` once.
 - A warning when the changed copy is certainly lost, because nothing reads
@@ -2642,6 +2876,7 @@ From lowest to highest precedence:
 | `&&` | short-circuit |
 | `== !=` | any two values of the same type (lists, tuples and maps compare by value) |
 | `< <= > >=` | numbers |
+| `??` | a default for a missing value; right-associative (see below) |
 | `\|>` | pipe: `x \|> f(a)` is `f(x, a)` (see below) |
 | `\|` | bit or, on `int` and `int64` (see [bit operations](#bit-operations)) |
 | `^` | bit exclusive or |
@@ -2697,6 +2932,63 @@ module Shipping {
   condition, not in the two sides (as in a `match` arm's value).
 - A `{` on a side is a map, never a block. It works inside `${...}` and in
   pure functions, not in guards or patterns; there is no form with a pattern.
+
+### The default `a ?? b`
+
+```potion
+module Settings {
+    export function port(): int {
+        const text = Env.get("PORT") ?? "8080";
+        return Int.parse(text) ?? 8080;
+    }
+
+    export function name(options: map<string, string>): string {
+        return Map.get(options, "name") ?? Env.get("NAME") ?? "guest";
+    }
+
+    export pure function limit(n: int | #none): int -> n ?? 100;
+}
+```
+
+- `a ?? b` is the value of `a`, or `b` when `a` has none. `b` is evaluated
+  only then, where `Option.unwrap_or(a, b)` always evaluates it.
+- When the type of `a` has an `Ok(T)` member (`Option`, `Result`), the value
+  is the `T`, and everything else (`#none`, `Error(...)`) is no value. The
+  reason of an `Error` is dropped: use `match` where it matters. When it has
+  no `Ok(T)`, it needs a `#none` member, and only that is no value:
+
+  | `a` | the value | `b` runs on |
+  |---|---|---|
+  | `Option<int>` | `5` of `Ok(5)` | `#none` |
+  | `Result<int, string>` | `5` of `Ok(5)` | `Error(...)` |
+  | `int \| #none` | `5` as it is | `#none` |
+
+- `false`, `0`, `""` and `[]` are values. When `b` could never run, it is a
+  compile error. So is `m["tea"] ?? 0` for a key that may be missing:
+  write `Map.get(m, "tea") ?? 0`.
+- `b` may be `raise "..."`: `find_user(id) ?? raise "no such user"`. It
+  cannot be a `return` (use `let ... else`), and a `?` that unwraps cannot
+  be in it, only in `a`.
+- The type is the expected type when there is one, otherwise the type both
+  sides fit in, as for `c ? a : b`: `Map.get(m, "name") ?? #anonymous` is a
+  `string | #anonymous`. A list, map or lambda in `b` takes its type from
+  `a`: `Map.get(carts, id) ?? []`.
+- When `b` has an `Ok(...)` member itself, the `Ok` of `a` stays:
+  `in_cache(id) ?? in_database(id)`, with an `Option` on both sides, is the
+  first one found, still an `Option`.
+- It groups to the right, and binds tighter than comparisons and looser than
+  `|>`: `Int.parse(s) ?? 0 > 3` is `(Int.parse(s) ?? 0) > 3`, and
+  `s |> Int.parse() ?? 0` is `(s |> Int.parse()) ?? 0`. `try f() ?? 0` is
+  `(try f()) ?? 0`. Arithmetic, bit operators and `|>` right after `b` are a
+  compile error, since `count ?? 0 + 1` reads both ways: write
+  `(count ?? 0) + 1` or `count ?? (0 + 1)`.
+- `??` is always this operator, with or without spaces around it. To unwrap
+  twice, write `(f()?)?`.
+- It works inside `${...}` and in pure functions, not in guards, patterns or
+  constants. A `a ?? b` whose value is not used is an error, unless `b` is
+  `raise "..."`.
+- `port ??= 80;` gives a variable (or a field or key) a value when it is
+  `#none`: see [Narrowing](#narrowing).
 
 ### The pipe `|>`
 
@@ -3864,13 +4156,14 @@ module LibTour {
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
-| `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; the type `Json` (see [JSON](#json)) |
+| `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; `Json.decode_texts<T>(fields)`: a struct from texts by name, as a form sends them; the type `Json` (see [JSON](#json)) |
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
+| `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped (see [HTML](html.md)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
-| `Option` | `unwrap_or(o, default)`, `map(o, f)` |
+| `Option` | `unwrap_or(o, default)` (as a function value; otherwise `o ?? default`), `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
 - Functions that may find no value return an `Option` instead of raising.
@@ -4111,13 +4404,37 @@ module Api {
   ```
 
   The bounds are included, and an `Option` of these types is checked when
-  there is a value. Only `Json.decode` checks: building a struct, its
-  defaults and `Json.encode` do not. As for a wrong type, the first error
-  ends the reading.
+  there is a value. Only reading checks (`Json.decode`, and
+  `Json.decode_texts` below): building a struct, its defaults and
+  `Json.encode` do not. As for a wrong type, the first error ends the
+  reading of `Json.decode`.
+- `Json.decode_texts<T>(fields)` reads a struct from a `map<string,
+  list<string>>`, the texts an HTML form or a query string gives by name, and
+  converts each to its field's type (`"3"` to `3`). The fields are strings,
+  numbers, `bool`, `Date`, `DateTime` and atom literals, or an `Option` or a
+  list of one. A list takes all the texts of its name, another field the
+  last. An empty text is `#none` for an `Option` and a missing value for the
+  others but `string`; a missing `bool` is `false` (a box that is not
+  ticked), also with a default. The error has a message for every wrong
+  field, by its name: `{"quantity": "must be a whole number", "item": "is
+  required"}`. The checks of `@Json.min(...)` and the like hold too: `must
+  be a number of at least 18`, `must have a length of at least 1`. A
+  `T: json` with a field of another type raises.
+
+  ```potion
+  struct Search(text: string, page: int = 1, sold_out: bool);
+
+  module Searches {
+      export function read(fields: map<string, list<string>>): Result<Search, map<string, string>> {
+          return Json.decode_texts<Search>(fields);    // {"text": ["tea"], "page": ["2"]}
+      }
+  }
+  ```
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:
-  `Cat | Dog` (two objects) and `#open | string` (two strings) are errors.
+  `#open | string` (two strings) is an error. Several structs (all objects)
+  need tags, see [below](#several-structs-in-json).
 - No JSON form, an error at the call: `atom` (reading would create atoms;
   use atom literals), `bytes`, tuples (use a struct), `Option<Option<T>>`,
   `Duration`, maps with keys that are not strings, functions, `pid`,
@@ -4134,6 +4451,39 @@ module Api {
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
   types without maps, `Json`, `Date` and `DateTime`.
+
+#### Several structs in JSON
+
+```potion
+struct Say(text: string): Json.Tagged<#say>;
+struct Quit(): Json.Tagged<#quit>;
+
+module Chat {
+    export type Msg = Say | Quit;
+
+    export function read(text: string): Result<Msg, string> -> Json.decode<Msg>(text);
+
+    export function hello(): string -> Json.encode(Say("hi"));    // {"type":"say","text":"hi"}
+}
+```
+
+- `Json.Tagged<#say>`, listed like any [interface](#interfaces), gives a
+  struct a tag. The tag is written before the fields, always, also when
+  the struct is alone, in a list or in a field: `{"type":"quit"}`.
+- Reading such a struct needs its tag, also for `Json.decode<Say>`. It may
+  stand anywhere in the object. A union of structs is read by it, with or
+  without a name (`Json.decode<Say | Quit>(text)`). Other members of the
+  union follow the usual rule: `Say | Quit | int | #null` is fine.
+- The key is `type`, or the second argument: `Json.Tagged<#say, #kind>`
+  writes `{"kind":"say",...}`.
+- A missing or another tag is an error at its place: `message.type:
+  expected "quit" or "say", found "Sya"`.
+- Errors when compiling: a tag or a key that is not one atom literal
+  (`Json.Tagged<atom>`), a field whose JSON key is the tag's, and, where a
+  union is read or written, a struct without a tag, two with the same tag,
+  and tags under different keys.
+- The tag is not a field: `say.type` does not exist, and
+  `Json.decode_texts<Say>` neither needs nor checks it.
 
 ### Streams
 
@@ -4191,8 +4541,8 @@ module Numbers {
   and `{x in s -> [k]: v}` run the whole stream and give a list or a map.
 - Like a function value, a stream cannot be compared with `==`, nor be in
   a union with a function type (`stream<T> | #none` is fine); a pattern
-  can only give it a name. It is not usable in pure functions or in
-  `extern` declarations yet. A stream thrown away as a statement
+  can only give it a name. [Pure functions](pure-functions.md#streams)
+  can use streams; `extern` declarations cannot yet. A stream thrown away as a statement
   (`Stream.map(s, f);`) gets a warning: nothing runs. In a server's state
   it counts as a function value for live updates.
 - A stream is an [`Iterable<T>`](#iterable), like a list and any struct
@@ -4266,6 +4616,14 @@ is a query that is not checked against that schema. An `extern sql { ...
 files do not make, such as an extension's: `function similarity(a:
 string, b: string): float;`, `type geometry;`.
 
+### HTML
+
+`html"<b>${name}</b>"` is a page or a part of one, a value of type `Html`:
+`html` is a sigil as well. Its tags are checked when the program is built,
+and each `${...}` is escaped for the place it is in (text, an attribute, a
+URL). `html"""..."""` may have `"` in it. `Html.to_string(page)` gives the
+text. See [HTML](html.md).
+
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so
 that they have a place in the source (go to definition lands there).
@@ -4275,9 +4633,10 @@ pid<T>, message: T): void;` and `export native function self<T>(): pid<T>
 receives T;`. They are called by their bare names, and a module's own
 function of the same name replaces them in that module. The built-in
 sigils are declared there too, with the types of their literals: `export
-native sigil r: regex;` and `export native sigil sql: Sql;`. It is only a
+native sigil r: regex;`, `export native sigil sql: Sql;` and `export
+native sigil html: Html;`. It is only a
 place for the documentation that hover shows and for go to definition: how
-`r"..."` and `sql"..."` are written, checked and compiled stays the
+these literals are written, checked and compiled stays the
 compiler's. There are only the built-in sigils: `sigil` is a word only
 after `native`, so it stays usable as a name, and a declaration with it
 anywhere but in `Core` is an error.

@@ -1,0 +1,34 @@
+struct User(name: string, visits: int | #none = #none);
+
+module Main {
+    function next(port: int | #none): int {
+        if (port == #none) {
+            return 80;
+        }
+        return port + 1;
+    }
+
+    function visit(guest: User): User {
+        let user = guest;
+        user.visits ??= 0;
+        user.visits += 1;
+        return user;
+    }
+
+    function is_cheap(price: int | #none): bool -> price != #none && price < 30;
+
+    function twice(n: #idle | #busy | int): int {
+        return match (n) {
+            #idle | #busy -> 0,
+            n -> n * 2,
+        };
+    }
+
+    export function main() {
+        IO.println("next: ${next(#none)}, ${next(4000)}");
+        const ada = visit(visit(User("Ada")));
+        IO.println("${ada.name} came ${ada.visits ?? 0} times");
+        IO.println("cheap: ${is_cheap(25)}, ${is_cheap(#none)}");
+        IO.println("twice: ${twice(#busy)}, ${twice(21)}");
+    }
+}

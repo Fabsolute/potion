@@ -1,0 +1,60 @@
+// HTML: `html"..."` is a page or a part of one, a value of type `Html`. The
+// tags are checked when the program is built, and each `${...}` is escaped
+// for the place it is in. With `"""` the text may have `"` in it.
+
+struct Tea(id: int, name: string, price: float, sold_out: bool = false);
+
+module Pages {
+    // A `Html` goes into another one as it is.
+    export function layout(title: string, body: Html): Html -> html"""
+        <!doctype html>
+        <html lang="en">
+          <head><meta charset="utf-8"><title>${title}</title></head>
+          <body>
+            <h1>${title}</h1>
+            ${body}
+          </body>
+        </html>
+        """;
+
+    // `disabled=${...}` without quotes: `true` writes the attribute, `false`
+    // and `#none` leave it out. In a URL a value is percent-encoded.
+    function row(tea: Tea): Html -> html"""
+        <li class="tea ${tea.sold_out ? #gone : #there}">
+          <a href="/teas/${tea.id}?name=${tea.name}">${tea.name}</a> ${tea.price} EUR
+          <button data-id="${tea.id}" disabled=${tea.sold_out}>Buy</button>
+        </li>
+        """;
+
+    // A list of parts, and a part that may be missing: `#none` writes
+    // nothing.
+    export function shop(teas: list<Tea>, message: Option<string>): Html {
+        return layout("Tea & more", html"""
+            ${match (message) {
+                Ok(text) -> html"<p>${text}</p>",
+                #none -> #none,
+            }}
+            ${teas == [] ? html"<p>No tea today.</p>" : #none}
+            <ul>${[tea in teas -> row(tea)]}</ul>
+            """);
+    }
+
+    // The start of a URL may be a path, or `http`, `https`, `mailto` or
+    // `tel`: a `javascript:` one becomes `about:invalid`.
+    export function link(url: string, text: string): string {
+        return Html.to_string(html"<a href=${url}>${text}</a>");
+    }
+
+    // Text that is HTML already, which no user wrote.
+    export function signature(): string {
+        return Html.to_string(html"<footer>${Html.raw("<i>The tea shop</i>")}</footer>");
+    }
+
+    export function main(): void {
+        const teas = [Tea(1, "Earl Grey", 4.5), Tea(2, "<b>\"Green\"</b> & more", 3.0, sold_out: true)];
+        IO.println(Html.to_string(shop(teas, Ok("Welcome, <Ada>!"))));
+        IO.println(link("https://example.com/?a=1&b=2", "fine"));
+        IO.println(link("javascript:alert(1)", "not fine"));
+        IO.println(signature());
+    }
+}

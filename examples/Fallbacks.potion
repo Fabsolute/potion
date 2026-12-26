@@ -1,0 +1,63 @@
+// `a ?? b`: the value of `a`, or `b` when `a` has none.
+// Run: potion run examples/Fallbacks.potion demo
+
+module Fallbacks {
+    // On the left an `Option`, a `Result`, or a type with `#none`. With an
+    // `Ok(...)` in it, the value inside is taken out.
+    export function port(settings: map<string, string>): int {
+        const text = Map.get(settings, "port") ?? "8080";
+        return Int.parse(text) ?? 80;
+    }
+
+    // Right-associative: the first one there is.
+    export function name(user: map<string, string>): string {
+        return Map.get(user, "nick") ?? Map.get(user, "name") ?? "guest";
+    }
+
+    // `int | #none`: only `#none` counts as no value, not `0` or `false`.
+    // It works in pure functions too.
+    export pure function limit(n: int | #none): int -> n ?? 100;
+
+    // The right side runs only when it is needed, and may be `raise "..."`.
+    export function price(prices: map<string, float>, drink: string): float {
+        return Map.get(prices, drink) ?? raise "we have no ${drink}";
+    }
+
+    // With `try`, an error raised is no value either.
+    export function price_or_zero(prices: map<string, float>, drink: string): float {
+        return try price(prices, drink) ?? 0.0;
+    }
+
+    // When the right side is an `Option` itself, the result is one too.
+    export function find(id: int): Option<string> {
+        return in_cache(id) ?? in_shop(id);
+    }
+
+    function in_cache(id: int): Option<string> -> id == 1 ? Ok("tea") : #none;
+
+    function in_shop(id: int): Option<string> -> id == 2 ? Ok("coffee") : #none;
+
+    // It binds tighter than comparisons and looser than `|>`. Arithmetic
+    // after it needs parentheses.
+    export function total(text: string): string {
+        const free = Int.parse(text) ?? 0 >= 50;
+        const sum = (text |> String.trim() |> Int.parse() ?? 0) + 5;
+        return free ? "free delivery" : "${sum} with delivery, code ${discount(sum) ?? "none"}";
+    }
+
+    function discount(sum: int): string | #none -> sum > 30 ? "TEA10" : #none;
+
+    export function demo(): list<string> {
+        const prices = {"tea": 2.5};
+        return [
+            "port ${port({"port": "4000"})}, ${port({"port": "x"})}, ${port({})}",
+            "${name({"name": "Ada", "nick": "ace"})}, ${name({"name": "Ada"})}, ${name({})}",
+            "limit ${limit(#none)}, ${limit(0)}",
+            "tea ${price(prices, "tea")}, cola ${price_or_zero(prices, "cola")}",
+            "found ${find(2) ?? "nothing"}, ${find(3) ?? "nothing"}",
+            total("60"),
+            total("40"),
+            total("x"),
+        ];
+    }
+}

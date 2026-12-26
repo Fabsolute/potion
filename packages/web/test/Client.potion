@@ -17,7 +17,7 @@ extern module erlang {
 /// Things, kept nowhere: each request is answered from what it says.
 struct Things(): Controller {
     export function index(c: Things, req: Request): Http.Reply {
-        return Http.json({"q": Option.unwrap_or(Map.get(req.query, "q"), ""), "agent": Option.unwrap_or(Http.header(req, "X-Agent"), "")});
+        return Http.json({"q": Map.get(req.query, "q") ?? "", "agent": Http.header(req, "X-Agent") ?? ""});
     }
 
     export function show(c: Things, id: string, req: Request): Http.Reply {
@@ -41,6 +41,9 @@ struct Things(): Controller {
 }
 
 struct Thing(name: string, size: int = 1);
+
+/// What a form in the tests sends.
+struct Sent(name: string, size: int, tag: list<string>, note: Option<string>);
 
 /// Items, routed by the annotations of their functions (`Router.of`).
 struct Items(prefix: string) {
@@ -89,8 +92,19 @@ module Client {
         return List.contains(headers, (erlang.binary_to_list(name), erlang.binary_to_list(value)));
     }
 
+    /// How many headers of that name a response has.
+    export function count(r: (int, string, list<unknown>), name: string): int {
+        const (_, _, headers) = r;
+        const wanted = erlang.binary_to_list(name);
+        return List.length([h in headers if match (h) {
+            (n, _) -> n == wanted,
+            _ -> false
+        }
+        -> h]);
+    }
+
     /// Sends a request to `localhost:port`: its status, body and headers.
-    export function send(method: string, port: int, path: string, body: string = "", headers: list<(string, string)> = []): (int, string, list<unknown>) {
+    export function send(method: string, port: int, path: string, body: string = "", headers: list<(string, string)> = [], type: string = "application/json"): (int, string, list<unknown>) {
         application.ensure_all_started(#inets);
         const url = erlang.binary_to_list("http://localhost:${port}${path}");
         const sent = List.map(headers, (h) => match (h) {
@@ -107,9 +121,9 @@ module Client {
         };
         const request = match (verb) {
             #get | #delete | #options -> (url, sent),
-            _ -> (url, sent, erlang.binary_to_list("application/json"), body),
+            _ -> (url, sent, erlang.binary_to_list(type), body),
         };
-        return match (httpc.request(verb, request, [], [(#body_format, #binary)])) {
+        return match (httpc.request(verb, request, [(#autoredirect, false)], [(#body_format, #binary)])) {
             (#ok, ((_, status: int, _), received: list<unknown>, text: string)) -> (status, text, received),
             other -> raise "no response",
         };

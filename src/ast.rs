@@ -782,6 +782,10 @@ pub struct TestBlock {
     pub span: crate::error::Span,
 }
 
+/// The lib's interface that gives a struct its tag in JSON (`struct
+/// Say(text: string): Json.Tagged<#say>;`).
+pub const JSON_TAGGED: &str = "Json.Tagged";
+
 /// What an `interface` declares besides its functions.
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {
@@ -1345,6 +1349,9 @@ pub enum Stmt {
         cond: Expr,
         then_body: Vec<Stmt>,
         else_body: Option<Vec<Stmt>>,
+        /// Written `port ??= 80;`: `cond` is `port == #none`, and
+        /// `then_body` assigns.
+        fill: bool,
         span: Span,
     },
     /// `if (const (#ok, x) = value) { ... } else { ... }`: the first block
@@ -1404,6 +1411,23 @@ impl Stmt {
             | Stmt::Continue { span, .. }
             | Stmt::While { span, .. }
             | Stmt::Expr { span, .. } => *span,
+        }
+    }
+
+    pub fn span_mut(&mut self) -> &mut Span {
+        match self {
+            Stmt::Let { span, .. }
+            | Stmt::LetPattern { span, .. }
+            | Stmt::Assert { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::IfLet { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::Defer { span, .. }
+            | Stmt::Break { span, .. }
+            | Stmt::Continue { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::Expr { span, .. } => span,
         }
     }
 }
@@ -1499,6 +1523,25 @@ pub enum SqlPiece {
     /// by the type checker for a parameter: how its value is sent (a
     /// struct's `SqlValue` is known there only).
     Value { value: Expr, at: Span, merge: bool, conv: Option<crate::sql::Conv> },
+}
+
+/// `html"<b>${name}</b>"` (see [`crate::html`]).
+#[derive(Debug, Clone)]
+pub struct HtmlLit {
+    pub pieces: Vec<HtmlPiece>,
+    /// Set by [`crate::html::check`]: then a text comes before, between and
+    /// after the values, maybe an empty one.
+    pub checked: bool,
+}
+
+/// A part of a [`HtmlLit`].
+#[derive(Debug, Clone)]
+pub enum HtmlPiece {
+    /// Text, and where each of its characters is in the source.
+    Text(String, Vec<Span>),
+    /// `${value}`, `at` the `${`. `place` is set by [`crate::html::check`];
+    /// the type checker makes `value` a call that writes it there.
+    Value { value: Expr, at: Span, place: Option<crate::html::Place> },
 }
 
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
@@ -1801,6 +1844,9 @@ pub struct Lambda {
     pub expr_body: bool,
 }
 
+/// The name the value of `a` has in the `match` that `a ?? b` becomes.
+pub const DEFAULT_VALUE: &str = "value@";
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(String),
@@ -1824,6 +1870,8 @@ pub enum ExprKind {
     Regex(String, String),
     /// `sql"..."`: a value of type `Sql`.
     Sql(SqlLit),
+    /// `html"..."`: a value of type `Html`.
+    Html(HtmlLit),
     /// `[a, b, c]`
     List(Vec<Expr>),
     /// `[a, b, ...tail]`: cons cells in front of `tail`, which is not copied.
@@ -1842,6 +1890,12 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// `prices.tea`: the same as `prices[#tea]`.
     Field(Box<Expr>, String),
+    /// `unchecked m[key]`, `unchecked m.a["b"]`: map reads (all of the
+    /// path) that need no check that the key is there. In `let {tea} =
+    /// unchecked m;` it is about the pattern. The type checker replaces it
+    /// by what it holds. `true`: it is an error if there is no map read in
+    /// it (`false` for a part of the path of `unchecked user.cups[k] += 1;`).
+    Unchecked(Box<Expr>, bool),
     /// Implicit `int` -> `float` conversion, inserted by the type checker where a
     /// `float` is expected and an `int` is given (`Geometry.area(3, 4)`).
     /// Integer literals are converted in place instead (`3` becomes `3.0`).
@@ -1862,6 +1916,9 @@ pub enum ExprKind {
     Match(Box<Expr>, Vec<MatchArm>),
     /// `c ? a : b`: `a` when `c` is true, otherwise `b`.
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `a ?? b`: the value of `a`, or `b` when `a` has none (`#none`, an
+    /// error). The type checker makes it a `match`.
+    Default(Box<Expr>, Box<Expr>),
     /// `value?`: the `T` of `(#ok, T)` (or `ok` for `#ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
@@ -2053,6 +2110,131 @@ pub struct Expr {
     pub ty: Option<Type>,
 }
 
+impl Lambda {
+    /// The variables around the lambda that its body reads, in the order of
+    /// their first use.
+    pub fn free(&self) -> Vec<String> {
+        #[derive(Default)]
+        struct Free {
+            bound: Vec<String>,
+            out: Vec<String>,
+        }
+        impl Free {
+            fn read(&mut self, name: &str) {
+                if !self.bound.iter().chain(&self.out).any(|b| b == name) {
+                    self.out.push(name.to_string());
+                }
+            }
+            fn bind(&mut self, p: &Pattern) {
+                p.keys().into_iter().for_each(|k| self.expr(k));
+                self.bound.extend(p.names().into_iter().map(|(n, _)| n.to_string()));
+            }
+            /// What `f` binds is forgotten after it.
+            fn scope(&mut self, f: impl FnOnce(&mut Self)) {
+                let n = self.bound.len();
+                f(self);
+                self.bound.truncate(n);
+            }
+            fn lambda(&mut self, l: &Lambda) {
+                self.scope(|s| {
+                    s.bound.extend(l.params.iter().map(|(n, _, _)| n.clone()));
+                    s.stmts(&l.body);
+                });
+            }
+            fn block(&mut self, body: &[Stmt]) {
+                self.scope(|s| s.stmts(body));
+            }
+            fn stmts(&mut self, body: &[Stmt]) {
+                for st in body {
+                    match st {
+                        Stmt::Let { name, value, .. } => {
+                            self.expr(value);
+                            self.bound.push(name.clone());
+                        }
+                        Stmt::LetPattern { pattern, value, else_body, .. } => {
+                            self.expr(value);
+                            else_body.iter().for_each(|b| self.block(b));
+                            self.bind(pattern);
+                        }
+                        Stmt::IfLet { pattern, value, then_body, else_body, .. } => {
+                            self.expr(value);
+                            self.scope(|s| {
+                                s.bind(pattern);
+                                s.stmts(then_body);
+                            });
+                            else_body.iter().for_each(|b| self.block(b));
+                        }
+                        Stmt::While { pattern, cond, body, init, step, .. } => self.scope(|s| {
+                            s.stmts(init);
+                            s.expr(cond);
+                            s.block(step);
+                            pattern.iter().for_each(|p| s.bind(p));
+                            s.stmts(body);
+                        }),
+                        Stmt::If { cond, then_body, else_body, .. } => {
+                            self.expr(cond);
+                            self.block(then_body);
+                            else_body.iter().for_each(|b| self.block(b));
+                        }
+                        Stmt::Assign { name, value, .. } => {
+                            self.expr(value);
+                            self.read(name);
+                        }
+                        st => {
+                            st.exprs().into_iter().for_each(|e| self.expr(e));
+                            if let Stmt::Defer { body, .. } = st {
+                                self.block(body);
+                            }
+                        }
+                    }
+                }
+            }
+            fn expr(&mut self, e: &Expr) {
+                match &e.kind {
+                    ExprKind::Var(n) | ExprKind::AsConst(n) => self.read(n),
+                    ExprKind::Lambda(l) => self.lambda(l),
+                    ExprKind::Match(value, arms) => {
+                        self.expr(value);
+                        for a in arms {
+                            self.scope(|s| {
+                                s.bind(&a.pattern);
+                                a.guard.iter().for_each(|g| s.expr(g));
+                                match &a.body {
+                                    ArmBody::Expr(e) => s.expr(e),
+                                    ArmBody::Block(b) => s.stmts(b),
+                                }
+                            });
+                        }
+                    }
+                    ExprKind::For(f) => self.scope(|s| {
+                        for src in &f.sources {
+                            s.expr(&src.from);
+                            src.to.iter().for_each(|t| s.expr(t));
+                            s.bind(&src.pattern);
+                        }
+                        f.filter.iter().for_each(|c| s.expr(c));
+                        match &f.body {
+                            ForBody::Each(b) => s.stmts(b),
+                            ForBody::List(v) => s.expr(v),
+                            ForBody::Map(k, v) => {
+                                s.expr(k);
+                                s.expr(v);
+                            }
+                        }
+                    }),
+                    _ => {
+                        e.children().into_iter().for_each(|c| self.expr(c));
+                        e.blocks().into_iter().for_each(|b| self.block(b));
+                    }
+                }
+            }
+        }
+        let mut free = Free::default();
+        free.lambda(self);
+        free.out
+    }
+}
+
 impl Expr {
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Expr { kind, span, ty: None }
@@ -2061,7 +2243,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -2078,6 +2260,14 @@ impl Expr {
                     SqlPiece::Text(..) => None,
                 })
                 .collect(),
+            ExprKind::Html(lit) => lit
+                .pieces
+                .iter()
+                .filter_map(|p| match p {
+                    HtmlPiece::Value { value, .. } => Some(value),
+                    HtmlPiece::Text(..) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter()
                 .flat_map(|s| std::iter::once(&s.value).chain(match &s.kind {
@@ -2088,6 +2278,7 @@ impl Expr {
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
+            ExprKind::Default(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs(),
@@ -2157,10 +2348,35 @@ impl Expr {
         }
     }
 
+    /// Whether it is `raise "..."`, which gives no value.
+    pub fn raises(&self) -> bool {
+        matches!(self.kind, ExprKind::Raise(_))
+    }
+
+    /// The code of a short expression as the program has it, to show in an
+    /// error message.
+    pub fn written(&self) -> Option<String> {
+        let list = |es: &[Expr]| es.iter().map(Expr::written).collect::<Option<Vec<_>>>().map(|es| es.join(", "));
+        Some(match &self.kind {
+            ExprKind::Var(n) | ExprKind::Int(n) | ExprKind::Float(n) => n.clone(),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Str(s) if !s.contains(['"', '\\', '\n']) => format!("\"{s}\""),
+            ExprKind::Atom(a) => format!("#{a}"),
+            ExprKind::Unary(UnOp::Neg, e) => format!("-{}", e.written()?),
+            ExprKind::List(es) => format!("[{}]", list(es)?),
+            ExprKind::Field(e, f) => format!("{}.{f}", e.written()?),
+            ExprKind::Unchecked(e, _) => format!("unchecked {}", e.written()?),
+            ExprKind::Index(e, k) => format!("{}[{}]", e.written()?, k.written()?),
+            ExprKind::Call(f, args) => format!("{f}({})", list(args)?),
+            ExprKind::RemoteCall(m, f, args) => format!("{m}.{f}({})", list(args)?),
+            _ => return None,
+        })
+    }
+
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()
@@ -2177,6 +2393,14 @@ impl Expr {
                     SqlPiece::Text(..) => None,
                 })
                 .collect(),
+            ExprKind::Html(lit) => lit
+                .pieces
+                .iter_mut()
+                .filter_map(|p| match p {
+                    HtmlPiece::Value { value, .. } => Some(value),
+                    HtmlPiece::Text(..) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter_mut()
                 .flat_map(|s| {
@@ -2190,6 +2414,7 @@ impl Expr {
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
+            ExprKind::Default(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs_mut(),
@@ -2267,6 +2492,18 @@ impl Stmt {
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Defer { .. } => vec![],
+        }
+    }
+
+    /// The nested blocks of the statement itself, without those in its
+    /// expressions.
+    pub fn own_blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match self {
+            Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => std::iter::once(then_body).chain(else_body).collect(),
+            Stmt::LetPattern { else_body: Some(b), .. } => vec![b],
+            Stmt::While { body, init, step, .. } => vec![init, body, step],
+            Stmt::Defer { body, .. } => vec![body],
+            _ => vec![],
         }
     }
 

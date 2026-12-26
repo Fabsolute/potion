@@ -126,9 +126,15 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
                 let (runner, code) = (runner.clone(), l.code.clone());
                 // Many at once: they wait for each other's slots.
                 (l, tokio::spawn(async move {
+                    // A busy machine may need more than a run's time: tries again.
+                    let mut tries = 3;
                     loop {
                         if let Ok(outcome) = runner.run(code.clone(), program::Job::Run, ()).await {
-                            return outcome;
+                            tries -= 1;
+                            let too_slow = outcome.error.as_deref().is_some_and(|e| e.starts_with("stopped: it ran for more than"));
+                            if !too_slow || tries == 0 {
+                                return outcome;
+                            }
                         }
                     }
                 }))

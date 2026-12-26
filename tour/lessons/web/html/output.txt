@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+  <head><title>Tea &amp; more</title></head>
+  <body>
+    
+<ul><li>Earl Grey: 45 kr</li><li>&lt;b&gt;Green&lt;/b&gt;: 30 kr</li></ul>
+  </body>
+</html>

@@ -1,0 +1,53 @@
+// Several structs in JSON: `Json.Tagged<#say>` gives a struct a tag, which is
+// written first (`"type":"say"`) and says which struct to read.
+// Run: potion run examples/JsonTagged.potion demo
+
+struct Say(text: string, to: Option<string> = #none): Json.Tagged<#say>;
+struct Typing(on: bool): Json.Tagged<#typing>;
+struct Quit(): Json.Tagged<#quit>;
+
+// Another key than `type`.
+struct Leaf(n: int): Json.Tagged<#leaf, #kind>;
+struct Fork(left: Leaf | Fork, right: Leaf | Fork): Json.Tagged<#fork, #kind>;
+
+module JsonTagged {
+    export type Msg = Say | Typing | Quit;
+    export type Tree = Leaf | Fork;
+
+    // Read in Rust: a pure function.
+    pure function read(text: string): Result<Msg, string> -> Json.decode<Msg>(text);
+
+    export function answer(text: string): string {
+        return match (read(text)) {
+            Ok(Say(text: said, to: #none)) -> "to all: ${said}",
+            Ok(Say(text: said, to: Ok(name))) -> "to ${name}: ${said}",
+            Ok(Typing(on)) -> on ? "typing" : "not typing",
+            Ok(Quit()) -> "bye",
+            Error(why) -> why,
+        };
+    }
+
+    function sum(t: Tree): int -> match (t) {
+        Leaf(n) -> n,
+        Fork(left, right) -> sum(left) + sum(right),
+    };
+
+    export function demo(): list<string> {
+        const messages: list<Msg> = [Say("hi"), Typing(on: true), Quit()];
+        const tree = Json.encode(Fork(Leaf(1), Fork(Leaf(2), Leaf(3))));
+        const total = match (Json.decode<Tree>(tree)) {
+            Ok(t) -> "${sum(t)}",
+            Error(why) -> why,
+        };
+        return [
+            Json.encode(messages),
+            answer("{\"type\": \"say\", \"text\": \"hello\", \"to\": \"Bo\"}"),
+            answer("{\"on\": false, \"type\": \"typing\"}"),
+            answer("{\"type\": \"quit\"}"),
+            answer("{\"type\": \"Sya\", \"text\": \"hello\"}"),
+            answer("{\"text\": \"hello\"}"),
+            tree,
+            total,
+        ];
+    }
+}

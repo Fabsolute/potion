@@ -1,0 +1,81 @@
+namespace Web;
+
+extern module crypto {
+    unchecked function strong_rand_bytes(n: int): bytes;
+    unchecked function mac(kind: atom, hash: atom, key: string, data: bytes): bytes;
+    unchecked function crypto_one_time_aead as seal(cipher: atom, key: bytes, iv: bytes, text: bytes, aad: string, encrypt: bool): (bytes, bytes);
+    unchecked function crypto_one_time_aead as open(cipher: atom, key: bytes, iv: bytes, text: bytes, aad: string, tag: bytes, encrypt: bool): bytes | #error;
+}
+
+extern module base64 {
+    unchecked function encode(data: bytes, options: map<atom, unknown>): string;
+    unchecked function decode(text: string, options: map<atom, unknown>): bytes;
+}
+
+/// A value of type `T` kept in the visitor's browser, encrypted, so that
+/// nobody can read or change it there:
+///
+///     SealedCookie<Cart>("cart", [Env.require("COOKIE_SECRET")])
+///
+/// The first of `secrets` seals and all of them open, so a new one goes in
+/// front and the old one goes away after `max_age`. A secret has at least 32
+/// characters, random ones (`openssl rand -base64 32`).
+///
+/// A cookie that was sent stays good until `max_age` is over: it cannot be
+/// taken back.
+struct SealedCookie<T>(name: string, secrets: list<string>, max_age: Duration = Duration(days: 14)) {
+    /// The value a request brings, or `#none`: no cookie, one that was
+    /// changed, one too old, or one of another type.
+    export function read<T: json>(c: SealedCookie<T>, req: Request): Option<T> {
+        const text = Http.cookie(req, c.name)?;
+        const Ok(data) = try base64.decode(text, {mode: #urlsafe, padding: false}) else {
+            return #none;
+        };
+        const bytes[1, bytes(salt, 16), bytes(tag, 16), ...sealed] = data else {
+            return #none;
+        };
+        for (const secret in checked(c)) {
+            const (key, iv) = keys(secret, c.name, salt);
+            const opened = crypto.open(#aes_256_gcm, key, iv, sealed, "", tag, false);
+            if (opened != #error) {
+                const bytes[u64(ends), ...json] = opened else {
+                    return #none;
+                };
+                if (ends < DateTime.now().unix_ms) {
+                    return #none;
+                }
+                return match (Json.decode<T>(Bytes.to_string(json)?)) {
+                    Ok(value) -> Ok(value),
+                    _ -> #none,
+                };
+            }
+        }
+        return #none;
+    }
+
+    /// The cookie that keeps `value`, for `response.with_cookie(...)`.
+    export function cookie<T: json>(c: SealedCookie<T>, value: T): Cookie {
+        const [secret, ..._] = checked(c) else {
+            raise "the cookie `${c.name}` has no secret";
+        };
+        const salt = crypto.strong_rand_bytes(16);
+        const (key, iv) = keys(secret, c.name, salt);
+        const ends = DateTime.now().add(c.max_age).unix_ms;
+        const (sealed, tag) = crypto.seal(#aes_256_gcm, key, iv, bytes[u64(ends), ...String.to_bytes(Json.encode(value))], "", true);
+        const text = base64.encode(bytes[1, ...salt, ...tag, ...sealed], {mode: #urlsafe, padding: false});
+        return Cookie(c.name, text, max_age: Ok(c.max_age));
+    }
+
+    // A key of its own for each cookie, so that no nonce is used twice.
+    function keys(secret: string, name: string, salt: bytes): (bytes, bytes) {
+        const mac = crypto.mac(#hmac, #sha512, secret, bytes["potion_web sealed cookie 1", 0, ...salt, ...String.to_bytes(name)]);
+        return (Bytes.slice(mac, 0, 32), Bytes.slice(mac, 32, 12));
+    }
+
+    function checked<T>(c: SealedCookie<T>): list<string> {
+        if (c.secrets == [] || List.any(c.secrets, (s) => String.length(s) < 32)) {
+            raise "the cookie `${c.name}` needs a secret of at least 32 characters";
+        }
+        return c.secrets;
+    }
+}

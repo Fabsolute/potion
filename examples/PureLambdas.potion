@@ -1,0 +1,76 @@
+// Lambdas and functions as values in pure functions. A lambda written in a
+// pure function runs in Rust with it, so it may only call pure code.
+
+struct Rule(name: string, test: (int) => bool);
+
+module PureLambdas {
+    // The lib's list functions, with a lambda that uses `percent` from
+    // around it.
+    export pure function discounted(prices: list<int>, percent: int): list<int> {
+        return List.map(prices, (price) => price - price * percent / 100);
+    }
+
+    export pure function total_over(prices: list<int>, limit: int): int {
+        return prices
+            |> List.filter((price) => price > limit)
+            |> List.reduce(0, (sum, price) => sum + price);
+    }
+
+    // A function that takes a function. Called from a pure function it runs
+    // in Rust; ordinary code, Erlang and Elixir run it on the BEAM, with any
+    // function.
+    export pure function count_if(xs: list<int>, test: (int) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    // Fixed types on the outside: this one is native for every caller.
+    export pure function count_even(xs: list<int>): int -> count_if(xs, is_even);
+
+    pure function is_even(x: int): bool -> x % 2 == 0;
+
+    // A function that makes a function, and one that joins two.
+    pure function multiply_by(by: int): (int) => int -> (x) => x * by;
+
+    pure function then(f: (int) => int, g: (int) => int): (int) => int -> (x) => g(f(x));
+
+    export pure function shares(xs: list<int>): list<string> {
+        const share = then(multiply_by(3), (x) => x + 1);
+        return xs |> List.map(share) |> List.map(Int.to_string);
+    }
+
+    // Functions in a struct and in a list.
+    export pure function broken(n: int): list<string> {
+        const rules = [
+            Rule("positive", (x) => x > 0),
+            Rule("even", is_even),
+            Rule("small", (x) => x < 100),
+        ];
+        return [rule in rules if !rule.test(n) -> rule.name];
+    }
+
+    // `?` and `return` leave the lambda. Past 64 bits, the function goes on
+    // on the BEAM, as every pure function with `int` does.
+    export pure function powers(texts: list<string>): list<Option<int>> {
+        return List.map(texts, (text): Option<int> => {
+            let n = Int.parse(text)?;
+            for (const _ in 1..5) {
+                n *= n;
+            }
+            return Ok(n);
+        });
+    }
+
+    // An ordinary function may give `count_if` a lambda that is not pure.
+    export function noisy(xs: list<int>): int {
+        return count_if(xs, (x) => {
+            IO.println("looking at ${x}");
+            return x > 1;
+        });
+    }
+}

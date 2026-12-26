@@ -1,0 +1,67 @@
+use Web;
+
+/// The pages: functions that give `Html`.
+module Pages {
+    /// Around every page.
+    function layout(title: string, body: Html): Html -> html"""
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${title}</title>
+          </head>
+          <body>
+            <h1>${title}</h1>
+            ${body}
+          </body>
+        </html>
+        """;
+
+    export function orders(orders: list<Order>): Html -> layout("Orders", html"""
+        ${orders == [] ? html"<p>No orders yet.</p>" : #none}
+        <ul>${[o in orders -> row(o)]}</ul>
+        <p><a href="/orders/new">New order</a></p>
+        """);
+
+    function row(o: Order): Html -> html"""<li><a href="/orders/${o.id}">${o.quantity} × ${o.item}</a></li>""";
+
+    export function order(o: Order): Html -> layout("Order ${o.id}", html"""
+        <p>${o.quantity} × ${o.item}, ${o.size}${o.gift ? ", a gift" : #none}</p>
+        ${match (o.note) {
+            Ok(note) -> html"<blockquote>${note}</blockquote>",
+            #none -> #none,
+        }}
+        <form method="post" action="/orders/${o.id}/delete"><button>Delete</button></form>
+        <p><a href="/orders">All orders</a></p>
+        """);
+
+    /// The form, empty or as it was sent.
+    export function new_order(form: Form = Form()): Html -> layout("New order", html"""
+        ${problem(form, "")}
+        <form method="post" action="/orders">
+          <p><label>Item <input name="item" value="${form.value("item")}" required></label> ${problem(form, "item")}</p>
+          <p><label>Quantity <input name="quantity" type="number" value="${form.value("quantity")}"></label> ${problem(form, "quantity")}</p>
+          <p><label>Size <select name="size">${[size in ["small", "large"] -> option(form, size)]}</select></label> ${problem(form, "size")}</p>
+          <p><label><input name="gift" type="checkbox" checked=${form.value("gift") == "on"}> A gift</label> ${problem(form, "gift")}</p>
+          <p><label>Note <textarea name="note">${form.value("note")}</textarea></label> ${problem(form, "note")}</p>
+          <button>Save</button>
+        </form>
+        """);
+
+    function option(form: Form, size: string): Html {
+        return html"<option value=${size} selected=${form.value("size") == size}>${size}</option>";
+    }
+
+    function problem(form: Form, name: string): Html | #none {
+        return match (form.error(name)) {
+            Ok(why) -> html"<strong>${why}</strong>",
+            #none -> #none,
+        };
+    }
+
+    export function error(e: HttpError): Html -> layout("Error ${e.status}", html"""
+        <p>${e.message}</p>
+        <p><a href="/orders">All orders</a></p>
+        """);
+}

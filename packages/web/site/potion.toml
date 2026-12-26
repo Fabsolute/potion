@@ -1,0 +1,14 @@
+# A site on potion_web: pages written with html"...", a form that keeps what
+# was typed when something is wrong, and an error page.
+# Run: cd packages/web/site && potion start
+# then open http://localhost:4000/orders
+
+[project]
+name = "orders_site"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_web = { path = ".." }
