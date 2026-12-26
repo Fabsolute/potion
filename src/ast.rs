@@ -670,6 +670,8 @@ pub struct Annotation {
     pub type_args: Vec<Type>,
     pub args: Vec<Expr>,
     pub span: Span,
+    /// Where the function or field it goes on is.
+    pub on: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -1210,9 +1212,10 @@ impl SqlTypeDecl {
 }
 
 /// The private pure function that holds the Potion body of `extern rust`
-/// function `function` of block `block` in each module that calls it.
-pub fn extern_body_name(block: &str, function: &str) -> String {
-    format!("{EXTERN_BODY_PREFIX}{block}__{function}")
+/// function `function` (with `params` parameters) of block `block` in each
+/// module that calls it.
+pub fn extern_body_name(block: &str, function: &str, params: usize) -> String {
+    crate::arity::named(&format!("{EXTERN_BODY_PREFIX}{block}__{function}"), params)
 }
 
 pub const EXTERN_BODY_PREFIX: &str = "rust_body__";

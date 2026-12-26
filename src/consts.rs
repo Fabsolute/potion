@@ -25,6 +25,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 
+use crate::arity;
 use crate::ast::*;
 use crate::error::{CompileError, Span};
 use crate::parser::const_name;
@@ -370,7 +371,7 @@ fn check_names(module: &Module) -> Result<()> {
         if module.consts[..i].iter().any(|p| p.name == c.name) {
             return Err(CompileError::new(format!("constant `{}` is declared twice", c.name), c.span));
         }
-        let other = if module.functions.iter().chain(&module.natives).any(|f| f.name == c.name) {
+        let other = if module.functions.iter().chain(&module.natives).any(|f| arity::plain(&f.name) == c.name) {
             "a function"
         } else if module.patterns.iter().any(|p| p.name == c.name) {
             "a pattern"
@@ -457,7 +458,7 @@ impl Folder<'_> {
         let short = home.short_name().to_string();
         let Some(c) = home.consts.iter().find(|c| c.name == name) else {
             // (Of anything else, `App.DB` may be a supervisor's child.)
-            if home.is_module() && !home.functions.iter().any(|f| f.name == name) && !home.patterns.iter().any(|p| p.name == name) && !home.private_structs.iter().any(|s| s == name) {
+            if home.is_module() && !home.functions.iter().any(|f| arity::plain(&f.name) == name) && !home.patterns.iter().any(|p| p.name == name) && !home.private_structs.iter().any(|s| s == name) {
                 return failed(format!("module `{short}` has no constant `{name}`{}", known(&home, home.name != from.name)), span);
             }
             return Ok(None);
@@ -652,7 +653,7 @@ impl Folder<'_> {
                     _ => return not_constant("a constant's value cannot read a part of a value: give the part a constant of its own", span),
                 },
             },
-            ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) && !from.functions.iter().any(|f| f.name == *name) => self.structure(from, name, args)?,
+            ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) && !from.functions.iter().any(|f| arity::plain(&f.name) == name) => self.structure(from, name, args)?,
             ExprKind::RemoteCall(m, f, args) if upper(f) => self.structure(from, &format!("{m}.{f}"), args)?,
             ExprKind::Call(name, _) => return call(name),
             ExprKind::RemoteCall(m, f, _) => return call(&format!("{m}.{f}")),

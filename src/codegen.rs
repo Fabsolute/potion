@@ -2468,7 +2468,7 @@ fn not_loaded(l: usize, module: &str) -> String {
 
 /// Quotes an atom (Erlang term syntax).
 pub fn atom(name: &str) -> String {
-    let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
+    let escaped = crate::arity::beam(name).replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
 }
 

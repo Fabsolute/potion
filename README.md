@@ -111,6 +111,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Interpolation.potion](examples/Interpolation.potion) | `"Hello ${name}"`: numbers, atoms, `?` and calls inside, a struct's own `to_string`, `??` first, `\${` |
 | [examples/Recursive.potion](examples/Recursive.potion) | Recursive types: a JSON value, a generic tree, `pid<Msg>` inside `Msg`, a folder of items |
 | [examples/Arguments.potion](examples/Arguments.potion) | default parameter values (`greeting: string = "Hello"`) and named arguments (`greet("Ada", punctuation: "?")`), in pipes, as function values, on structs and servers |
+| [examples/SameNames.potion](examples/SameNames.potion) | functions of one name, told apart by their number of arguments: `factorial(n)` and a private `factorial(n, acc)`, in structs, servers, pure functions and extern blocks |
 | [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> #zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
 | [examples/Dates.potion](examples/Dates.potion) | `Date`, `DateTime` and `Duration`: parsing, adding days and durations, offsets, comparing |
 | [examples/Interfaces.potion](examples/Interfaces.potion) | Interfaces: `interface Shape for T { ... }`, structs that implement them (`struct Circle(...): Shape`), default bodies, `list<Shape>`, `Shape.describe` as a value, `match` on struct types, generic `Bag<Item>` |

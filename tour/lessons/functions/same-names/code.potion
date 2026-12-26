@@ -1,0 +1,22 @@
+module Main {
+    function factorial(n: int): int -> factorial(n, 1);
+
+    function factorial(n: int, acc: int): int {
+        if (n <= 1) {
+            return acc;
+        }
+        return factorial(n - 1, acc * n);
+    }
+
+    function area(side: int): int -> area(side, side);
+    function area(width: int, height: int): int -> width * height;
+
+    export function main(): (int, list<int>, int, int) {
+        return (
+            factorial(5),
+            List.map([1, 2, 3], factorial),
+            area(4),
+            area(4, 5),
+        );
+    }
+}

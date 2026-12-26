@@ -128,7 +128,7 @@ pub fn resolve(
         }
         ext
     };
-    let locals: Vec<String> = me.functions.iter().map(|f| f.name.clone()).collect();
+    let locals: Vec<String> = me.functions.iter().map(|f| crate::arity::plain(&f.name).to_string()).collect();
     for f in &mut module.functions {
         for s in &mut f.body {
             stmt(s, &locals, &mut fix);

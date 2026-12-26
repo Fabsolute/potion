@@ -1,0 +1,64 @@
+// Functions of one name that take different numbers of arguments are
+// different functions: `factorial/1` and `factorial/2`.
+// Run: potion run examples/SameNames.potion demo
+
+extern module erlang {
+    function integer_to_binary(n: int): string;
+    function integer_to_binary(n: int, base: int): string;
+}
+
+struct Money(cents: int) {
+    // `price.plus(tip)` and `price.plus(tip, tax)`.
+    export function plus(a: Money, b: Money): Money -> Money(a.cents + b.cents);
+    export function plus(a: Money, b: Money, c: Money): Money -> a.plus(b).plus(c);
+}
+
+server Shelf(items: map<string, int> = {}) {
+    export cast add(state: Shelf, name: string): Shelf -> add(state, name, 1);
+
+    export cast add(state: Shelf, name: string, n: int): Shelf {
+        return {...state, items: {...state.items, [name]: count(state, name) + n}};
+    }
+
+    export call count(state: Shelf): int -> List.sum(Map.values(state.items));
+    export call count(state: Shelf, name: string): int -> Map.get(state.items, name) ?? 0;
+}
+
+module SameNames {
+    // The one with one parameter is for everyone; the other, with what is
+    // multiplied so far, stays in this module.
+    export function factorial(n: int): int -> factorial(n, 1);
+
+    function factorial(n: int, acc: int): int {
+        if (n <= 1) {
+            return acc;
+        }
+        return factorial(n - 1, acc * n);
+    }
+
+    // The number of arguments picks the function first, then their types
+    // pick the definition.
+    function show(n: int): string -> "the number ${n}";
+    function show(s: string): string -> "the text ${s}";
+    function show(name: string, n: int): string -> "${name}: ${show(n)}";
+
+    // Natively too.
+    pure function area(side: float): float -> area(side, side);
+    pure function area(width: float, height: float): float -> width * height;
+
+    export function demo(): (int, list<int>, list<string>, (float, float), int, (int, int), (string, string)) {
+        const shelf = Shelf.start();
+        shelf.add("tea");
+        shelf.add("cup", 4);
+        return (
+            factorial(5),
+            // As a value: the one the expected function type fits.
+            List.map([1, 2, 3], factorial),
+            [show(1), show("tea"), "cups" |> show(2)],
+            (area(3), area(3, 4)),
+            Money(500).plus(Money(50), Money(25)).cents,
+            (shelf.count(), shelf.count("cup")),
+            (erlang.integer_to_binary(255), erlang.integer_to_binary(255, 16)),
+        );
+    }
+}

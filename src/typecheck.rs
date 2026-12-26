@@ -55,6 +55,10 @@ pub struct Sig {
     pub json_keys: Vec<(String, String)>,
     /// On the same entry: what `@Json.min(18)` and the like check.
     pub json_rules: Vec<JsonRule>,
+    /// On the entry of a name that several functions have: for each, its own
+    /// name (another entry) and the fewest and most arguments it takes, the
+    /// server's state among them. (The rest of the entry is the first one's.)
+    pub arities: Vec<(String, (usize, usize))>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -483,50 +487,134 @@ fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotat
     module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
 }
 
+impl Sig {
+    /// The fewest and the most arguments it takes.
+    fn takes(&self) -> (usize, usize) {
+        (self.params.len() - self.defaults.iter().filter(|d| d.is_some()).count(), self.params.len())
+    }
+}
+
+/// The name of the function `f` of `iface` that takes `given` arguments, when
+/// it has several `f`s. `shown` is what the call says; `hidden` arguments are
+/// the compiler's (a server's state), so messages do not count them.
+fn pick(iface: &Interface, f: &str, shown: &str, given: usize, hidden: usize, outside: bool, span: Span) -> Result<Option<String>> {
+    let Some(sig) = iface.get(f).filter(|s| !s.arities.is_empty()) else { return Ok(None) };
+    if let Some((name, _)) = sig.arities.iter().find(|(_, (least, most))| (*least..=*most).contains(&given)) {
+        return Ok(Some(name.clone()));
+    }
+    let open: Vec<(usize, usize)> = sig.arities.iter().filter(|(n, _)| !outside || !sig.exported || iface[n].exported).map(|(_, r)| (r.0.saturating_sub(hidden), r.1.saturating_sub(hidden))).collect();
+    let word = if open.iter().all(|r| *r == (1, 1)) { "argument" } else { "arguments" };
+    Err(CompileError::new(format!("`{shown}` takes {} {word}, not {}", crate::arity::numbers(open), given - hidden), span))
+}
+
+/// As [`pick`], for `f` as a value where a function type with `wanted`
+/// parameters is expected (`None`: none is). The first `hidden` arguments
+/// are given already.
+fn pick_value(iface: &Interface, f: &str, shown: &str, wanted: Option<usize>, hidden: usize, outside: bool, span: Span) -> Result<Option<String>> {
+    let Some(sig) = iface.get(f).filter(|s| !s.arities.is_empty()) else { return Ok(None) };
+    if sig.arities.len() == 1 {
+        return Ok(Some(sig.arities[0].0.clone()));
+    }
+    let Some(wanted) = wanted else {
+        let ranges = sig.arities.iter().map(|(_, r)| (r.0.saturating_sub(hidden), r.1.saturating_sub(hidden)));
+        let example: Vec<&str> = ["a", "b", "c", "d"].into_iter().take(ranges.clone().map(|r| r.1).find(|n| *n > 0).unwrap_or(0)).collect();
+        let call = if hidden > 0 { format!("value.{f}") } else { shown.to_string() };
+        return Err(CompileError::new(
+            format!(
+                "there are several `{shown}`, with {} parameters: use it where the function type is known, or write a lambda, as in `({}) -> {call}({})`",
+                crate::arity::numbers(ranges),
+                example.join(", "),
+                example.join(", ")
+            ),
+            span,
+        ));
+    };
+    pick(iface, f, shown, wanted + hidden, hidden, outside, span)
+}
+
+/// Adds a function to an interface. When it is not the only one of its name,
+/// each has an entry under its own name and the plain name's entry lists
+/// them (see [`Sig::arities`]); a later one replaces those that take the same
+/// numbers of arguments.
+pub fn add_function(out: &mut Interface, name: &str, sig: Sig) {
+    use crate::arity::{is_named, named, overlap, plain};
+    let mine = sig.takes();
+    let plain = plain(name).to_string();
+    let mut all: Vec<(String, (usize, usize))> = match out.get(&plain) {
+        Some(old) if old.arities.is_empty() => {
+            let r = old.takes();
+            let own = named(&plain, r.1);
+            if overlap(r, mine).is_none() {
+                out.insert(own.clone(), old.clone());
+            }
+            vec![(own, r)]
+        }
+        Some(old) => old.arities.clone(),
+        None => Vec::new(),
+    };
+    all.retain(|(_, r)| overlap(*r, mine).is_none());
+    if all.is_empty() && !is_named(name) {
+        out.insert(plain, sig);
+        return;
+    }
+    let own = named(&plain, mine.1);
+    out.insert(own.clone(), sig);
+    all.push((own, mine));
+    all.sort_by_key(|(_, r)| *r);
+    let mut whole = out[&all[0].0].clone();
+    whole.exported = all.iter().any(|(n, _)| out[n].exported);
+    whole.arities = all;
+    out.insert(plain, whole);
+}
+
+/// The functions of an interface by the names a program calls them by.
+pub fn function_names(iface: &Interface) -> impl Iterator<Item = (&String, &Sig)> {
+    iface.iter().filter(|(n, _)| !n.starts_with(' ') && !crate::arity::is_named(n))
+}
+
 pub fn interface(module: &Module) -> Interface {
     // An interface's functions: those with a default body and the others.
     let own: Vec<&Function> = if module.interface.is_some() { module.functions.iter().chain(&module.natives).collect() } else { module.functions.iter().collect() };
-    let mut out: Interface = own
-        .into_iter()
-        .map(|f| {
-            let shown = &f.params[..f.params.len() - f.hidden_count()];
-            let sig = Sig {
-                type_params: f.type_params.clone(),
-                params: shown.iter().map(|p| p.ty.clone()).collect(),
-                ret: f.ret.clone(),
-                // A portable lib function can be called from a pure function.
-                pure: f.pure || f.portable,
-                exported: f.visibility == Visibility::Export,
-                external: None,
-                lib: false,
-                receives: f.receives.clone(),
-                inline: f.inline,
-                fields: None,
-                handler: f.handler.clone(),
-                // Each typed clause names its parameters its own way.
-                names: if f.clauses == Clauses::Typed { Vec::new() } else { shown.iter().map(|p| p.shown().to_string()).collect() },
-                defaults: defaults_of(shown),
-                overloads: if f.clauses == Clauses::Typed {
-                    (1..)
-                        .map_while(|i| module.functions.iter().find(|g| g.name == format!("{}@{i}", f.name)))
-                        .map(|g| (g.params.iter().map(|p| p.ty.clone()).collect(), g.ret.clone()))
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-                iface: None,
-                bounds: f.bounds.clone(),
-                annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
-                deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
-                    Some(ExprKind::Str(text)) => text.clone(),
-                    _ => String::new(),
-                }),
-                json_keys: Vec::new(),
-                json_rules: Vec::new(),
-            };
-            (f.name.clone(), sig)
-        })
-        .collect();
+    let mut out = Interface::new();
+    for f in own {
+        let shown = &f.params[..f.params.len() - f.hidden_count()];
+        let sig = Sig {
+            type_params: f.type_params.clone(),
+            params: shown.iter().map(|p| p.ty.clone()).collect(),
+            ret: f.ret.clone(),
+            // A portable lib function can be called from a pure function.
+            pure: f.pure || f.portable,
+            exported: f.visibility == Visibility::Export,
+            external: None,
+            lib: false,
+            receives: f.receives.clone(),
+            inline: f.inline,
+            fields: None,
+            handler: f.handler.clone(),
+            // Each typed clause names its parameters its own way.
+            names: if f.clauses == Clauses::Typed { Vec::new() } else { shown.iter().map(|p| p.shown().to_string()).collect() },
+            defaults: defaults_of(shown),
+            overloads: if f.clauses == Clauses::Typed {
+                (1..)
+                    .map_while(|i| module.functions.iter().find(|g| g.name == crate::arity::typed_clause(&f.name, f.params.len(), i)))
+                    .map(|g| (g.params.iter().map(|p| p.ty.clone()).collect(), g.ret.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            iface: None,
+            bounds: f.bounds.clone(),
+            annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
+            deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
+                Some(ExprKind::Str(text)) => text.clone(),
+                _ => String::new(),
+            }),
+            json_keys: Vec::new(),
+            json_rules: Vec::new(),
+            arities: Vec::new(),
+        };
+        add_function(&mut out, &f.name, sig);
+    }
     if let (Some(fields), Some(ty)) = (&module.fields, module.struct_type()) {
         let sig = Sig {
             type_params: module.type_params.clone(),
@@ -550,6 +638,7 @@ pub fn interface(module: &Module) -> Interface {
             deprecated: None,
             json_keys: json_keys(module),
             json_rules: json_rules(module),
+            arities: Vec::new(),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -598,6 +687,7 @@ pub fn interface(module: &Module) -> Interface {
             deprecated: None,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
+                arities: Vec::new(),
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -645,6 +735,7 @@ pub fn interface(module: &Module) -> Interface {
             deprecated: None,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
+                arities: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -696,6 +787,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         deprecated: None,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
+                arities: Vec::new(),
     }
 }
 
@@ -742,41 +834,41 @@ fn is_lib_interface(iface: &Interface) -> bool {
 /// Signatures of the functions an `extern module` declares, as other files see
 /// them (only `export` functions are exported).
 pub fn extern_interface(ext: &ExternModule) -> Interface {
-    ext.functions
-        .iter()
-        .map(|f| {
-            let sig = Sig {
-                type_params: f.type_params.clone(),
+    let mut out = Interface::new();
+    for f in &ext.functions {
+        let sig = Sig {
+            type_params: f.type_params.clone(),
+            params: f.params.iter().map(|p| p.ty.clone()).collect(),
+            ret: f.ret.clone(),
+            pure: ext.rust,
+            exported: f.export,
+            external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl {
+                path: None,
+                span: f.span,
                 params: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
-                pure: ext.rust,
-                exported: f.export,
-                external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl {
-                    path: None,
-                    span: f.span,
-                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                    ret: f.ret.clone(),
-                    body: f.body.is_some().then(|| extern_body_name(&ext.name, &f.name)),
-                    package: 0,
-                })),
-                lib: false,
-                receives: None,
-                inline: false,
-                fields: None,
-                handler: None,
-                names: f.params.iter().map(|p| p.shown().to_string()).collect(),
-                defaults: Vec::new(),
-                overloads: Vec::new(),
-                iface: None,
-                bounds: Vec::new(),
-                annotation: None,
-                deprecated: None,
-                json_keys: Vec::new(),
-                json_rules: Vec::new(),
-            };
-            (f.name.clone(), sig)
-        })
-        .collect()
+                body: f.body.is_some().then(|| extern_body_name(&ext.name, &f.name, f.params.len())),
+                package: 0,
+            })),
+            lib: false,
+            receives: None,
+            inline: false,
+            fields: None,
+            handler: None,
+            names: f.params.iter().map(|p| p.shown().to_string()).collect(),
+            defaults: Vec::new(),
+            overloads: Vec::new(),
+            iface: None,
+            bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
+            json_keys: Vec::new(),
+            json_rules: Vec::new(),
+            arities: Vec::new(),
+        };
+        add_function(&mut out, &f.name, sig);
+    }
+    out
 }
 
 /// Checks the `extern module` declarations of a module and adds them to `others`.
@@ -815,13 +907,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
         let mut seen = std::collections::HashSet::new();
         for f in &ext.functions {
             if !seen.insert((f.name.as_str(), f.params.len())) {
-                return Err(CompileError::new(format!("function `{}` is declared twice", f.name), f.span));
-            }
-            if ext.functions.iter().filter(|g| g.name == f.name).count() > 1 {
-                return Err(CompileError::new(
-                    format!("`{}` is declared with two arities; Potion calls need one declaration per name", f.name),
-                    f.span,
-                ));
+                return Err(CompileError::new(format!("function `{}` with {} is declared twice", f.name, crate::arity::arguments(f.params.len())), f.span));
             }
             for p in &f.params {
                 if p.ty == Type::Void {
@@ -840,7 +926,12 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
         local.values_mut().for_each(|s| s.exported = true);
-        all.entry(ext.name.clone()).or_default().extend(local);
+        let shared = all.entry(ext.name.clone()).or_default();
+        for (name, sig) in local {
+            if sig.arities.is_empty() {
+                add_function(shared, &name, sig);
+            }
+        }
     }
     // The extern structs it can name, with their fields as it sees them.
     for st in module.visible_extern_structs() {
@@ -921,7 +1012,7 @@ fn check_extern_server(module: &Module) -> Result<()> {
             ));
         }
         // A database's server gives these calls itself.
-        if f.visibility == Visibility::Export && DB_CALLS.contains(&f.name.as_str()) && f.name != "transaction" && implements_database(module) {
+        if f.visibility == Visibility::Export && DB_CALLS.contains(&crate::arity::plain(&f.name)) && crate::arity::plain(&f.name) != "transaction" && implements_database(module) {
             return Err(CompileError::new(
                 format!("`{short}` implements `SqlDatabase`, which gives it `{}` (`App.Db.{}(...)`): give this function another name", f.name, f.name),
                 f.span,
@@ -948,7 +1039,7 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
         return Ok(None);
     }
     for f in &module.functions {
-        if SERVER_NAMES.contains(&f.name.as_str()) {
+        if SERVER_NAMES.contains(&crate::arity::plain(&f.name)) {
             return Err(CompileError::new(format!("`{}` is a name the compiler gives to a {}'s own functions", f.name, module.kind()), f.span));
         }
     }
@@ -1362,10 +1453,12 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
         };
         let mut names: Vec<&String> = info.required.iter().chain(info.defaults.iter().map(|f| &f.name)).collect();
         names.sort();
-        for name in names {
-            let sig = &iface[name.as_str()];
+        for key in names {
+            let sig = &iface[key.as_str()];
+            let name = crate::arity::plain(key);
+            let takes = sig.takes();
             let theirs: Vec<String> = sig.type_params[iparams.len() + 1..].to_vec();
-            let written = module.functions.iter().find(|f| f.name == *name);
+            let written = module.functions.iter().find(|f| crate::arity::plain(&f.name) == name && crate::arity::overlap(crate::arity::range(f), takes).is_some());
             // A struct's function also names the struct's type parameters
             // (`items<A>(p: Page<A>)`): the interface function's own come last.
             let own: Vec<String> = written
@@ -1464,7 +1557,7 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                         }
                     }
                 }
-                None if info.required.contains(name) => {
+                None if info.required.contains(key) => {
                     return Err(CompileError::new(
                         format!("`{}` implements `{short}`, so it writes `export {expected}`", module.name.rsplit('.').next().unwrap_or(&module.name)),
                         span,
@@ -1476,7 +1569,7 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     }
                     // The default body, with `T` and the interface's
                     // parameters replaced.
-                    let mut copy = info.defaults.iter().find(|d| d.name == *name).cloned().expect("a default");
+                    let mut copy = info.defaults.iter().find(|d| d.name == *key).cloned().expect("a default");
                     copy.type_params = theirs.clone();
                     let mut tmp = Module { functions: vec![copy], natives: Vec::new(), fields: None, implements: Vec::new(), types: Vec::new(), supervisor: None, interface: None, ..module.clone() };
                     tmp.externs.clear();
@@ -1517,6 +1610,10 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             }
         }
     }
+    // (Copies next to the struct's own functions of the same name.)
+    if !copied.is_empty() {
+        crate::arity::separate(module)?;
+    }
     Ok(copied)
 }
 
@@ -1535,10 +1632,11 @@ pub fn default_sigs(all: &mut Interfaces) {
             let Some(head) = their.get(INTERFACE) else { continue };
             let Some(hinfo) = &head.iface else { continue };
             for d in &hinfo.defaults {
-                if iface.contains_key(&d.name) || add.iter().any(|(s, n, _)| s == sname && *n == d.name) {
+                let Some(raw) = their.get(&d.name) else { continue };
+                let same = |name: &str, sig: &Sig| crate::arity::plain(name) == crate::arity::plain(&d.name) && crate::arity::overlap(sig.takes(), raw.takes()).is_some();
+                if iface.iter().any(|(n, s)| s.arities.is_empty() && same(n, s)) || add.iter().any(|(s, n, sig)| s == sname && same(n, sig)) {
                     continue;
                 }
-                let Some(raw) = their.get(&d.name) else { continue };
                 let f = |v: &str| -> Option<Type> {
                     if v == hinfo.target {
                         return Some(me.clone());
@@ -1557,7 +1655,7 @@ pub fn default_sigs(all: &mut Interfaces) {
     }
     for (s, n, sig) in add {
         if let Some(i) = all.get_mut(&s) {
-            i.insert(n, sig);
+            add_function(i, &n, sig);
         }
     }
 }
@@ -1639,7 +1737,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
-        if f.name == "module_info" {
+        if crate::arity::plain(&f.name) == "module_info" {
             return Err(CompileError::new("`module_info` is reserved by the BEAM", f.span));
         }
         if !seen.insert(f.name.as_str()) {
@@ -1660,9 +1758,9 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         // A server's handlers are called on the running server, not on the state.
         let dot = |f: &Function| f.handler.is_none() && matches!(f.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
         for f in module.functions.iter().filter(|f| dot(f)) {
-            if let Some(field) = fields.iter().find(|x| x.name == f.name) {
+            if let Some(field) = fields.iter().find(|x| x.name == crate::arity::plain(&f.name)) {
                 return Err(CompileError::new(
-                    format!("`{}` is both a field and a function of struct `{}`: `value.{}` could not tell them apart", f.name, module.name, f.name),
+                    format!("`{0}` is both a field and a function of struct `{1}`: `value.{0}` could not tell them apart", field.name, module.name),
                     field.span,
                 ));
             }
@@ -2154,6 +2252,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 deprecated: None,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
+                arities: Vec::new(),
             };
             return Ok((m, f, sig));
         }
@@ -2162,6 +2261,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
     let Some(iface) = iface else {
         return Err(CompileError::new(format!("`@{}`: unknown module `{m}`", a.name), a.span));
     };
+    let f = pick(iface, &f, &f, a.args.len(), 0, m != module.name, a.span)?.unwrap_or(f);
     let sig = iface.get(f.as_str()).filter(|s| s.handler.is_none()).ok_or_else(|| {
         if m == module.name {
             CompileError::new(format!("`@{f}`: no function `{f}` here (a function of another module is used with `use`, as in `use Json.name;`, or written with its module: `@Json.name(...)`)"), a.span)
@@ -2263,6 +2363,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             given = ctx.expr(&mut call, &Scopes::new())?;
         }
         let entry = |target: &str, kind: Expr| {
+            let target = crate::arity::plain(target);
             let at = |k| Expr::new(k, a.span);
             let call = at(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) });
             at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call, at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
@@ -2288,6 +2389,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                     return Err(CompileError::new(format!("`@{shown}` goes on a struct's field, not on function `{name}`"), a.span));
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
+                let name = crate::arity::plain(name);
                 if !core && (func.handler.is_some() || func.inline || !func.type_params.is_empty() || func.native) {
                     let what = if func.handler.is_some() {
                         "a server's `call`, `cast` or `receive`"
@@ -2438,7 +2540,14 @@ fn same_constant(a: &Expr, b: &Expr) -> bool {
 /// called (if at all) by other such functions. The compiler leaves them out of
 /// the output.
 pub fn unused_functions(module: &Module) -> Vec<&Function> {
-    let by_name: HashMap<&str, &Function> = module.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut by_name: HashMap<&str, Vec<&Function>> = HashMap::new();
+    for f in &module.functions {
+        by_name.entry(f.name.as_str()).or_default().push(f);
+        // Before the types are checked a call says only the plain name.
+        if crate::arity::is_named(&f.name) {
+            by_name.entry(crate::arity::plain(&f.name)).or_default().push(f);
+        }
+    }
     let mut reached: std::collections::HashSet<&str> = std::collections::HashSet::new();
     // A server's handlers and `init`, an extern server's `start`, and a
     // supervisor's children, run without a call in the file.
@@ -2462,9 +2571,7 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
         let mut calls = Vec::new();
         f.body.iter().for_each(|s| local_calls_stmt(s, &module.name, &mut calls));
         for name in calls {
-            if let Some(g) = by_name.get(name.as_str()) {
-                stack.push(g);
-            }
+            stack.extend(by_name.get(name.as_str()).into_iter().flatten());
         }
     }
     module.functions.iter().filter(|f| !reached.contains(f.name.as_str())).collect()
@@ -2475,6 +2582,9 @@ fn reached_from(module: &Module, names: &[String]) -> std::collections::HashSet<
     let mut reached = std::collections::HashSet::new();
     let mut stack: Vec<String> = names.to_vec();
     while let Some(name) = stack.pop() {
+        if !crate::arity::is_named(&name) {
+            stack.extend(module.functions.iter().filter(|f| crate::arity::is_named(&f.name) && crate::arity::plain(&f.name) == name).map(|f| f.name.clone()));
+        }
         let Some(f) = module.functions.iter().find(|f| f.name == name) else { continue };
         if !reached.insert(name) {
             continue;
@@ -3160,7 +3270,7 @@ fn number_var(t: &Type) -> Option<String> {
 
 /// The functions of interface `i` (not its [`INTERFACE`] entry).
 fn iface_functions<'a>(i: &str, others: &'a Interfaces) -> Vec<(&'a String, &'a Sig)> {
-    let mut out: Vec<(&String, &Sig)> = others.get(i).into_iter().flatten().filter(|(k, _)| !k.starts_with(' ')).collect();
+    let mut out: Vec<(&String, &Sig)> = others.get(i).into_iter().flatten().filter(|(k, s)| !k.starts_with(' ') && s.arities.is_empty()).collect();
     out.sort_by(|a, b| a.0.cmp(b.0));
     out
 }
@@ -4424,6 +4534,10 @@ impl FnCtx<'_> {
         if let (true, Mode::Value(expected)) = (has_bare_lambda(e), &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
+        // `let add: (Money) -> Money = price.add;`
+        if let (ExprKind::Field(..), Mode::Value(Some(expected @ Type::Fn(..)))) = (&e.kind, &mode) {
+            return self.expr_expecting(e, Some(expected), scopes);
+        }
         if matches!(e.kind, ExprKind::Match(..)) {
             Ok(self.match_expr(e, scopes, mode)?.0)
         } else if let (ExprKind::Cond(..), Mode::Value(expected)) = (&e.kind, &mode) {
@@ -4496,6 +4610,7 @@ impl FnCtx<'_> {
         // module, by a `use` line, unless a variable or this module's
         // function has the name.
         self.used_functions(e, scopes);
+        self.pick_function(e, scopes)?;
         // `App.on(node).Counter`.
         if matches!(e.kind, ExprKind::Field(..)) {
             if let Some((sup, path)) = self.on_node_path(e, scopes) {
@@ -5799,6 +5914,77 @@ impl FnCtx<'_> {
         }
     }
 
+    /// The functions of module `name`, this one or another.
+    fn functions_of(&self, name: &str) -> Option<&Interface> {
+        if name == self.module {
+            Some(self.sigs)
+        } else {
+            self.others.get(name)
+        }
+    }
+
+    /// How many parameters the function type expected here has.
+    fn wanted(&self) -> Option<usize> {
+        match self.want.borrow().as_ref() {
+            Some(Type::Fn(ps, _)) if !ps.contains(&Type::Rest) => Some(ps.len()),
+            _ => None,
+        }
+    }
+
+    /// Where several functions have the name a call or a value says, gives
+    /// it the name of the one that takes these arguments.
+    fn pick_function(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
+        let span = e.span;
+        let free = |m: &str| scopes.lookup(m.split('.').next().unwrap_or(m)).is_none();
+        let (name, new) = match &mut e.kind {
+            ExprKind::Call(f, args) if free(f) => {
+                let new = pick(self.sigs, f, f, args.len(), 0, false, span)?;
+                (f, new)
+            }
+            ExprKind::Var(f) if free(f) => {
+                let new = pick_value(self.sigs, f, f, self.wanted(), 0, false, span)?;
+                (f, new)
+            }
+            ExprKind::RemoteCall(m, f, args) if free(m) => {
+                let Some(iface) = self.functions_of(m) else { return Ok(()) };
+                let new = pick(iface, f, &format!("{m}.{f}"), args.len(), 0, m != self.module, span)?;
+                (f, new)
+            }
+            ExprKind::FnRef(m, f) if free(m) => {
+                let Some(iface) = self.functions_of(m) else { return Ok(()) };
+                let new = pick_value(iface, f, &format!("{m}.{f}"), self.wanted(), 0, m != self.module, span)?;
+                (f, new)
+            }
+            _ => return Ok(()),
+        };
+        if let Some(new) = new {
+            *name = new;
+        }
+        Ok(())
+    }
+
+    /// The module whose function `value.f(...)` calls on a value of type `t`.
+    fn method_owner(&self, t: &Type, f: &str) -> Option<String> {
+        match t {
+            Type::Struct(s, _) => Some(s.clone()),
+            Type::Interface(i, _) => Some(i.clone()),
+            Type::Var(v) => bound_of(v)?.interfaces.iter().find_map(|t| match t {
+                Type::Interface(i, _) if self.others.get(i).is_some_and(|m| m.contains_key(f)) => Some(i.clone()),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The name of the `f` that `value.f(...)` calls with `given` arguments,
+    /// the value among them.
+    fn pick_method(&self, t: &Type, f: String, given: usize, span: Span) -> Result<String> {
+        let Some(owner) = self.method_owner(t, &f) else { return Ok(f) };
+        let Some(iface) = self.functions_of(&owner) else { return Ok(f) };
+        let shown = format!("{}.{f}", if let Type::Var(v) = t { v } else { &owner });
+        Ok(pick(iface, &f, &shown, given, 0, owner != self.module, span)?.unwrap_or(f))
+    }
+
     fn is_extern(&self, name: &str) -> bool {
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
         iface.is_some_and(|i| i.contains_key(EXTERN_SERVER))
@@ -5820,11 +6006,15 @@ impl FnCtx<'_> {
                 return Err(raw_query(span));
             }
         }
+        let f = match iface {
+            Some(i) => pick(i, &f, &format!("{short}.{f}"), args.len() + 1, 1, s != self.module, span)?.unwrap_or(f),
+            None => f,
+        };
         let callable = |n: &str, sig: &Sig| {
             sig.handler.is_none() && n != "start" && !n.starts_with(' ') && sig.params.first().is_some_and(|t| *t == Type::Atom || *t == Type::unknown()) && (sig.exported || s == self.module)
         };
         let Some(sig) = iface.and_then(|i| i.get(&f)).filter(|sig| callable(&f, sig)).cloned() else {
-            let mut names: Vec<String> = iface.into_iter().flat_map(|i| i.iter()).filter(|(n, sig)| callable(n, sig)).map(|(n, _)| format!("`{n}`")).collect();
+            let mut names: Vec<String> = iface.into_iter().flat_map(function_names).filter(|(n, sig)| callable(n, sig)).map(|(n, _)| format!("`{n}`")).collect();
             names.sort();
             return Err(CompileError::new(format!("extern server `{short}` has no exported function `{f}` (it has: {})", names.join(", ")), span));
         };
@@ -5883,6 +6073,7 @@ impl FnCtx<'_> {
                 deprecated: None,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
+                arities: Vec::new(),
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
@@ -6065,11 +6256,15 @@ impl FnCtx<'_> {
         }
         let span = e.span;
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+        let f = match iface {
+            Some(i) => pick(i, &f, &format!("{s}.{f}"), args.len() + 1, 1, s != self.module, span)?.unwrap_or(f),
+            None => f,
+        };
         let sig = iface.and_then(|i| i.get(&f)).filter(|sig| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)));
         let Some(sig) = sig.cloned() else {
             let names: Vec<String> = iface
                 .into_iter()
-                .flat_map(|i| i.iter())
+                .flat_map(function_names)
                 .filter(|(_, sig)| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)) && (sig.exported || s == self.module))
                 .map(|(n, _)| format!("`{n}`"))
                 .collect();
@@ -6338,11 +6533,13 @@ impl FnCtx<'_> {
     /// the function of the struct `T` is, found when the program runs.
     fn type_call(&self, e: &mut Expr, v: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
+        let f = self.pick_method(&Type::Var(v.to_string()), f, args.len(), span)?;
         let (sig, i) = self.bound_fn_sig(v, &f, span)?;
         let short = i.rsplit('.').next().unwrap_or(&i).to_string();
         let ty = self.call(&format!("{v}.{f}"), &sig, &mut args, scopes, span)?;
         let b = bound_of(v).expect("constrained");
-        let name = Expr { ty: Some(Type::AtomLit(f.clone())), ..Expr::new(ExprKind::Atom(f.clone()), span) };
+        let atom = crate::arity::plain(&f).to_string();
+                let name = Expr { ty: Some(Type::AtomLit(atom.clone())), ..Expr::new(ExprKind::Atom(atom), span) };
         let call = if needs_hidden(&b, self.others) {
             let list = Expr::new(ExprKind::List(args), span);
             let hidden = Expr { ty: Some(Type::Var(v.to_string())), ..Expr::new(ExprKind::Var(hidden_param(v)), span) };
@@ -6369,7 +6566,7 @@ impl FnCtx<'_> {
     fn method_sig(&self, s: &str, f: &str, span: Span) -> Result<Sig> {
         self.check_private(s, span)?;
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
-        let Some(sig) = iface.and_then(|i| i.get(f)) else {
+        let Some(sig) = iface.and_then(|i| i.get(f)).filter(|sig| sig.arities.is_empty()) else {
             let fields = self.struct_sig(s).and_then(|x| x.fields.clone()).unwrap_or_default();
             return Err(CompileError::new(no_field(s, f, &fields), span));
         };
@@ -6683,6 +6880,12 @@ impl FnCtx<'_> {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);
         }
+        // (A field that holds a function may have the name too.)
+        let fields = if let Type::Struct(s, _) = &rt { self.struct_sig(s).and_then(|sig| sig.fields.as_ref()) } else { None };
+        let f = match self.pick_method(&rt, f.clone(), args.len() + 1, span) {
+            Err(_) if fields.is_some_and(|fs| fs.iter().any(|x| x.name == f)) => f,
+            picked => picked?,
+        };
         // `a.add(b)` where `a` is a `T` of `<T: Money>`: the function of its struct.
         if let Type::Var(v) = &rt {
             if bound_of(v).is_some_and(|b| !b.interfaces.is_empty()) {
@@ -6697,7 +6900,8 @@ impl FnCtx<'_> {
                 all.extend(args);
                 let ty = self.call(&format!("{v}.{f}"), &sig, &mut all, &inner, span)?;
                 all.remove(0);
-                let name = Expr { ty: Some(Type::AtomLit(f.clone())), ..Expr::new(ExprKind::Atom(f.clone()), span) };
+                let atom = crate::arity::plain(&f).to_string();
+                let name = Expr { ty: Some(Type::AtomLit(atom.clone())), ..Expr::new(ExprKind::Atom(atom), span) };
                 let list = Expr::new(ExprKind::List(all), span);
                 e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "call".into(), args: vec![recv, name, list], check: false, rust: None });
                 e.ty = Some(ty.clone());
@@ -6716,7 +6920,8 @@ impl FnCtx<'_> {
         // `route.call(params, req)`: a field that holds a function, where
         // the struct has no function of that name.
         if let Type::Struct(s, _) = &rt {
-            if self.method_sig(s, &f, span).is_err() && self.struct_sig(s).and_then(|sig| sig.fields.as_ref()).is_some_and(|fs| fs.iter().any(|x| x.name == f)) {
+            if self.method_sig(s, &f, span).is_err() && self.struct_sig(s).and_then(|sig| sig.fields.as_ref()).is_some_and(|fs| fs.iter().any(|x| x.name == crate::arity::plain(&f))) {
+                let f = crate::arity::plain(&f).to_string();
                 // (the checked value stands in as a variable)
                 let tmp = fresh("recv");
                 let mut inner = scopes.clone();
@@ -6764,11 +6969,11 @@ impl FnCtx<'_> {
                 // A union with a member that has the function: a typed
                 // pattern picks it (a name in a pattern has the type of the
                 // whole value, without the members other arms took).
-                let has = |m: &Type| match m {
+                let has = |m: &Type| self.pick_method(m, f.clone(), args.len() + 1, span).is_ok_and(|f| match m {
                     Type::Struct(s, _) => self.struct_sig(s).is_some_and(|sig| extern_tag(sig).is_none()) && self.method_sig(s, &f, span).is_ok(),
                     Type::Interface(i, iargs) => self.iface_fn_sig(i, &f, Some(iargs), span).is_ok(),
                     _ => false,
-                };
+                });
                 let hint = match (&rt, &recv.kind) {
                     (Type::Union(ms), ExprKind::Var(n)) => ms.iter().find(|m| has(m)).map(|m| format!(": pick the `{m}` with a typed pattern first, as in `{n}: {m} -> {n}.{f}(...)`")),
                     (Type::Union(ms), _) => ms.iter().find(|m| has(m)).map(|m| format!(": pick the `{m}` with a typed pattern first, as in `x: {m} -> x.{f}(...)`")),
@@ -6805,6 +7010,10 @@ impl FnCtx<'_> {
                 return Err(CompileError::new(no_field(s, &f, sig.fields.as_deref().unwrap_or_default()), span));
             }
         }
+        let f = match self.method_owner(&rt, &f).and_then(|m| Some((self.functions_of(&m)?, m))) {
+            Some((iface, m)) => pick_value(iface, &f, &format!("{m}.{f}"), self.wanted(), 1, m != self.module, span)?.unwrap_or(f),
+            None => f,
+        };
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
             Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
@@ -8209,7 +8418,7 @@ impl FnCtx<'_> {
             if clauses.is_some() {
                 let shown = missing.strip_prefix('(').and_then(|m| m.strip_suffix(')')).filter(|_| matches!(vt, Type::Tuple(_))).unwrap_or(&missing);
                 return Err(CompileError::new(
-                    format!("the clauses of `{}` do not cover `{}({shown})`: add a clause for it, or one with `_`", self.name, self.name),
+                    format!("the clauses of `{}` do not cover `{}({shown})`: add a clause for it, or one with `_`", self.name, crate::arity::plain(self.name)),
                     span,
                 ));
             }
@@ -8723,8 +8932,9 @@ impl FnCtx<'_> {
                 t
             }
             // `[Note("hi"), store]` where a `list<Describe>` is expected: each
-            // value converts on its own (servers form no union).
-            ExprKind::List(_) if matches!(expected, Some(Type::List(elem)) if matches!(**elem, Type::Interface(..))) => {
+            // value converts on its own (servers form no union); and `[area]`
+            // where a `list<Fn<int, int>>` is, whose type picks the function.
+            ExprKind::List(_) if matches!(expected, Some(Type::List(elem)) if matches!(**elem, Type::Interface(..) | Type::Fn(..))) => {
                 let Some(Type::List(elem)) = expected else { unreachable!() };
                 let ExprKind::List(items) = &mut e.kind else { unreachable!() };
                 for item in items.iter_mut() {
@@ -8747,6 +8957,18 @@ impl FnCtx<'_> {
                 let t = Type::Tuple(ts.clone());
                 e.ty = Some(t.clone());
                 Ok(t)
+            }
+            ExprKind::Map(_) if matches!(expected, Some(Type::Map(_, value)) if matches!(**value, Type::Fn(..))) => {
+                let Some(t @ Type::Map(key, value)) = expected else { unreachable!() };
+                let ExprKind::Map(entries) = &mut e.kind else { unreachable!() };
+                for (k, v) in entries.iter_mut() {
+                    let kt = self.expr(k, scopes)?;
+                    coerce(key, k, &kt)?;
+                    let vt = self.expr_expecting(v, Some(value), scopes)?;
+                    coerce(value, v, &vt)?;
+                }
+                e.ty = Some(t.clone());
+                Ok(t.clone())
             }
             // A literal where `unknown` is expected in it (`list<unknown>`,
             // or `unknown` itself): each value converts on its own, so

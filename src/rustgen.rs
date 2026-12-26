@@ -36,6 +36,7 @@ use std::fmt::Write;
 
 use crate::error::Span;
 use crate::ast::*;
+use crate::arity::beam;
 use crate::codegen::{dirty_nif_name, native_entries, nif_name, FALLBACK, NATIVE_PROBE, RESUME, RETRY};
 
 pub const MAX_DEPTH: u32 = 1_000;
@@ -1638,7 +1639,7 @@ use crate::rusttypes::{conv, dyn_fn, holds_fn, rust_type};
 
 fn fn_name(module: &str, name: &str) -> String {
     let m: String = module.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    format!("p_{m}__{name}")
+    format!("p_{m}__{}", ident(name))
 }
 
 /// (module, function) of every call in a statement; local calls get `module`.
@@ -1662,7 +1663,7 @@ fn var(name: &str) -> String {
 
 /// A Potion name as part of a Rust name (`arg@1`, a clause's parameter).
 fn ident(name: &str) -> String {
-    name.replace('@', "__")
+    name.replace('@', "__").replace(crate::arity::MARK, "__of")
 }
 
 fn ok_expr(f: &Function) -> &'static str {
@@ -1674,8 +1675,8 @@ fn ok_expr(f: &Function) -> &'static str {
 fn nif_entry_fallback(module: &str, f: &Function, resumes: Option<&Rounds>) -> String {
     let mut s = String::new();
     let params: Vec<String> = (0..f.params.len()).map(|i| format!(", a{i}: Term<'a>")).collect();
-    writeln!(s, "#[rustler::nif(name = \"{}\")]", nif_name(&f.name)).unwrap();
-    writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> Term<'a> {{", f.name, params.concat()).unwrap();
+    writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
+    writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> Term<'a> {{", ident(&f.name), params.concat()).unwrap();
     for (i, p) in f.params.iter().enumerate() {
         writeln!(s, "    let Ok({}) = a{i}.decode::<{}>() else {{ return fallback(env) }};", var(&p.name), rust_type(&p.ty))
             .unwrap();
@@ -1804,8 +1805,8 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
             Some(r) => (format!("{}(&mut cx, 0{}, &mut st)", resume_name(module, &f.name), args.concat()), resume_term(f, r), format!("let mut st = {};", round_state(module, f, r))),
             None => (format!("{}(&mut cx, 0{})", fn_name(module, &f.name), args.concat()), "fallback(env)".to_string(), "let st = ();".to_string()),
         };
-        writeln!(s, "#[rustler::nif(name = \"{}\")]", nif_name(&f.name)).unwrap();
-        writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+        writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
+        writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
         s.push_str(&decode);
         writeln!(s, "    {state}").unwrap();
         writeln!(s, "    let mut cx = Cx::normal();").unwrap();
@@ -1818,8 +1819,8 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
         writeln!(s, "        Err(e) => Err(raise(e)),").unwrap();
         writeln!(s, "    }}\n}}\n").unwrap();
         if limited {
-            writeln!(s, "#[rustler::nif(name = \"{}\", schedule = \"DirtyCpu\")]", dirty_nif_name(&f.name)).unwrap();
-            writeln!(s, "fn nif_dirty_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+            writeln!(s, "#[rustler::nif(name = \"{}\", schedule = \"DirtyCpu\")]", beam(&dirty_nif_name(&f.name))).unwrap();
+            writeln!(s, "fn nif_dirty_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
             s.push_str(&decode);
             writeln!(s, "    let result = on_big_stack(env, move |stop| {{").unwrap();
             writeln!(s, "        {state}").unwrap();
@@ -1838,8 +1839,8 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
     let call = format!("{}(&mut cx, 0{})", fn_name(module, &f.name), args.concat());
 
     if !limited {
-        writeln!(s, "#[rustler::nif(name = \"{}\")]", f.name).unwrap();
-        writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+        writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&f.name)).unwrap();
+        writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
         s.push_str(&decode);
         writeln!(s, "    let mut cx = Cx::normal();").unwrap();
         writeln!(s, "    match {call} {{").unwrap();
@@ -1848,8 +1849,8 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
         writeln!(s, "    }}\n}}").unwrap();
         return s;
     }
-    writeln!(s, "#[rustler::nif(name = \"{}\")]", nif_name(&f.name)).unwrap();
-    writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+    writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
+    writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
     s.push_str(&decode);
     writeln!(s, "    let mut cx = Cx::normal();").unwrap();
     writeln!(s, "    match {call} {{").unwrap();
@@ -1858,8 +1859,8 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
     writeln!(s, "        Err(e) => Err(raise(e)),").unwrap();
     writeln!(s, "    }}\n}}\n").unwrap();
 
-    writeln!(s, "#[rustler::nif(name = \"{}\", schedule = \"DirtyCpu\")]", dirty_nif_name(&f.name)).unwrap();
-    writeln!(s, "fn nif_dirty_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+    writeln!(s, "#[rustler::nif(name = \"{}\", schedule = \"DirtyCpu\")]", beam(&dirty_nif_name(&f.name))).unwrap();
+    writeln!(s, "fn nif_dirty_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
     s.push_str(&decode);
     writeln!(s, "    let result = on_big_stack(env, move |stop| {{").unwrap();
     writeln!(s, "        let mut cx = Cx::dirty(stop);").unwrap();

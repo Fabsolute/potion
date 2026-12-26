@@ -1,6 +1,7 @@
 //! Potion compiler library: source text -> Erlang abstract format -> `.beam` (via `erlc`),
 //! plus, for pure functions, Rust -> NIF library (via `cargo` + rustler).
 
+pub mod arity;
 pub mod ast;
 pub mod builtin;
 pub mod codegen;
@@ -770,9 +771,9 @@ fn compile_units(
         .enumerate()
         .map(|(k, s)| {
             let mut s = s.clone();
-            let declared = |path: &Path, block: &str, function: &str| {
+            let declared = |path: &Path, block: &str, function: &str, params: usize| {
                 let in_file = |u: &&Unit| externs_same_path(&u.path, path) || u.parts.iter().any(|(p, _)| externs_same_path(p, path));
-                units.iter().filter(|u| !u.lib && u.package == k).filter(in_file).find_map(|u| extern_types(&u.module, block, function))
+                units.iter().filter(|u| !u.lib && u.package == k).filter(in_file).find_map(|u| extern_types(&u.module, block, function, params))
             };
             resolve_shared_types(&mut s, &declared, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(false, k, n)).cloned());
             s
@@ -1826,9 +1827,9 @@ fn check_declaration(
     };
     resolve::qualified_types(&mut module, &load)?;
     let mut typed = shared.clone();
-    let declared = |p: &Path, block: &str, function: &str| {
+    let declared = |p: &Path, block: &str, function: &str, params: usize| {
         let own = externs_same_path(p, path) || module.parts.iter().any(|q| externs_same_path(p, q));
-        own.then(|| extern_types(&module, block, function)).flatten()
+        own.then(|| extern_types(&module, block, function, params)).flatten()
     };
     resolve_shared_types(&mut typed, &declared, &load);
     let mut interfaces = typed.interfaces();
@@ -2494,7 +2495,7 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
         return Ok(());
     }
     let add = |module: &mut ast::Module, block: &str, f: &ast::ExternFunction| -> Result<(), CompileError> {
-        let name = ast::extern_body_name(block, &f.name);
+        let name = ast::extern_body_name(block, &f.name, f.params.len());
         if let Some(other) = module.functions.iter().find(|g| g.name == name) {
             if other.span == f.span {
                 return Ok(());
@@ -2551,10 +2552,11 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
                 continue;
             }
             let Some(sm) = shared.modules.get(&m).filter(|sm| sm.beam.starts_with(ast::RUST_PREFIX)) else { continue };
-            let Some((ef, _)) = sm.functions.iter().find(|(g, _)| g.name == f && g.body.is_some()) else { continue };
-            if !module.functions.iter().any(|g| g.name == ast::extern_body_name(&m, &f)) {
-                add(module, &m, ef)?;
-                added = true;
+            for (ef, _) in sm.functions.iter().filter(|(g, _)| g.name == f && g.body.is_some()) {
+                if !module.functions.iter().any(|g| g.name == ast::extern_body_name(&m, &f, ef.params.len())) {
+                    add(module, &m, ef)?;
+                    added = true;
+                }
             }
         }
         if !added {
@@ -2595,19 +2597,19 @@ fn called_shared(module: &ast::Module, shared: &externs::Shared) -> ast::Module 
     parser::extern_file(module.span, blocks, Vec::new())
 }
 
-/// The parameter and result types of function `function` of extern block
-/// `block` in `module`'s file.
-fn extern_types(module: &ast::Module, block: &str, function: &str) -> Option<(Vec<ast::Type>, ast::Type)> {
-    let f = module.externs.iter().filter(|e| e.name == block).flat_map(|e| &e.functions).find(|f| f.name == function)?;
+/// The parameter and result types of function `function`, with `params`
+/// parameters, of extern block `block` in `module`'s file.
+fn extern_types(module: &ast::Module, block: &str, function: &str, params: usize) -> Option<(Vec<ast::Type>, ast::Type)> {
+    let f = module.externs.iter().filter(|e| e.name == block).flat_map(|e| &e.functions).find(|f| f.name == function && f.params.len() == params)?;
     Some((f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()))
 }
 
 /// Gives shared extern functions their types as their files mean them
 /// (`Point` is the struct `Point`, not a name): `declared(path, block,
-/// function)`, those of a file compiled here, else resolved here as a file
+/// function, parameters)`, those of a file compiled here, else resolved here as a file
 /// of only extern declarations means them (no `namespace`, no `use`). A
 /// type that does not resolve stays as written.
-fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<ast::Module>) {
+fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str, usize) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<ast::Module>) {
     fn named(t: &ast::Type) -> bool {
         let found = std::cell::Cell::new(false);
         let _ = t.resolve(&|n, a| {
@@ -2622,7 +2624,7 @@ fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &
             if !f.params.iter().any(|p| named(&p.ty)) && !named(&f.ret) {
                 continue;
             }
-            let types = declared(path, &m.name, &f.name).or_else(|| {
+            let types = declared(path, &m.name, &f.name, f.params.len()).or_else(|| {
                 let block = ast::ExternModule {
                     name: m.name.clone(),
                     target: m.beam.clone(),
@@ -2635,7 +2637,7 @@ fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &
                 let mut file = parser::extern_file(f.span, vec![block], Vec::new());
                 file.extern_structs = structs.clone();
                 resolve::qualified_types(&mut file, modules).ok()?;
-                extern_types(&file, &m.name, &f.name)
+                extern_types(&file, &m.name, &f.name, f.params.len())
             });
             if let Some((params, ret)) = types {
                 for (p, t) in f.params.iter_mut().zip(params) {
@@ -2834,7 +2836,7 @@ fn lower_rust_calls(
             let path = format!("{}::{}", c.module, c.function);
             let first = c.module.split("::").next().unwrap_or_default().to_string();
             let known = self.rusts[decl.package].knows(&c.module);
-            let shown = decl.body.as_deref().map(|b| b.trim_start_matches(ast::EXTERN_BODY_PREFIX).replacen("__", ".", 1)).unwrap_or_default();
+            let shown = decl.body.as_deref().map(|b| b.trim_start_matches(ast::EXTERN_BODY_PREFIX)).map(|b| arity::plain(b).replacen("__", ".", 1)).unwrap_or_default();
             let add_body = format!("give it a Potion body in its declaration (`pure function {}(...): ... {{ ... }}`)", c.function);
             let setting = if self.options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
             if self.options.no_nif || !known {
@@ -2993,7 +2995,8 @@ fn rust_wrappers(module: &mut ast::Module) {
     impl Wrappers {
         fn name(&mut self, c: &ast::ExternCall, span: error::Span) -> String {
             let package = c.rust.as_ref().map_or(0, |d| d.package);
-            if let Some((_, name, _, _)) = self.made.iter().find(|(p, _, m, _)| *p == package && m.module == c.module && m.function == c.function) {
+            let params = |c: &ast::ExternCall| c.rust.as_ref().map(|d| d.params.len());
+            if let Some((_, name, _, _)) = self.made.iter().find(|(p, _, m, _)| *p == package && m.module == c.module && m.function == c.function && params(m) == params(c)) {
                 return name.clone();
             }
             let clean: String = c.module.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();

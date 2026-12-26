@@ -24,6 +24,7 @@ folder = "functions"
 lessons = [
     "functions",
     "named-arguments",
+    "same-names",
     "clauses",
     "typed-clauses",
     "constants",

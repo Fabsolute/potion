@@ -593,7 +593,7 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
                 Some(d.span)
             } else {
                 // (A function's annotations come between its `///` lines and it.)
-                let annotated = |f: &Function| d.annotations.iter().find(|a| a.target == AnnotationTarget::Function(f.name.clone())).map(|a| a.span);
+                let annotated = |f: &Function| d.annotations.iter().find(|a| matches!(a.target, AnnotationTarget::Function(_)) && a.on == f.span).map(|a| a.span);
                 d.functions
                     .iter()
                     .chain(&d.natives)
@@ -791,6 +791,7 @@ const BUILTIN_TYPES: [&str; 18] = ["int", "int64", "float", "bool", "void", "ato
 pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     // `Ok(User)`: the module's own patterns and `Core`'s by their shapes.
     crate::patterns::early(module)?;
+    crate::arity::separate(module)?;
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
         if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
@@ -1127,6 +1128,12 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         }
     }
     Ok(())
+}
+
+/// See [`Parser::head_ahead`].
+struct Head {
+    params: usize,
+    definition: bool,
 }
 
 struct Parser {
@@ -1527,7 +1534,7 @@ impl Parser {
             let (name, _) = self.path()?;
             let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
             let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
-            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span });
+            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span });
         }
         Ok(out)
     }
@@ -1656,9 +1663,6 @@ impl Parser {
                 }
                 if !self.extra.is_empty() {
                     return Err(CompileError::new(format!("`{}` cannot have typed clauses in an interface: give it one signature", f.name), f.span));
-                }
-                if functions.iter().chain(&natives).any(|g| g.name == f.name) {
-                    return Err(CompileError::new(format!("function `{}` is declared twice in this interface", f.name), f.span));
                 }
                 // The interface's type parameters and the implementing type
                 // come before the function's own.
@@ -2222,6 +2226,7 @@ impl Parser {
                 let mut f = self.function()?;
                 for a in anns.iter_mut() {
                     a.target = AnnotationTarget::Function(f.name.clone());
+                    a.on = f.span;
                 }
                 annotations.extend(anns);
                 if f.native {
@@ -3090,6 +3095,7 @@ impl Parser {
                 i += 1;
             }
             !(self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if *n == name))
+                || self.head_ahead(1).is_some_and(|h| h.definition && h.params != with_patterns.len())
         } {
             // In an interface, a signature alone: each implementation writes it.
             self.advance();
@@ -3156,7 +3162,7 @@ impl Parser {
         let mut f = Function { visibility, pure, portable, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };
         // `function label(n: int): string -> ...;` and another `label` right
         // after it: typed clauses.
-        if clauses == Clauses::None && !native && !self.required && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
+        if clauses == Clauses::None && !native && !self.required && f.handler.is_none() && !self.in_typed && self.typed_clause_ahead(&f.name, f.params.len()) {
             f = self.typed_clauses(f)?;
         }
         Ok(f)
@@ -3171,14 +3177,76 @@ impl Parser {
         self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if n == name)
     }
 
+    /// Whether the next item is a `function` named `name` with `params`
+    /// parameters: another typed clause. (With another number it is another
+    /// function.)
+    fn typed_clause_ahead(&self, name: &str, params: usize) -> bool {
+        self.same_function_ahead(name) && self.head_ahead(0).is_none_or(|h| h.params == params)
+    }
+
+    /// The head of the function (or `call`, `cast`) `from` tokens ahead, as far
+    /// as the tokens tell: how many parameters or patterns it has, and
+    /// whether it can only be a definition of its own, not a clause.
+    fn head_ahead(&self, from: usize) -> Option<Head> {
+        let mut i = from;
+        let modified = |i: usize| matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") || self.word_at(i, "portable");
+        while modified(i) {
+            i += 1;
+        }
+        let mut definition = i > from;
+        // `function name`, and the type parameters.
+        i += 2;
+        if self.tok_at(i) == Some(&Tok::Lt) {
+            definition = true;
+            while !matches!(self.tok_at(i), Some(Tok::LParen | Tok::Eof) | None) {
+                i += 1;
+            }
+        }
+        if self.tok_at(i) != Some(&Tok::LParen) {
+            return None;
+        }
+        // (A closing bracket has the depth outside, as its opening one.)
+        let outside = *self.depths.get(self.pos + i)?;
+        i += 1;
+        let (mut params, mut typed, mut start) = (0, true, true);
+        // Inside `<...>` of a type, but not in a default (`a < b`).
+        let (mut angles, mut default) = (0, false);
+        loop {
+            let here = self.depths.get(self.pos + i) == Some(&(outside + 1));
+            match self.tok_at(i)? {
+                Tok::Eof => return None,
+                Tok::Lt if here && !default => angles += 1,
+                Tok::Gt if here && !default => angles -= 1,
+                Tok::Assign if here => default = true,
+                Tok::RParen if self.depths.get(self.pos + i) == Some(&outside) => break,
+                Tok::Comma if here && angles <= 0 => (start, default) = (true, false),
+                t => {
+                    if start {
+                        params += 1;
+                        typed &= matches!(t, Tok::Ident(_)) && self.tok_at(i + 1) == Some(&Tok::Colon);
+                        start = false;
+                    }
+                }
+            }
+            i += 1;
+        }
+        definition |= typed || self.tok_at(i + 1) == Some(&Tok::Colon);
+        Some(Head { params, definition })
+    }
+
     /// Whether the next item is a clause of `name` (with any modifiers, which
     /// are then an error): `function name(`, `call name(`, `receive(`.
-    fn clause_ahead(&self, name: &str, handler: Option<&Handler>) -> bool {
+    fn clause_ahead(&self, name: &str, handler: Option<&Handler>, params: usize) -> bool {
         let mut i = 0;
         while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") || self.word_at(i, "portable") {
             i += 1;
         }
         let named = |at: usize| matches!(self.tok_at(at), Some(Tok::Ident(n)) if n == name);
+        // `function factorial(n: int): int ...` under the clauses of the
+        // `factorial` with 2 parameters: a function of its own.
+        if !matches!(handler, Some(Handler::Receive)) && self.head_ahead(0).is_some_and(|h| h.definition && h.params != params) {
+            return false;
+        }
         match handler {
             None => self.tok_at(i) == Some(&Tok::Function) && named(i + 1),
             Some(Handler::Call { .. }) => self.word_at(i, "call") && named(i + 1),
@@ -3205,7 +3273,7 @@ impl Parser {
                 semi,
             ));
         }
-        if !self.clause_ahead(name, handler) {
+        if !self.clause_ahead(name, handler, params.len()) {
             let shown = params.iter().map(|_| "_").collect::<Vec<_>>().join(", ");
             return Err(CompileError::new(
                 format!("this signature of `{name}` has no clauses: write them right under it, as in `{head}({shown}) -> ...;`, or give it a body"),
@@ -3213,7 +3281,7 @@ impl Parser {
             ));
         }
         let mut arms = Vec::new();
-        while self.clause_ahead(name, handler) {
+        while self.clause_ahead(name, handler, params.len()) {
             let cspan = self.span();
             if let Some(word) = match self.peek() {
                 Tok::Export => Some("export"),
@@ -3310,7 +3378,7 @@ impl Parser {
     fn typed_clauses(&mut self, first: Function) -> Result<Function> {
         let mut defs = vec![first];
         self.in_typed = true;
-        while self.same_function_ahead(&defs[0].name) {
+        while self.typed_clause_ahead(&defs[0].name, defs[0].params.len()) {
             let d = self.function();
             if d.is_err() {
                 self.in_typed = false;
@@ -3345,18 +3413,12 @@ impl Parser {
             if let Some(p) = d.params.iter().find(|p| p.name.contains('@')) {
                 return refuse("take a parameter apart in its head (take it apart in the body)", p.span);
             }
-            if d.params.len() != f0.params.len() {
-                return Err(CompileError::new(
-                    format!("every typed clause of `{name}` takes the same number of parameters: the first takes {}, this one {}", f0.params.len(), d.params.len()),
-                    d.span,
-                ));
-            }
-                if d.visibility != f0.visibility {
+            if d.visibility != f0.visibility {
                 return Err(CompileError::new(format!("`export` goes on every typed clause of `{name}` or on none"), d.span));
             }
         }
         if f0.params.is_empty() {
-            return Err(CompileError::new(format!("function `{name}` is defined twice"), defs[1].span));
+            return Err(CompileError::new(format!("`{name}` with 0 arguments is defined twice"), defs[1].span));
         }
         let span = f0.span;
         let n = f0.params.len();
@@ -3383,7 +3445,7 @@ impl Parser {
         // function), with its own return type; the arm for it calls it.
         let mut arms = Vec::new();
         for (i, d) in defs.iter().enumerate() {
-            let helper = format!("{name}@{}", i + 1);
+            let helper = crate::arity::typed_clause(&name, n, i + 1);
             let mut patterns: Vec<Pattern> = d
                 .params
                 .iter()
@@ -3401,7 +3463,7 @@ impl Parser {
         let body = vec![if ret == Type::Void { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }];
         let main = Function { params, body, clauses: Clauses::Typed, ret, ..defs[0].clone() };
         for (i, d) in defs.into_iter().enumerate() {
-            self.extra.push(Function { name: format!("{name}@{}", i + 1), visibility: Visibility::Private, inline: true, ..d });
+            self.extra.push(Function { name: crate::arity::typed_clause(&name, n, i + 1), visibility: Visibility::Private, inline: true, ..d });
         }
         Ok(main)
     }

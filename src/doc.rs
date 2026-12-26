@@ -2,6 +2,7 @@
 //! `///` documentation (Markdown), with a search box. The project's
 //! README.md is the front page.
 
+use crate::arity;
 use crate::ast::{AnnotationTarget, Clauses, ConstDecl, Expr, ExprKind, Handler, Module, UnOp, Visibility};
 use crate::error::Span;
 use crate::lexer::Tok;
@@ -116,7 +117,7 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
         let signature = if f.clauses == Clauses::Typed {
             // Clauses of different types: what they take together.
             let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.label.as_deref().unwrap_or(&p.name), p.ty)).collect();
-            format!("function {}({}): {}", f.name, params.join(", "), f.ret)
+            format!("function {}({}): {}", arity::plain(&f.name), params.join(", "), f.ret)
         } else {
             signature(text(f.span), f.span, true)
         };
@@ -129,7 +130,10 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             (Some(d), Some(doc)) => Some(format!("{d}\n\n{doc}")),
             (d, doc) => d.or(doc),
         };
-        items.push((f.span, Item { name: f.name.clone(), kind, anchor: f.name.clone(), signature, doc }));
+        // (Of several functions of one name, the first has the plain anchor.)
+        let name = arity::plain(&f.name).to_string();
+        let anchor = if items.iter().any(|(_, i): &(Span, Item)| i.anchor == name) { f.name.replace(arity::MARK, "-") } else { name.clone() };
+        items.push((f.span, Item { name, kind, anchor, signature, doc }));
     }
     items.sort_by_key(|(s, _)| (s.file, s.line, s.col));
     Page {

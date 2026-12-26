@@ -2145,8 +2145,47 @@ module Greetings {
   so Erlang and Elixir can leave out defaults from the end. Leaving out a
   middle one works only from Potion, where the compiler fills in the
   constant.
-- A name still has one definition: `greet(name)` and `greet(name,
-  greeting)` cannot both be written.
+
+### Functions of one name
+
+Functions that take different numbers of arguments may have the same name:
+
+```potion
+module Numbers {
+    // For everyone.
+    export function factorial(n: int): int -> factorial(n, 1);
+
+    // Only here: `acc` is what is multiplied so far.
+    function factorial(n: int, acc: int): int {
+        if (n <= 1) {
+            return acc;
+        }
+        return factorial(n - 1, acc * n);
+    }
+}
+```
+
+- They are separate functions, on the BEAM too (`factorial/1` and
+  `factorial/2`), and messages show them so. Each has its own `export`,
+  `inline`, `pure`, type parameters, return type, defaults and clauses.
+  They need not stand together.
+- A call picks by its number of arguments, never by their names. Named
+  arguments and the one `|>` passes count, and so does the value before the
+  dot: `a.add(b, c)` calls the `add` with three parameters. When none takes
+  that many: "`f` takes 1 or 2 arguments, not 3".
+- With defaults a function takes several numbers of arguments: `greet(name,
+  greeting = "Hello")` takes one or two. Two functions of one name that take
+  the same number are an error ("`greet` with 1 argument is defined
+  twice"), unless they are [typed clauses](#clauses-and---bodies) of one
+  function.
+- As a value, the function type expected there picks: `List.map([1, 2],
+  factorial)` takes the one with one parameter. With no type expected it is
+  an error; write a lambda.
+- The same goes for the functions of structs, the `call`s and `cast`s of
+  servers (the state is not counted in messages), the functions of an
+  interface (a struct writes each of them) and `extern` functions. A
+  server has one `init`, one `receive` and one `terminate`, whose form is
+  fixed.
 
 ### Clauses and `->` bodies
 
@@ -2207,8 +2246,10 @@ module Shapes {
   have them yet, as they cannot use `match`.
 - **Typed clauses.** Definitions of the same name, one right after the
   other, each with full types (`double` above), are told apart by the
-  types of their parameters. They take the same number of parameters and
-  are all `export` or none. Each may have its own return type. They have
+  types of their parameters. They take the same number of parameters (with
+  another number it is [another function](#functions-of-one-name): the
+  number of arguments picks the function first, then their types the
+  definition) and are all `export` or none. Each may have its own return type. They have
   no guards or value patterns (those need a signature), no defaults, no
   type parameters, and are not `inline` or `pure`.
 - A call takes the definition its arguments fit, as a whole: with
@@ -3941,8 +3982,9 @@ partial struct User {
 - `migrate` blocks can be in any part; a pair of versions has one block in
   all parts.
 - The declaration's private functions, constants, `type`s and structs are
-  visible in every part. A name is defined once in all parts: the error shows both
-  places.
+  visible in every part. A function is defined once in all parts (one of
+  [the same name](#functions-of-one-name) with other arguments may be in
+  another part): the error shows both places.
 - `use` lines and `extern` blocks count only for their own file.
 - A `partial` declaration with only its main part is a warning (a part
   under a misspelled name would otherwise go unnoticed). A part in

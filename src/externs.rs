@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ast::{ExternFunction, ExternModule, ExternStruct, Module};
 use crate::error::{CompileError, Span};
-use crate::typecheck::{External, Interfaces, Sig};
+use crate::typecheck::{add_function, External, Interface, Interfaces, Sig};
 use crate::{lexer, parser};
 
 /// The exported extern declarations of a set of files, unmerged. Cheap to
@@ -261,7 +261,7 @@ impl ExternIndex {
                     continue;
                 }
                 for f in &ext.functions {
-                    if let Some((g, gpath)) = module.functions.iter().find(|(g, _)| g.name == f.name) {
+                    if let Some((g, gpath)) = module.functions.iter().find(|(g, _)| g.name == f.name && g.params.len() == f.params.len()) {
                         shared.collisions.push(Collision {
                             module: ext.name.clone(),
                             message: format!(
@@ -330,47 +330,45 @@ impl Shared {
         self.modules
             .values()
             .map(|m| {
-                let iface = m
-                    .functions
-                    .iter()
-                    .map(|(f, path)| {
-                        let sig = Sig {
-                            type_params: f.type_params.clone(),
-                            params: f.params.iter().map(|p| self.with_structs(&p.ty)).collect(),
-                            ret: self.with_structs(&f.ret),
-                            pure: m.beam.starts_with(crate::ast::RUST_PREFIX),
-                            exported: true,
-                            external: Some(External::new(
-                                &m.beam,
-                                &f.target,
-                                f.unchecked,
-                                crate::ast::RustDecl {
-                                    path: Some(path.clone()),
-                                    span: f.span,
-                                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                                    ret: f.ret.clone(),
-                                    body: f.body.is_some().then(|| crate::ast::extern_body_name(&m.name, &f.name)),
-                                    package: 0,
-                                },
-                            )),
-                            lib: false,
-                            receives: None,
-                            inline: false,
-                            fields: None,
-                            handler: None,
-                            names: f.params.iter().map(|p| p.name.clone()).collect(),
-                            defaults: Vec::new(),
-                            overloads: Vec::new(),
-                            iface: None,
-                            bounds: Vec::new(),
-                            annotation: None,
-                            deprecated: None,
-                json_keys: Vec::new(),
-                json_rules: Vec::new(),
-                        };
-                        (f.name.clone(), sig)
-                    })
-                    .collect();
+                let mut iface = Interface::new();
+                for (f, path) in &m.functions {
+                    let sig = Sig {
+                        type_params: f.type_params.clone(),
+                        params: f.params.iter().map(|p| self.with_structs(&p.ty)).collect(),
+                        ret: self.with_structs(&f.ret),
+                        pure: m.beam.starts_with(crate::ast::RUST_PREFIX),
+                        exported: true,
+                        arities: Vec::new(),
+                        external: Some(External::new(
+                            &m.beam,
+                            &f.target,
+                            f.unchecked,
+                            crate::ast::RustDecl {
+                                path: Some(path.clone()),
+                                span: f.span,
+                                params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                                ret: f.ret.clone(),
+                                body: f.body.is_some().then(|| crate::ast::extern_body_name(&m.name, &f.name, f.params.len())),
+                                package: 0,
+                            },
+                        )),
+                        lib: false,
+                        receives: None,
+                        inline: false,
+                        fields: None,
+                        handler: None,
+                        names: f.params.iter().map(|p| p.name.clone()).collect(),
+                        defaults: Vec::new(),
+                        overloads: Vec::new(),
+                        iface: None,
+                        bounds: Vec::new(),
+                        annotation: None,
+                        deprecated: None,
+                        json_keys: Vec::new(),
+                        json_rules: Vec::new(),
+                    };
+                    add_function(&mut iface, &f.name, sig);
+                }
                 (m.name.clone(), iface)
             })
             .collect()

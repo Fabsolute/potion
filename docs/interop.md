@@ -36,7 +36,9 @@ module Interop {
 
 - Extern blocks go before, between or after the declarations, in the same
   file. Calls look like calls to Potion modules; arity and argument types
-  are checked against the declaration.
+  are checked against the declaration. Two functions of one name with
+  different numbers of parameters are both declared, as
+  `integer_to_binary(n: int)` and `integer_to_binary(n: int, base: int)`.
 - `extern elixir module` adds the `Elixir.` prefix. Dotted Elixir names are
   allowed: `extern elixir module Date.Range` is `'Elixir.Date.Range'`, called
   by its last segment (`Range.new(...)`), like Elixir's `alias`.

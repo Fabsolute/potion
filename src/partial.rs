@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::arity;
 use crate::ast::*;
 use crate::error::{CompileError, Result, Span, Warning};
 
@@ -328,9 +329,9 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                 main.migrations.push(m);
             }
             for f in part.functions {
-                if let Some(prev) = main.functions.iter().find(|g| g.name == f.name) {
+                if let Some(prev) = main.functions.iter().find(|g| g.name == f.name && arity::overlap(arity::range(g), arity::range(&f)).is_some()) {
                     return Err(CompileError::new(
-                        format!("function `{}` is also defined in {}: a name is defined once in all parts", f.name, place(files, prev.span)),
+                        format!("function `{}` is also defined in {}: a function is defined once in all parts", f.name, place(files, prev.span)),
                         f.span,
                     ));
                 }
@@ -365,7 +366,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                         ));
                     }
                     for f in &e.functions {
-                        let other = main.externs.iter().filter(|x| x.name == e.name).flat_map(|x| &x.functions).find(|g| g.name == f.name);
+                        let other = main.externs.iter().filter(|x| x.name == e.name).flat_map(|x| &x.functions).find(|g| g.name == f.name && g.params.len() == f.params.len());
                         if let Some(g) = other {
                             let sig = |x: &ExternFunction| (x.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>(), x.ret.clone(), x.target.clone());
                             if sig(g) != sig(f) {
@@ -431,13 +432,14 @@ pub fn check_test_calls(module: &Module) -> Result<()> {
     let Some(part) = module.tests.part else {
         return Ok(());
     };
-    let own: Vec<&str> = module.functions.iter().filter(|f| f.span.file == part).map(|f| f.name.as_str()).collect();
+    // (A name the other parts have too, with other arguments, may be theirs.)
+    let has = |name: &str, tests: bool| module.functions.iter().any(|g| (g.span.file == part) == tests && arity::plain(&g.name) == name);
     let file = module.parts.get(part as usize).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     for f in module.functions.iter().filter(|f| f.span.file != part) {
         for s in &f.body {
             let mut calls = Vec::new();
             crate::typecheck::local_calls_stmt(s, &module.name, &mut calls);
-            if let Some(name) = calls.iter().find(|c| own.contains(&c.as_str())) {
+            if let Some(name) = calls.iter().find(|c| has(c, true) && !has(c, false)) {
                 return Err(CompileError::new(format!("`{name}` is a function of the test file `{file}`: only its tests can use it"), s.span()));
             }
         }

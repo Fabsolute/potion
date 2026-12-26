@@ -10444,6 +10444,9 @@ fn partial_declarations() {
     // The same name in two parts: both places.
     let err = check("user.more.potion", "partial struct User {\n    export function birthday(u: User): User { return u; }\n}\n");
     assert!(err.contains("function `birthday` is also defined in user.potion:3") && err.contains("user.more.potion:2:5"), "{err}");
+    // With other arguments it is another function, in any part.
+    let err = check("user.more.potion", "partial struct User {\n    export function birthday(u: User, years: int): User { return years == 0 ? u : u.birthday().birthday(years - 1); }\n}\n");
+    assert_eq!(err, "");
     // Only the main part has the parentheses; every part has the same kind.
     let err = check("user.more.potion", "partial struct User(x: int) {\n}\n");
     assert!(err.contains("only the part in `user.potion` has the parentheses"), "{err}");
@@ -12007,6 +12010,191 @@ fn one_arrow() {
 }
 
 #[test]
+fn functions_of_one_name() {
+    // `factorial/1` and `factorial/2`: the number of arguments picks.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("functions_of_one_name");
+    let files = [
+        ("SameNames.potion", read_example("SameNames.potion")),
+        ("A.potion", r#"module A {
+    export function factorial(n: int): int -> factorial(n, 1);
+
+    function factorial(n: int, acc: int): int {
+        if (n <= 1) { return acc; }
+        return factorial(n - 1, acc * n);
+    }
+
+    export function tt(a: int): string -> "int ${a}";
+    export function tt(a: string): string -> "string ${a}";
+    export function tt(a: int, b: int): int -> a + b;
+
+    export function greet(name: string, by: string = "hi"): string -> "${by} ${name}";
+    export function greet(): string -> "nobody";
+    export function greet(a: string, b: string, c: string): string -> "${a}${b}${c}";
+
+    export pure function area(a: float): float -> area(a, a);
+    export pure function area(a: float, b: float): float -> a * b;
+    export pure function gcd(a: int64): int64 -> gcd(a, 12);
+    export pure function gcd(a: int64, b: int64): int64 { if (b == 0) { return a; } return gcd(b, a % b); }
+
+    export inline function inl(a: int): int -> inl(a, 1);
+    export inline function inl(a: int, b: int): int -> a + b;
+
+    export function id<T>(x: T): T -> x;
+    export function id<T>(x: T, y: T): list<T> -> [x, y];
+}
+"#.to_string()),
+        ("Euro.potion", r#"struct Euro(cents: int) {
+    export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);
+    export function add(a: Euro, b: Euro, c: Euro): Euro -> a.add(b).add(c);
+    export function add(a: Euro): Euro -> a;
+}
+"#.to_string()),
+        ("Clause.potion", r#"module Clause {
+    // A signature and its clauses next to another function of the name, and
+    // a definition in full right under the clauses.
+    export function fact(n: int): int;
+    function fact(0) -> 1;
+    function fact(n) -> n * fact(n - 1);
+    export function fact(n: int, acc: int): int;
+    function fact(0, acc) -> acc;
+    function fact(n, acc) -> fact(n - 1, acc * n);
+    export function fact(n: int, a: int, b: int): int -> fact(n, a * b);
+}
+"#.to_string()),
+        ("Counter.potion", r#"server Counter(n: int = 0) {
+    export call get(state: Counter): int -> state.n;
+    export call get(state: Counter, plus: int): int -> get(state) + plus;
+    export cast add(state: Counter): Counter -> add(state, 1);
+    export cast add(state: Counter, n: int): Counter -> {...state, n: state.n + n};
+    export function make(): int -> make(2);
+    export function make(n: int): int -> n;
+}
+"#.to_string()),
+        ("Shape.potion", r#"interface Shape for T {
+    function area(shape: T): int;
+    function area(shape: T, times: int): int { return shape.area() * times; }
+    function name(shape: T): string;
+    function name(shape: T, before: string): string;
+}
+"#.to_string()),
+        ("Sq.potion", r#"struct Sq(a: int): Shape {
+    export function area(s: Sq): int -> s.a * s.a;
+    export function name(s: Sq): string -> "sq";
+    export function name(s: Sq, before: string): string -> "${before}${s.name()}";
+}
+"#.to_string()),
+        ("Rc.potion", r#"struct Rc(a: int, b: int): Shape {
+    export function area(s: Rc): int -> s.a * s.b;
+    export function area(s: Rc, times: int): int -> 1000 + times;
+    export function name(s: Rc): string -> "rc";
+    export function name(s: Rc, before: string): string -> "${before}!";
+    export function name(s: Rc, before: string, more: string): string -> "${before}${more}";
+}
+"#.to_string()),
+        ("P.potion", r#"module P {
+    export function f(a: int): int -> f(a, 1);
+    export function f(a: int, b: int): int -> a + b;
+    @deprecated("give a number")
+    export function old(): int -> 1;
+    export function old(a: int): int -> a;
+}
+"#.to_string()),
+        ("Main.potion", r#"use P.f;
+extern module lists { function seq(a: int, b: int): list<int>; function seq(a: int, b: int, step: int): list<int>; }
+module Main {
+    export function counts(): (int, string, string, int) -> (A.factorial(5), A.tt(1), A.tt("x"), A.tt(1, 2));
+    export function defaults(): (string, string, string, string) -> (A.greet(), A.greet("a"), A.greet("a", by: "yo"), A.greet("a", "b", "c"));
+    export function passed(): (int, int, list<int>) -> (5 |> A.factorial(), 1 |> A.tt(4), List.map([1, 2, 3], A.factorial));
+    export function held(): list<int> {
+        const ones: list<Fn<int, int>> = [A.factorial, n -> n + 1];
+        const named: map<string, Fn<int, int>> = {"a": A.factorial};
+        return [f in [...ones, ...Map.values(named)] -> f(4)];
+    }
+    export function native(): (float, float, int64, int64) -> (A.area(2.0), A.area(2.0, 3.0), A.gcd(18), A.gcd(18, 27));
+    export function inlined(): (int, int) -> (A.inl(3), A.inl(3, 4));
+    export function generic(): (int, list<string>) -> (A.id(1), A.id<string>("a", "b"));
+    export function externs(): (list<int>, list<int>) -> (lists.seq(1, 3), lists.seq(1, 5, 2));
+    export function dots(): (int, int, int, int, list<int>) {
+        const e = Euro(1);
+        const g: Fn<Euro, Euro, Euro> = e.add;
+        return (e.add(Euro(2)).cents, e.add(Euro(2), Euro(3)).cents, e.add().cents, g(Euro(5), Euro(6)).cents, [x in List.map([Euro(1)], e.add) -> x.cents]);
+    }
+    export function used(): (int, int, int, int) -> (f(1), f(1, 5), P.old(4), Clause.fact(5) + Clause.fact(5, 2));
+    export function served(): (int, int, int, int) {
+        const c = Counter.start();
+        c.add();
+        c.add(5);
+        return (c.get(), c.get(100), Counter.make(), Counter.make(7));
+    }
+    function show<T: Shape>(s: T): string -> "${s.area()} ${s.area(3)} ${s.name()} ${s.name("a ")} ${T.area(s, 2)}";
+    function dyn(s: Shape): string -> "${s.area()} ${s.area(3)} ${s.name()} ${s.name("a ")} ${Shape.area(s, 2)}";
+    export function shapes(): (string, string, string, string, string) -> (show(Sq(3)), show(Rc(3, 4)), dyn(Sq(3)), dyn(Rc(3, 4)), Rc(1, 1).name("a", "b"));
+}
+"#.to_string()),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let answers = [
+        "'Potion.SameNames':demo() =:= {120, [1, 2, 6], [<<\"the number 1\">>, <<\"the text tea\">>, <<\"cups: the number 2\">>], {9.0, 12.0}, 575, {5, 4}, {<<\"255\">>, <<\"FF\">>}}",
+        "lists:sort([A || {factorial, A} <- 'Potion.SameNames':module_info(functions)]) =:= [1, 2]",
+        "[A || {factorial, A} <- 'Potion.SameNames':module_info(exports)] =:= [1]",
+        "lists:sort([A || {greet, A} <- 'Potion.A':module_info(exports)]) =:= [0, 1, 2, 3]",
+        "'Potion.Main':counts() =:= {120, <<\"int 1\">>, <<\"string x\">>, 3}",
+        "'Potion.Main':defaults() =:= {<<\"nobody\">>, <<\"hi a\">>, <<\"yo a\">>, <<\"abc\">>}",
+        "'Potion.Main':passed() =:= {120, 5, [1, 2, 6]}",
+        "'Potion.Main':held() =:= [24, 5, 24]",
+        "'Potion.Main':native() =:= {4.0, 6.0, 6, 9}",
+        "'Potion.Main':inlined() =:= {4, 7}",
+        "'Potion.Main':generic() =:= {1, [<<\"a\">>, <<\"b\">>]}",
+        "'Potion.Main':externs() =:= {[1, 2, 3], [1, 3, 5]}",
+        "'Potion.Main':dots() =:= {3, 6, 1, 12, [2]}",
+        "'Potion.Main':used() =:= {2, 6, 4, 360}",
+        "'Potion.Clause':fact(3, 2, 5) =:= 60",
+        "'Potion.Main':served() =:= {6, 106, 2, 7}",
+        "'Potion.Main':shapes() =:= {<<\"9 27 sq a sq 18\">>, <<\"12 1003 rc a ! 1002\">>, <<\"9 27 sq a sq 18\">>, <<\"12 1003 rc a ! 1002\">>, <<\"ab\">>}",
+        "'Potion.A':tt(1, 2) =:= 3",
+    ];
+    for (name, options) in [
+        ("native", potion::Options::default()),
+        ("fallback", potion::Options { beam_fallback: true, ..potion::Options::default() }),
+        ("no_nif", potion::Options { beam_fallback: true, no_nif: true, ..potion::Options::default() }),
+    ] {
+        let dir = dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        build_bodies(&files, &options, &dir);
+        assert_erlang(&dir, &answers);
+    }
+}
+
+#[test]
+fn functions_of_one_name_errors() {
+    let two = "export function f(a: int): int -> a; export function f(a: int, b: int): int -> a + b;";
+    let server = "server Q(n: int) { export call get(s: Q): int -> s.n; export call get(s: Q, a: int): int -> a;";
+    let cases = [
+        (format!("module Q {{ {two} export function g(): int -> f(1, 2, 3); }}"), "`f` takes 1 or 2 arguments, not 3"),
+        (format!("module Q {{ {two} export function g() {{ const h = f; }} }}"), "there are several `f`, with 1 or 2 parameters: use it where the function type is known, or write a lambda, as in `(a) -> f(a)`"),
+        ("module Q { export function f(a: int, b: int = 1): int -> a; export function f(a: int): int -> a; }".into(), "`f` with 1 argument is defined twice"),
+        ("module Q { export function f(a: int): int -> a; export function g(): int -> 1; export function f(b: int): int -> b; }".into(), "`f` with 1 argument is defined twice"),
+        ("module Q { export function f(a: int): int -> a; function f(a: int, b: int): int -> a; }\nstruct R(n: int) { export function g(): int -> Q.f(1, 2); }".into(), "function `f/2` is not exported by module `Q`"),
+        ("module Q { export function f(a: int): int; function f(1) -> 1; export function f(a: int, b: int): int -> a; }".into(), "the clauses of `f/1` do not cover `f(_)`"),
+        (format!("{server} export function g(s: server<Q>): int -> s.get(1, 2); }}"), "`Q.get` takes 0 or 1 arguments, not 2"),
+        (format!("{server} function init(s: Q): Q -> s; function init(s: Q, a: int): Q -> s; }}"), "`init` is a function the server's process calls: there is one of it"),
+        ("struct Q(n: int) { export function add(s: Q, a: int): int -> a; export function add(s: Q, a: int, b: int): int -> a; export function g(s: Q): int -> s.add(); }".into(), "`Q.add` takes 2 or 3 arguments, not 1"),
+        ("struct Q(add: int) { export function add(s: Q): int -> 1; export function add(s: Q, a: int): int -> a; }".into(), "`add` is both a field and a function of struct `Q`"),
+        ("extern module lists { function f(a: int): int; function f(b: int): int; }\nmodule Q { export function g(): int -> lists.f(1); }".into(), "function `f` with 1 argument is declared twice"),
+        ("interface I for T { function f(a: T): int; function f(a: T, b: int): int; }\nstruct Q(n: int): I { export function f(a: Q): int -> 1; }".into(), "`Q` implements `I`, so it writes `export function f(a: Q, b: int): int`"),
+    ];
+    for (src, want) in cases {
+        let message = compile_error(&[("Q.potion", src.as_str())], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+        assert!(!message.contains(potion::arity::MARK), "{message}");
+    }
+}
+
+#[test]
 fn types_of_one_name() {
     // Told apart by their number of type arguments, in the same module and
     // in another one.
@@ -13401,7 +13589,6 @@ module M {
         ("function f(a: int): int -> { return a; };", "not a block"),
         ("function f(a: int): int -> 1;\nfunction f(b: int): int -> 2;", "can never run: the ones before it take every argument"),
         ("function f(a: list<int>): int -> 1;\nfunction f(b: list<string>): int -> 2;", "cannot be told apart"),
-        ("function f(a: int): int -> 1;\nfunction f(b: int, c: int): int -> 2;", "the same number of parameters"),
         ("function f(a: int): int -> 1;\nexport function f(b: string): int -> 2;", "`export` goes on every typed clause"),
         ("function f(a: int = 1): int -> 1;\nfunction f(b: string): int -> 2;", "cannot have defaults"),
         ("function f<T>(a: T): int -> 1;\nfunction f(b: string): int -> 2;", "cannot take type parameters"),
