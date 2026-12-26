@@ -7536,3 +7536,73 @@ module L {
               (after_arm
                 (identifier)
                 (atom)))))))))
+
+================================================================================
+JSON or structs in a type parameter's constraint
+================================================================================
+
+module M {
+    export function send<T: json | Binary>(client: Client<T>, message: T) {}
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (constrained_type_parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (block)))))
+
+================================================================================
+A `<` that starts no tag in HTML
+================================================================================
+
+module M {
+    function page(): Html -> html"<script>if (n < 4000) go();</script>";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (html_literal
+            (html_open)
+            (html_tag
+              (html_tag_name))
+            (html_text)
+            (html_text)
+            (html_text)
+            (html_tag
+              (html_tag_name))))))))

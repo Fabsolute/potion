@@ -9109,6 +9109,17 @@
           "type": "TOKEN",
           "content": {
             "type": "PREC",
+            "value": 2,
+            "content": {
+              "type": "PATTERN",
+              "value": "<[^A-Za-z\\/!\"\\\\$&]"
+            }
+          }
+        },
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
             "value": -1,
             "content": {
               "type": "STRING",

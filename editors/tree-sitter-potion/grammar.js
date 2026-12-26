@@ -1427,8 +1427,9 @@ module.exports = grammar({
       alias($.sql_interpolation, $.interpolation),
     ),
 
-    // (stronger than a `//` comment, which a URL in the text is not)
-    html_text: _ => choice(token(prec(2, /[^<"\\$&]+/)), token(prec(-1, '$')), token(prec(-1, '&'))),
+    // (stronger than a `//` comment, which a URL in the text is not; a `<`
+    // that starts no tag is text: `if (n < 4000)` in a `<script>`)
+    html_text: _ => choice(token(prec(2, /[^<"\\$&]+/)), token(prec(2, /<[^A-Za-z\/!"\\$&]/)), token(prec(-1, '$')), token(prec(-1, '&'))),
     html_entity: _ => token(prec(3, /&[A-Za-z0-9#]+;/)),
     html_comment: _ => token(prec(3, seq('<!--', /([^-"]|-[^-"])*/, '-->'))),
     html_doctype: _ => token(prec(3, /<![A-Za-z][^>"]*>/)),
