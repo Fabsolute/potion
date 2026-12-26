@@ -1904,7 +1904,7 @@ fn tail_statements(f: &Function, stmts: &mut [Stmt]) {
                 let span = *span;
                 let mut e = e.clone();
                 *s = match e.kind {
-                    ExprKind::Cond(c, a, b) => Stmt::If { cond: *c, then_body: returned(f, *a), else_body: Some(returned(f, *b)), span },
+                    ExprKind::Cond(c, a, b) => Stmt::If { cond: *c, then_body: returned(f, *a), else_body: Some(returned(f, *b)), fill: false, span },
                     ExprKind::Match(value, arms) => {
                         let arms = arms
                             .into_iter()
@@ -2993,7 +2993,15 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             let parts: Vec<String> = items.iter().zip(&ts).map(|(it, t)| conv(&expr(cx, it), it.ty.as_ref().expect("typed"), t)).collect();
             format!("{}({})", rust_type(&ty()), parts.join(", "))
         }
-        ExprKind::Field(obj, name) => format!("({}).f_{name}.clone()", expr(cx, obj)),
+        // (A field narrowed by a check holds a value of its declared type.)
+        ExprKind::Field(obj, name) => {
+            let code = format!("({}).f_{name}.clone()", expr(cx, obj));
+            let fields = crate::rusttypes::fields(obj.ty.as_ref().expect("typed"));
+            match fields.iter().find(|(n, _)| n == name) {
+                Some((_, t)) => conv(&code, t, &ty()),
+                None => code,
+            }
+        }
         ExprKind::StructLit(_, fields) => {
             let t = ty();
             let fs = crate::rusttypes::fields(&t);

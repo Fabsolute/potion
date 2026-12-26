@@ -11318,7 +11318,7 @@ fn field_and_key_assignment() {
         ("let u = User(age: 1); u[\"age\"] = 2;", "replaces fields by name"),
         ("let xs = [1, 2]; xs[0] = 3;", "a list is not changed at a position"),
         ("let xs = [1, 2]; xs[0] += 3;", "a list is not changed at a position"),
-        ("let v: User | Other = User(age: 1); v.age = 2;", "take the value apart with `match` first"),
+        ("let v = either(); v.age = 2;", "take the value apart with `match` first"),
         ("find().age = 5;", "the part assigned must be reached from a variable"),
         ("(1 + 2) = 3;", "only a variable, or a field or key of one, can be assigned"),
         ("let u = User(age: 1); const f = () => { u.age = 2; };", "a lambda cannot assign `u`, a variable from outside it"),
@@ -11331,7 +11331,7 @@ fn field_and_key_assignment() {
     ];
     for (body, expected) in cases {
         let src = format!(
-            "struct User(age: int) {{ }}\nstruct Other(id: int) {{ }}\nmodule U {{ function f(x: int) {{ }} function find(): User {{ return User(age: 1); }}\n export function h(o: Option<User>) {{ {body} }} }}"
+            "struct User(age: int) {{ }}\nstruct Other(id: int) {{ }}\nmodule U {{ function f(x: int) {{ }} function find(): User {{ return User(age: 1); }} function either(): User | Other {{ return Other(1); }}\n export function h(o: Option<User>) {{ {body} }} }}"
         );
         let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
@@ -11882,12 +11882,12 @@ module M {
 
 #[test]
 fn method_calls_on_values_that_are_not_structs() {
-    // A name in a pattern has the type of the whole value: the error says
-    // how to pick the member (it said "unknown module `s`").
+    // On a union the error says how to pick the member (it said "unknown
+    // module `s`").
     let shape = "interface Shape for T { function area(s: T): float; }\nstruct Circle(r: float): Shape { export function area(c: Circle): float -> 3.0 * c.r * c.r; }\n";
     let cases = [
         (
-            format!("{shape}module U {{ export function f(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s -> s.area() }}; }}"),
+            format!("{shape}module U {{ export function f(v: Shape | #none): float -> match (v) {{ #none if 1 > 2 -> 0.0, s -> s.area() }}; }}"),
             "`.area(...)` calls a function of a struct, and `#none | Shape` is not one: pick the `Shape` with a typed pattern first, as in `s: Shape -> s.area(...)`",
         ),
         (format!("{shape}struct Order(shape: Shape | #none);\nmodule U {{ export function f(o: Order): float -> o.shape.area(); }}"), "as in `x: Shape -> x.area(...)`"),
@@ -11904,6 +11904,7 @@ fn method_calls_on_values_that_are_not_structs() {
          module U {{\n\
              export function f(): list<int> {{ const lists = [1]; return lists.reverse(lists); }}\n\
              export function g(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s: Shape -> s.area() }};\n\
+             export function h(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s -> s.area() }};\n\
          }}"
     );
     potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
@@ -12913,7 +12914,7 @@ fn default_operator_errors() {
         ("function f(m: #ok | (#error, string)): int -> m ?? 0;", "has no `#none` or `Ok(...)` member"),
         ("function f(m: #none): int -> m ?? 1;", "never has a value: it is `#none`"),
         ("function f(m: Option<int>): int { let x = g(m)??; return 1; }", "`??` needs a value after it, the one to use when there is none on its left: `g(m) ?? 0` (to unwrap twice, write `(g(m)?)?`)"),
-        ("function f(m: int | #none): int { let port = m; port ??= 80; return 1; }", "there is no `??=`: write `port = port ?? ...;`"),
+        ("function f(m: int | #none): int { let port = m; const n = port ??= 80; return 1; }", "`??=` gives no value: write it as a statement of its own, `port ??= ...;`, and use `port` after it"),
         ("function f(m: int | #none): int { return m ?? return 3; }", "to leave the function, write `let Ok(x) = ... else"),
         ("function f(m: Option<int>, n: Option<int>): Option<int> { return Ok(m ?? n?); }", "`?` cannot be used here (on the right of `&&`, `||` or `??`"),
         ("function f(count: Option<int>): int -> count ?? 0 + 1;", "`+` after `??` needs parentheses: write `(count ?? 0) + 1` or `count ?? (0 + 1)`"),
@@ -16026,4 +16027,154 @@ fn check_file_defaults_elsewhere() {
             panic!("{}", e.render(name, text));
         }
     }
+}
+
+#[test]
+fn narrowing() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/narrow_cases.potion").unwrap();
+    let source = |name: &str, pure: &str| cases.replace("NAME", name).replace("PURE ", pure);
+    // (The two share the struct.)
+    let pure = source("NarP", "pure ").lines().filter(|l| !l.starts_with("struct ")).map(|l| format!("{l}\n")).collect::<String>();
+    // What a pure function cannot do.
+    let ordinary = "struct Order(note: string | #none, count: int | #none = #none);\n\
+    module NarO {\n\
+        export function read(m: map<string, int | #none>, key: string): int {\n\
+            if (m[\"tea\"] == #none || m[key] == #none) { return 0; }\n\
+            m[\"milk\"] = #none;\n\
+            return m[\"tea\"] + Map.size(m);\n\
+        }\n\
+        function key(): string { IO.println(\"key\"); return \"x\"; }\n\
+        export function fills(n: int | #none): map<string, int | #none> {\n\
+            let m: map<string, int | #none> = {\"x\": n};\n\
+            m[key()] ??= 5;\n\
+            m[\"x\"] ??= 6;\n\
+            m[\"x\"] += 1;\n\
+            return m;\n\
+        }\n\
+        export function names(m: map<string, int | #none>): map<string, int> { return {(k, v) in m if v != #none -> [k]: v + 1}; }\n\
+        export function lambdas(n: int | #none): int {\n\
+            let x = n;\n\
+            if (x == #none) { x = 1; }\n\
+            const f = () => (x as const) + 1;\n\
+            x = #none;\n\
+            const y: #none = x;\n\
+            return y == #none ? f() : 0;\n\
+        }\n\
+        export function declared(): (list<int>, Option<int>, int) {\n\
+            let r: Option<int> = #none;\n\
+            const mapped = Option.map(r, (n) => n + 1);\n\
+            const count = Option.unwrap_or(r, 4);\n\
+            r = Ok(3);\n\
+            const Ok(n) = r;\n\
+            return ([count, n], mapped, r ?? 0);\n\
+        }\n\
+        export function parts(order: Order): string {\n\
+            order.count ??= 2;\n\
+            order.note ??= \"none\";\n\
+            const note: string = order.note;\n\
+            const n: int = order.count;\n\
+            return note + String.repeat(\"!\", n);\n\
+        }\n\
+        export function ends(xs: list<int | #none>): int {\n\
+            let sum = 0;\n\
+            for (const x in xs) { if (x == #none) { continue; } sum += x; }\n\
+            return sum;\n\
+        }\n\
+        export function taken(): int { let r: Option<int> = Ok(1); const Ok(n) = r else { return 0; }; r = #none; return n; }\n\
+        export function tested(message: int | #stop | #none): string {\n\
+            return match (message) { #stop -> \"stop\", m if m != #none -> \"${m + 1}\", _ -> \"none\" };\n\
+        }\n\
+    }\n"
+        .replace("note + String.repeat(\"!\", n)", "\"${note}${n}\"");
+    let same = "[ begin P = 'Potion.NarP':F(X), {F, X, P} = {F, X, 'Potion.NarB':F(X)} end || F <- [early, fallback, 'cond', arms, same, again, copy, iflet, fill_int, need, three, after_none, dropped], X <- [none, 1, 7], not (F =:= need andalso X =:= none), erlang:function_exported('Potion.NarB', F, 1) ] =/= []";
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("narrow-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(
+            &[("NarB.potion", &source("NarB", "")), ("NarP.potion", &pure), ("NarO.potion", &ordinary), ("Narrowing.potion", &read_example("Narrowing.potion"))],
+            &options,
+            &dir,
+        );
+        assert_erlang(
+            &dir,
+            &[
+                same,
+                "[ {M, 80, 81, 81, 5} = {M, M:early(none), M:fallback(none), M:fill_int(none), M:'cond'(4)} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ {M, 9, 4, 81, 5, true} = {M, M:biggest([3, 9, 2]), M:wait(), M:reuse(), M:opt({ok, 5}), M:again(3)} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ {M, [1, 5], 6, 11, 14, 80} = {M, M:total([1, none, 5]), M:status(5), M:typed(), M:unopt(), M:known()} || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ [0, 1, 7, 2, 102] = [M:three(X) || X <- [none, <<\"a\">>, 7, <<\"zz\">>, 2]] || M <- ['Potion.NarB', 'Potion.NarP'] ] =/= []",
+                "[ begin U = #'Potion.Person':'Person'{name = <<\"Ada\">>, email = E, age = none}, {<<\"none\">>, 19, 0, 0, 8} = {M:mail(U), M:fill(U), M:pick(U), M:pick2(U), M:field(U)} end || M <- ['Potion.NarB', 'Potion.NarP'], E <- [none] ] =/= []",
+                "[ (try M:need(none) catch error:R -> R end) || M <- ['Potion.NarB', 'Potion.NarP'] ] =:= [<<\"no port\">>, <<\"no port\">>]",
+                "'Potion.NarO':read(#{<<\"tea\">> => 3, <<\"x\">> => 1}, <<\"x\">>) =:= 6",
+                "['Potion.NarO':fills(N) || N <- [none, 1]] =:= [#{<<\"x\">> => 6}, #{<<\"x\">> => 2}]",
+                "'Potion.NarO':names(#{<<\"a\">> => 1, <<\"b\">> => none}) =:= #{<<\"a\">> => 2}",
+                "['Potion.NarO':lambdas(N) || N <- [none, 5]] =:= [2, 6]",
+                "'Potion.NarO':declared() =:= {[4, 3], none, 3}",
+                "'Potion.NarO':parts(#'Potion.Order':'Order'{note = none, count = none}) =:= <<\"none2\">>",
+                "'Potion.NarO':ends([1, none, 4]) =:= 5",
+                "'Potion.NarO':taken() =:= 1",
+                "['Potion.NarO':tested(M) || M <- [stop, none, 4]] =:= [<<\"stop\">>, <<\"none\">>, <<\"5\">>]",
+                "'Potion.Narrowing':demo() =:= [<<\"80 4001\">>, <<\"443 none\">>, <<\"true false\">>, <<\"12\">>, <<\"9 0\">>, <<\"Ada <ada@potion.dev> 2, Bob\">>, <<\"0 8\">>]",
+            ],
+        );
+    }
+}
+
+#[test]
+fn narrowing_errors() {
+    let module = |body: &str| {
+        format!(
+            "struct User(email: string | #none, n: int | #none = #none);\n\
+             module M {{ function next(): int | #none {{ return 1; }} function yes(): bool {{ return true; }}\n\
+             export function f(p: int | #none, m: map<string, int | #none>, key: string, u: User) {{\n{body}\n}} }}"
+        )
+    };
+    let wide = "operator `+` cannot be applied to `#none | int` and `int`";
+    let mut wrong = Vec::new();
+    for (body, want) in [
+        // What was known ends where it may change.
+        ("if (m[key] == #none) { return; } m[\"tea\"] = #none; const x = m[key] + 1;", wide),
+        ("let k = key; if (m[k] == #none) { return; } k = \"b\"; const x = m[k] + 1;", wide),
+        ("if (u.n == #none) { return; } u = User(\"a\"); const x = u.n + 1;", wide),
+        ("if (p == #none) { return; } p = next(); const x = p + 1;", wide),
+        ("let x: int | #none = 1; while (yes()) { const y = x + 1; x = #none; }", wide),
+        ("let x: int | #none = 1; for (const i in 1..3) { x = #none; } const y = x + 1;", wide),
+        ("let x = next(); while (x == #none) { if (yes()) { break; } x = next(); } const y = x + 1;", wide),
+        ("outer: while (p == #none) { while (yes()) { break outer; } } const y = p + 1;", wide),
+        ("let x = p; match (x) { #none -> { x = 1; }, _ -> { x = #none; } } const y = x + 1;", wide),
+        // Only what the condition says.
+        ("if (p == #none && yes()) { return; } const y = p + 1;", wide),
+        ("if (yes() || (p != #none && p > 3)) { const y = p + 1; }", wide),
+        ("const y = match (p) { #none if 1 > 2 -> 0, n -> n + 1 };", wide),
+        ("const y = match (p) { 0 -> 0, n -> n + 1 };", wide),
+        ("p += 1;", wide),
+        ("let x = p; if (x == #none) { return; } const l = () => x + 1; x = #none;", "`x` is assigned, so this lambda must say which value it reads"),
+        ("if (p == #none) { return; } const y = match (p) { 1 -> 0 };", "this `match` does not cover every `int`"),
+        // `??=`.
+        ("let r: Option<int> = Ok(1); r ??= 3;", "`(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`"),
+        ("let r = 1; r ??= 3;", "this `??=` can never run: `r` is a `int`, which has no `#none`"),
+        ("let c = {\"a\": 1}; c[\"a\"] ??= 3;", "A missing key raises `badkey`"),
+        ("const x = next(); x ??= 3;", "`x` is a `const` and cannot be assigned"),
+        ("p ??= \"x\";", "this is a `string`"),
+        ("next() ??= 3;", "only a variable, or a field or key of one, can be assigned"),
+        ("for (let i = next(); yes(); i ??= 1) { }", "the step of `for` assigns a variable"),
+    ] {
+        let message = compile_error(&[("M.potion", &module(body))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{body}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // For editors: the reads that are narrower than declared.
+    let src = module("if (p == #none || u.n == #none) { return; }\nconst x = p + u.n;\nconst y = p;\np = #none;\nconst z = p;");
+    let (r, seen) = potion::typecheck::with_narrowed_types(|| potion::check_file(Path::new("M.potion"), &src, &[]));
+    r.unwrap_or_else(|e| panic!("{}", e.message));
+    let seen: Vec<(String, usize, usize, String)> = seen.into_iter().map(|b| (b.name, b.span.line, b.span.col, b.ty.to_string())).collect();
+    let want = |n: &str, line, col, t: &str| (n.to_string(), line, col, t.to_string());
+    assert_eq!(seen, [want("p", 5, 11, "int"), want("u.n", 5, 15, "int"), want("p", 6, 11, "int"), want("p", 8, 11, "#none")]);
 }

@@ -3827,6 +3827,13 @@ impl Parser {
                 self.expect(Tok::Semi)?;
                 Ok(if w == "break" { Stmt::Break { label, span } } else { Stmt::Continue { label, span } })
             }
+            // `port ??= 80;`
+            Tok::Ident(_) if self.fill_at(1) => {
+                let target = self.unary()?;
+                let stmt = self.assign_to(target, span)?;
+                self.expect(Tok::Semi)?;
+                Ok(stmt)
+            }
             // `total = total + n;`, `total += n;`, `i++;`
             Tok::Ident(_) if self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some() => {
                 let stmt = self.assignment()?;
@@ -3848,7 +3855,7 @@ impl Parser {
                 let expr = self.expr();
                 self.assign_at = saved;
                 let expr = expr?;
-                if *self.peek() == Tok::Assign || self.compound_at(0).is_some() {
+                if *self.peek() == Tok::Assign || self.compound_at(0).is_some() || self.fill_at(0) {
                     let s = self.assign_to(expr, span)?;
                     self.expect(Tok::Semi)?;
                     return Ok(s);
@@ -3905,6 +3912,13 @@ impl Parser {
         }
     }
 
+    /// Whether `??=` (`??` and `=`, with nothing between) starts `k` tokens
+    /// ahead.
+    fn fill_at(&self, k: usize) -> bool {
+        let (Some(a), Some(b)) = (self.tokens.get(self.pos + k), self.tokens.get(self.pos + k + 1)) else { return false };
+        a.tok == Tok::Default && b.tok == Tok::Assign && b.span.line == a.span.line && b.span.col == a.span.col + 2
+    }
+
     /// `x = value`, `x += value` (`x = x + value`), `x++` (`x = x + 1`),
     /// without the `;`.
     fn assignment(&mut self) -> Result<Stmt> {
@@ -3929,10 +3943,13 @@ impl Parser {
     /// variable gets a copy with that part changed, `user = {...user, age:
     /// 37}`. Keys that are not a literal or a variable are taken once,
     /// before anything else (`m[next()] += cost()` calls `next` once).
+    /// Also `x ??= value` for a variable or a part of one: `if (x == #none)
+    /// { x = value; }`.
     fn assign_to(&mut self, target: Expr, span: Span) -> Result<Stmt> {
         let compound = self.compound_at(0);
+        let fill = self.fill_at(0);
         self.advance();
-        if compound.is_some() {
+        if compound.is_some() || fill {
             self.advance();
         }
         // The path, from the variable out.
@@ -3948,7 +3965,7 @@ impl Parser {
                     steps.push(((**key).clone(), false));
                     cur = base;
                 }
-                ExprKind::Var(n) if !steps.is_empty() => break n.clone(),
+                ExprKind::Var(n) if fill || !steps.is_empty() => break n.clone(),
                 _ if steps.is_empty() => {
                     return Err(CompileError::new("only a variable, or a field or key of one, can be assigned, as in `total = total + n;` or `user.age = 37;`", span));
                 }
@@ -3985,6 +4002,8 @@ impl Parser {
             };
             reads.push(Expr::new(read, k.span));
         }
+        let read = reads.last().unwrap().clone();
+        let path = !steps.is_empty();
         let mut value = match compound {
             Some((op, _)) => Expr::new(ExprKind::Binary(op, Box::new(reads.pop().unwrap()), Box::new(rhs)), span),
             None => {
@@ -3992,9 +4011,23 @@ impl Parser {
                 rhs
             }
         };
-        for ((k, _), base) in steps.into_iter().zip(reads).rev() {
+        // `port ??= raise "no port";`
+        let raises = fill && value.raises();
+        for ((k, _), base) in steps.into_iter().zip(reads).rev().filter(|_| !raises) {
             let at = k.span;
             value = Expr::new(ExprKind::MapUpdate(Box::new(base), vec![(k, value)]), at);
+        }
+        if fill {
+            let none = Expr::new(ExprKind::Atom("none".into()), span);
+            let cond = Expr::new(ExprKind::Binary(BinOp::Eq, Box::new(read), Box::new(none)), span);
+            let then = if raises { Stmt::Expr { expr: value, span } } else { Stmt::Assign { name, value, span, path } };
+            let mut stmt = Stmt::If { cond, then_body: vec![then], else_body: None, fill: true, span };
+            for (tmp, key) in lets.into_iter().rev() {
+                let at = key.span;
+                let arm = MatchArm { pattern: Pattern::Name(tmp, at), assignable: false, guard: None, body: ArmBody::Block(vec![stmt]), span: at };
+                stmt = Stmt::Expr { expr: Expr::new(ExprKind::Match(Box::new(key), vec![arm]), at), span };
+            }
+            return Ok(stmt);
         }
         for (tmp, key) in lets.into_iter().rev() {
             let at = key.span;
@@ -4410,7 +4443,7 @@ impl Parser {
         self.head_close("if")?;
         let then_body = self.block()?;
         let else_body = self.else_part()?;
-        Ok(Stmt::If { cond, then_body, else_body, span })
+        Ok(Stmt::If { cond, then_body, else_body, fill: false, span })
     }
 
     /// `idle_timeout 600_000` after a supervisor's entry, if there.
@@ -4649,6 +4682,10 @@ impl Parser {
                 continue;
             }
             if *self.peek() == Tok::Default && Self::DEFAULT_PREC >= min_prec {
+                // `user.email ??= "none";`: an assignment statement.
+                if self.assign_at == Some(lhs.span) && self.fill_at(0) {
+                    break;
+                }
                 lhs = self.default_expr(lhs)?;
                 continue;
             }
@@ -4678,9 +4715,9 @@ impl Parser {
     fn default_expr(&mut self, lhs: Expr) -> Result<Expr> {
         let at = self.advance().span;
         match self.peek() {
-            Tok::Assign | Tok::EqEq => {
+            Tok::Assign => {
                 let x = lhs.written().unwrap_or_else(|| "x".to_string());
-                return Err(CompileError::new(format!("there is no `??=`: write `{x} = {x} ?? ...;`"), at));
+                return Err(CompileError::new(format!("`??=` gives no value: write it as a statement of its own, `{x} ??= ...;`, and use `{x}` after it"), at));
             }
             Tok::Return => {
                 return Err(CompileError::new(

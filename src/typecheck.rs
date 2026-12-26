@@ -2476,6 +2476,195 @@ struct Scopes {
     kinds: Vec<HashMap<String, Kind>>,
     /// Levels below this one are outside the lambda being checked.
     floor: usize,
+    /// What is known here about variables, and fields and keys of them,
+    /// beyond the type they were declared with (see [`Fact`]). Statements
+    /// change nothing else in the scopes around them.
+    facts: Facts,
+}
+
+/// What is known at one point of the code.
+#[derive(Clone, Default)]
+struct Facts {
+    /// The narrowed places: one without an entry has its declared type.
+    places: HashMap<Place, Fact>,
+    /// A check above can never go this way (`port != #none` right after
+    /// `port = #none;`): this point says nothing about the code after it.
+    never: bool,
+}
+
+/// A variable (`port`), or a part of one reached by field names and keys
+/// (`user.email`, `m["tea"]`, `m[key]`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct Place {
+    /// The level that declares the variable.
+    level: usize,
+    name: String,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Step {
+    /// A field, or a key written as a literal (its text).
+    Key(String),
+    /// The value of a variable: its level and name.
+    Var(usize, String),
+    /// Some key (only in what an assignment changes).
+    Any,
+}
+
+impl Step {
+    /// Whether the two are never the same key.
+    fn apart(&self, other: &Step) -> bool {
+        matches!((self, other), (Step::Key(a), Step::Key(b)) if a != b)
+    }
+}
+
+/// What a check or an assignment told about a place of a union type: `now`
+/// holds the members it can still be. It can be given any `declared` value.
+#[derive(Clone, PartialEq, Debug)]
+struct Fact {
+    now: Type,
+    declared: Type,
+}
+
+/// `facts` where two ways through the code meet: a place is what it is on
+/// one of them.
+fn join_facts(facts: &mut Facts, other: &Facts) {
+    if other.never {
+        return;
+    }
+    if facts.never {
+        *facts = other.clone();
+        return;
+    }
+    facts.places.retain(|place, fact| {
+        let Some(o) = other.places.get(place) else { return false };
+        match Type::union(vec![fact.now.clone(), o.now.clone()]) {
+            Ok(t) if t.members().len() < fact.declared.members().len() => {
+                fact.now = t;
+                true
+            }
+            _ => false,
+        }
+    });
+}
+
+/// The members of union `t` that `keep` takes, as a type; `None` when that
+/// is all of them, or none (code that never runs keeps the type), or `t` is
+/// no union.
+fn only_members(t: &Type, keep: &dyn Fn(&Type) -> bool) -> Option<Type> {
+    let Type::Union(parts) = t.unfold() else { return None };
+    let mut left = Vec::new();
+    let mut dropped = false;
+    for part in parts {
+        let members = part.members();
+        let kept: Vec<Type> = members.iter().filter(|m| keep(m)).cloned().collect();
+        if kept.len() == members.len() {
+            // (A recursive type stays under its name.)
+            left.push(part);
+        } else {
+            dropped = true;
+            left.extend(kept);
+        }
+    }
+    if !dropped || left.is_empty() {
+        return None;
+    }
+    Type::union(left).ok()
+}
+
+/// The text of a key that is a literal, or `None`.
+fn key_text(k: &Expr) -> Option<String> {
+    match &k.kind {
+        ExprKind::Atom(a) => Some(format!("#{a}")),
+        ExprKind::Bool(b) => Some(format!("#{b}")),
+        ExprKind::Str(t) => Some(format!("{t:?}")),
+        ExprKind::Int(n) => Some(n.trim_start_matches('0').to_string()),
+        _ => None,
+    }
+}
+
+/// For the value of `user.address.city = "Lund";` (`{...user, address:
+/// {...user.address, city: "Lund"}}`): the keys from variable `name` to the
+/// part assigned, that part as it is read, and its new value.
+fn assigned_part<'e>(name: &str, value: &'e Expr) -> (Vec<&'e Expr>, Expr, &'e Expr) {
+    let same_key = |a: &Expr, b: &Expr| match (&a.kind, &b.kind) {
+        (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+        _ => key_text(a).is_some() && key_text(a) == key_text(b),
+    };
+    fn same(a: &Expr, b: &Expr, same_key: &dyn Fn(&Expr, &Expr) -> bool) -> bool {
+        match (&a.kind, &b.kind) {
+            (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
+            (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same(x, y, same_key),
+            (ExprKind::Index(x, k), ExprKind::Index(y, l)) => same_key(k, l) && same(x, y, same_key),
+            _ => false,
+        }
+    }
+    let mut read = Expr::new(ExprKind::Var(name.to_string()), value.span);
+    let mut keys = Vec::new();
+    let mut e = value;
+    loop {
+        match &e.kind {
+            // `m[next()] = 1`: the key is named first.
+            ExprKind::Match(_, arms) if arms.len() == 1 && matches!(&arms[0].pattern, Pattern::Name(n, _) if n.starts_with("key@")) => match &arms[0].body {
+                ArmBody::Expr(b) => e = b,
+                ArmBody::Block(_) => break,
+            },
+            ExprKind::MapUpdate(base, entries) if entries.len() == 1 && same(base, &read, &same_key) => {
+                let (k, v) = &entries[0];
+                keys.push(k);
+                let step = match &k.kind {
+                    ExprKind::Atom(f) => ExprKind::Field(Box::new(read), f.clone()),
+                    _ => ExprKind::Index(Box::new(read), Box::new(k.clone())),
+                };
+                read = Expr::new(step, k.span);
+                e = v;
+            }
+            _ => break,
+        }
+    }
+    (keys, read, e)
+}
+
+/// The type of a checked value before it was widened to the type expected
+/// where it is: for a `match` or `c ? a : b`, what its arms give.
+fn given_type(e: &Expr) -> Option<Type> {
+    let parts: Vec<&Expr> = match &e.kind {
+        ExprKind::Match(_, arms) => arms.iter().filter_map(|a| if let ArmBody::Expr(b) = &a.body { Some(b) } else { None }).collect(),
+        ExprKind::Cond(_, a, b) => vec![a, b],
+        _ => return e.ty.clone(),
+    };
+    let types: Option<Vec<Type>> = parts.into_iter().filter(|p| !p.raises()).map(given_type).collect();
+    match types {
+        Some(ts) if !ts.is_empty() => Type::union(ts).ok(),
+        _ => e.ty.clone(),
+    }
+}
+
+/// Whether condition `c` compares anything with an atom.
+fn compares_atom(c: &Expr) -> bool {
+    match &c.kind {
+        ExprKind::Unary(UnOp::Not, x) => compares_atom(x),
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, b) => compares_atom(a) || compares_atom(b),
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => matches!(a.kind, ExprKind::Atom(_)) != matches!(b.kind, ExprKind::Atom(_)),
+        _ => false,
+    }
+}
+
+/// The assignments in `stmts`, also in the blocks in them: the variable,
+/// and the value where only a part of it changes.
+fn assignments<'e>(stmts: &'e [Stmt], out: &mut Vec<(&'e str, Option<&'e Expr>)>) {
+    fn in_expr<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Option<&'e Expr>)>) {
+        e.blocks().into_iter().for_each(|b| assignments(b, out));
+        e.children().into_iter().for_each(|c| in_expr(c, out));
+    }
+    for s in stmts {
+        if let Stmt::Assign { name, value, path, .. } = s {
+            out.push((name, path.then_some(value)));
+        }
+        s.blocks().into_iter().for_each(|b| assignments(b, out));
+        s.exprs().into_iter().for_each(|e| in_expr(e, out));
+    }
 }
 
 /// How a variable was declared.
@@ -2829,6 +3018,34 @@ fn record(name: &str, span: Span, ty: &Type) {
     });
 }
 
+thread_local! {
+    static NARROWED: std::cell::RefCell<Option<Vec<BindingType>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `e` reads a narrowed variable, field or key: a `t` here.
+#[inline(never)]
+fn note_narrowed(e: &Expr, t: &Type, scopes: &Scopes) {
+    NARROWED.with(|n| {
+        if let (Some(v), Some(_)) = (n.borrow_mut().as_mut(), scopes.fact(e)) {
+            // (Some code is checked more than once: the last time counts.)
+            let name = e.written().unwrap_or_default();
+            v.retain(|b| b.span != e.span || b.name != name);
+            v.push(BindingType { name, span: e.span, ty: t.clone() });
+        }
+    });
+}
+
+/// Runs `f` (which type-checks) and also returns, for editors, the reads of
+/// variables, fields and keys that are narrower there than declared: what is
+/// read as written (`port`, `user.email`), where it starts, and its type
+/// there.
+pub fn with_narrowed_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
+    let outer = NARROWED.with(|b| b.replace(Some(Vec::new())));
+    let r = f();
+    let got = NARROWED.with(|b| b.replace(outer)).unwrap_or_default();
+    (r, got)
+}
+
 /// Runs `f` (which type-checks) and also returns the types of the names
 /// bound while checking, for editors. A check that fails still returns the
 /// bindings seen before the error.
@@ -2841,7 +3058,7 @@ pub fn with_binding_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
 
 impl Scopes {
     fn new() -> Scopes {
-        Scopes { stack: vec![HashMap::new()], kinds: vec![HashMap::new()], floor: 0 }
+        Scopes { stack: vec![HashMap::new()], kinds: vec![HashMap::new()], floor: 0, facts: Facts::default() }
     }
 
     fn push(&mut self, level: HashMap<String, Type>) {
@@ -2852,10 +3069,104 @@ impl Scopes {
     fn pop(&mut self) {
         self.stack.pop();
         self.kinds.pop();
+        let n = self.stack.len();
+        self.facts.places.retain(|p, _| p.level < n && !p.steps.iter().any(|s| matches!(s, Step::Var(l, _) if *l >= n)));
     }
 
+    /// The type of variable `name` here: the declared one, or what is left
+    /// of it (see [`Fact`]).
     fn lookup(&self, name: &str) -> Option<Type> {
-        self.stack.iter().rev().find_map(|s| s.get(name).cloned())
+        let level = self.level(name)?;
+        if !self.facts.places.is_empty() {
+            if let Some(f) = self.facts.places.get(&Place { level, name: name.to_string(), steps: Vec::new() }) {
+                return Some(f.now.clone());
+            }
+        }
+        self.stack[level].get(name).cloned()
+    }
+
+    fn level(&self, name: &str) -> Option<usize> {
+        (0..self.stack.len()).rev().find(|&i| self.stack[i].contains_key(name))
+    }
+
+    fn step(&self, key: &Expr) -> Step {
+        match &key.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) => self.level(n).map_or(Step::Any, |l| Step::Var(l, n.clone())),
+            _ => key_text(key).map_or(Step::Any, Step::Key),
+        }
+    }
+
+    /// The place `e` reads, if it is one.
+    fn place(&self, e: &Expr) -> Option<Place> {
+        let (target, step) = match &e.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) => return Some(Place { level: self.level(n)?, name: n.clone(), steps: Vec::new() }),
+            ExprKind::Field(t, f) => (t, Step::Key(format!("#{f}"))),
+            ExprKind::Index(t, k) => (t, self.step(k)),
+            _ => return None,
+        };
+        if step == Step::Any {
+            return None;
+        }
+        let mut place = self.place(target)?;
+        place.steps.push(step);
+        Some(place)
+    }
+
+    /// The place `e` reads, if it is narrowed here.
+    fn fact(&self, e: &Expr) -> Option<(Place, &Fact)> {
+        if self.facts.places.is_empty() {
+            return None;
+        }
+        let place = self.place(e)?;
+        self.facts.places.get(&place).map(|f| (place, f))
+    }
+
+    /// These scopes with `places` as they were declared.
+    fn without(&self, places: &[Place]) -> Scopes {
+        let mut wide = self.clone();
+        places.iter().for_each(|p| {
+            wide.facts.places.remove(p);
+        });
+        wide
+    }
+
+    /// From here on `place`, declared as `declared`, is a `now`.
+    fn learn(&mut self, place: Place, now: Type, declared: &Type) {
+        if now.members().len() < declared.members().len() {
+            self.facts.places.insert(place, Fact { now, declared: declared.clone() });
+        } else {
+            self.facts.places.remove(&place);
+        }
+    }
+
+    /// Variable `name` gets a new value (its parts at `keys` do, when it
+    /// has some): what was known about it is gone.
+    fn forget(&mut self, name: &str, keys: &[&Expr]) {
+        if self.facts.places.is_empty() {
+            return;
+        }
+        let Some(level) = self.level(name) else { return };
+        let steps: Vec<Step> = keys.iter().map(|k| self.step(k)).collect();
+        self.facts.places.retain(|p, _| {
+            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
+                return !steps.is_empty();
+            }
+            // A part around the one assigned stays what it is.
+            (p.level, p.name.as_str()) != (level, name) || p.steps.len() < steps.len() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
+        });
+    }
+
+    /// Before a loop whose rounds run `bodies`: what they assign may have
+    /// any value at the start of a round, and after the loop.
+    fn before_loop(&mut self, bodies: &[&[Stmt]]) {
+        if self.facts.places.is_empty() {
+            return;
+        }
+        let mut all = Vec::new();
+        bodies.iter().for_each(|b| assignments(b, &mut all));
+        for (name, value) in all {
+            self.forget(name, &value.map(|v| assigned_part(name, v).0).unwrap_or_default());
+        }
     }
 
     /// The level that declares `name`, and how.
@@ -3078,13 +3389,22 @@ impl FnCtx<'_> {
                 pattern.span().unwrap_or(span),
             ));
         }
-        let vt = self.value_expr(value, scopes, Mode::Value(None))?;
+        let mut vt = self.value_expr(value, scopes, Mode::Value(None))?;
         let mut seen: Vec<&str> = Vec::new();
         for (name, span) in pattern.names() {
             if seen.contains(&name) {
                 return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), span));
             }
             seen.push(name);
+        }
+        // A narrowed variable: whether the pattern can fail, and can match
+        // at all, goes by the declared type.
+        let mut declared = vt.clone();
+        if let Some((_, fact)) = scopes.fact(value) {
+            declared = fact.declared.clone();
+            if !matches!(self.bind_pat(&mut pattern.clone(), &vt, scopes), Ok(Some(_))) {
+                vt = self.subject(value, scopes)?.1;
+            }
         }
         let bound = match self.bind_pat(pattern, &vt, scopes)? {
             Some(bound) => bound,
@@ -3100,7 +3420,7 @@ impl FnCtx<'_> {
         };
         match else_body {
             _ if assert => {
-                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[declared.clone()]).is_none() {
                     return Err(CompileError::new(
                         format!("this pattern matches every `{vt}`, so this `assert` can never fail: write `{} ... = ...;` without `assert`", if constant { "const" } else { "let" }),
                         span,
@@ -3115,7 +3435,7 @@ impl FnCtx<'_> {
             }
             None => {}
             Some(body) => {
-                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[declared.clone()]).is_none() {
                     return Err(CompileError::new("this pattern always matches, so the `else` block never runs: remove it", span));
                 }
                 if !self.block(body, scopes)? {
@@ -3164,6 +3484,13 @@ impl FnCtx<'_> {
                         coerce(declared, value, &vt)?;
                         declared.clone()
                     }
+                    // `let copy = port;`: declared as `port` is, and known to
+                    // be what `port` is known to be.
+                    None if scopes.fact(value).is_some() => {
+                        let declared = scopes.fact(value).unwrap().1.declared.clone();
+                        *ty = Some(declared.clone());
+                        declared
+                    }
                     None if has_unknown(&vt) => {
                         return Err(CompileError::new(
                             format!("cannot infer the type of this empty list or map: write the type, as in `let {name}: list<int> = [];` or `let {name}: map<string, int> = {{}};`"),
@@ -3179,7 +3506,9 @@ impl FnCtx<'_> {
                         note_let(vec![id], vec![name.clone()], let_span);
                     }
                 }
+                let given = given_type(value);
                 scopes.declare(name, vt, kind, let_span)?;
+                self.assigned(name, given, scopes);
                 Ok(false)
             }
             Stmt::IfLet { .. } => {
@@ -3218,6 +3547,7 @@ impl FnCtx<'_> {
                 match pattern {
                     Some(pattern) => self.let_pattern(pattern, value, None, *constant, *span, true, scopes),
                     None => {
+                        let test = compares_atom(value).then(|| value.clone());
                         let t = self.expr(value, scopes)?;
                         if t != Type::Bool {
                             return Err(CompileError::new(
@@ -3225,11 +3555,14 @@ impl FnCtx<'_> {
                                 value.span,
                             ));
                         }
+                        if let Some(test) = test {
+                            self.assume(&test, true, scopes);
+                        }
                         Ok(false)
                     }
                 }
             }
-            Stmt::Assign { name, value, span, .. } => {
+            Stmt::Assign { name, value, span, path } => {
                 let span = *span;
                 let Some((level, kind)) = scopes.declared(name) else {
                     return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
@@ -3272,6 +3605,14 @@ impl FnCtx<'_> {
                     }
                 })?;
                 ASSIGNED.with(|a| a.borrow_mut().insert(id));
+                if *path {
+                    let (keys, read, part) = assigned_part(name, value);
+                    scopes.forget(name, &keys);
+                    self.assigned_part(&read, given_type(part), scopes);
+                } else {
+                    scopes.forget(name, &[]);
+                    self.assigned(name, given_type(value), scopes);
+                }
                 Ok(false)
             }
             Stmt::While { label, binding, pattern, cond, body, init, step, span } => {
@@ -3283,6 +3624,7 @@ impl FnCtx<'_> {
                 }
                 // `for (let i = 0; ...)`: `i` is seen only by the loop.
                 scopes.push(HashMap::new());
+                let mut test = None;
                 let r = (|| -> Result<()> {
                     for s in init.iter_mut() {
                         self.no_try(|| self.stmt(s, scopes))?;
@@ -3295,6 +3637,10 @@ impl FnCtx<'_> {
                     // The condition is part of each round: a `break` in it
                     // leaves this loop.
                     self.loops.borrow_mut().push(label.clone());
+                    scopes.before_loop(&[body, step]);
+                    if pattern.is_none() && compares_atom(cond) && !breaks_out(body, label.as_deref(), 0) {
+                        test = Some(cond.clone());
+                    }
                     let r = self.while_inner(*binding, pattern.as_mut(), cond, body, scopes, span);
                     self.loops.borrow_mut().pop();
                     r?;
@@ -3303,6 +3649,10 @@ impl FnCtx<'_> {
                     }
                     Ok(())
                 })();
+                // It ends when the condition does not hold.
+                if let (Ok(()), Some(test)) = (&r, &test) {
+                    self.assume(test, false, scopes);
+                }
                 scopes.pop();
                 r?;
                 // `while true { ... }` that nothing leaves: the code after it
@@ -3366,14 +3716,32 @@ impl FnCtx<'_> {
                 coerce(&self.ret, value, &vt)?;
                 Ok(true)
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If { cond, then_body, else_body, fill, .. } => {
+                if *fill {
+                    self.check_fill(cond, scopes)?;
+                }
+                let test = compares_atom(cond).then(|| cond.clone());
                 let ct = self.expr(cond, scopes)?;
                 expect_type(&Type::Bool, &ct, cond.span)?;
+                let start = scopes.facts.clone();
+                if let Some(test) = &test {
+                    self.assume(test, true, scopes);
+                }
                 let t = self.block(then_body, scopes)?;
+                let then = std::mem::replace(&mut scopes.facts, start);
+                if let Some(test) = &test {
+                    self.assume(test, false, scopes);
+                }
                 let e = match else_body {
                     Some(body) => self.block(body, scopes)?,
                     None => false,
                 };
+                // After it: what holds at the end of each block that goes on.
+                if e {
+                    scopes.facts = then;
+                } else if !t {
+                    join_facts(&mut scopes.facts, &then);
+                }
                 Ok(t && e)
             }
             Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Match(..)) => {
@@ -3386,8 +3754,116 @@ impl FnCtx<'_> {
                 Ok(true)
             }
             Stmt::Expr { expr, .. } => {
+                if let ExprKind::For(f) = &expr.kind {
+                    if let ForBody::Each(body) = &f.body {
+                        scopes.before_loop(&[body]);
+                    }
+                }
                 self.expr(expr, scopes)?;
                 Ok(false)
+            }
+        }
+    }
+
+    /// `port ??= 80;`: the type `port` is declared with has a `#none` to
+    /// fill, and no `Ok(value)` that would keep its wrapping.
+    #[inline(never)]
+    fn check_fill(&self, cond: &Expr, scopes: &Scopes) -> Result<()> {
+        let ExprKind::Binary(_, read, _) = &cond.kind else { unreachable!("`x == #none`") };
+        let places: Vec<Place> = scopes.place(read).into_iter().collect();
+        let t = self.expr(&mut (**read).clone(), &scopes.without(&places))?;
+        let x = read.written().filter(|w| !w.contains('@')).unwrap_or_else(|| "this".into());
+        let members = t.members();
+        let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
+        if members.iter().any(is_ok) {
+            return Err(CompileError::new(
+                format!("`??=` gives a value to what is `#none`, and `{t}` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = {x} ?? ...;`"),
+                read.span,
+            ));
+        }
+        if !members.contains(&Type::AtomLit("none".into())) {
+            let hint = match &read.kind {
+                ExprKind::Index(..) => ". A missing key raises `badkey`; to add it, write `if (!Map.has_key(...)) { ... }`",
+                _ => "",
+            };
+            return Err(CompileError::new(format!("this `??=` can never run: `{x}` is a `{t}`, which has no `#none`{hint}"), read.span));
+        }
+        Ok(())
+    }
+
+    /// Variable `name` was just given a value of type `given`: until the
+    /// next assignment it is one of the members that takes it.
+    fn assigned(&self, name: &str, given: Option<Type>, scopes: &mut Scopes) {
+        let Some(level) = scopes.level(name) else { return };
+        let declared = scopes.stack[level][name].clone();
+        if let Some(now) = given.and_then(|t| landing(&declared, &t)) {
+            scopes.learn(Place { level, name: name.to_string(), steps: Vec::new() }, now, &declared);
+        }
+    }
+
+    /// [`FnCtx::assigned`] for a field or key: `read` reads it.
+    #[inline(never)]
+    fn assigned_part(&self, read: &Expr, given: Option<Type>, scopes: &mut Scopes) {
+        let Some(place) = scopes.place(read).filter(|p| !p.steps.is_empty()) else { return };
+        let Ok(declared) = self.expr(&mut read.clone(), scopes) else { return };
+        if let Some(now) = given.and_then(|t| landing(&declared, &t)) {
+            scopes.learn(place, now, &declared);
+        }
+    }
+
+    /// Narrows `scopes` to where condition `c` is `truth`: `==` and `!=`
+    /// with an atom, on a variable, field or key of a union type.
+    #[inline(never)]
+    fn assume(&self, c: &Expr, truth: bool, scopes: &mut Scopes) {
+        match &c.kind {
+            ExprKind::Unary(UnOp::Not, x) => self.assume(x, !truth, scopes),
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) if compares_atom(c) => {
+                if (*op == BinOp::And) == truth {
+                    self.assume(a, truth, scopes);
+                    self.assume(b, truth, scopes);
+                } else {
+                    // One of them decided: the left one, or the right one
+                    // after the left did not.
+                    let start = scopes.facts.clone();
+                    self.assume(a, truth, scopes);
+                    let first = std::mem::replace(&mut scopes.facts, start);
+                    self.assume(a, !truth, scopes);
+                    self.assume(b, truth, scopes);
+                    join_facts(&mut scopes.facts, &first);
+                }
+            }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
+                let equal = (*op == BinOp::Eq) == truth;
+                let (x, atom) = match (&a.kind, &b.kind) {
+                    (_, ExprKind::Atom(at)) => (a, at),
+                    (ExprKind::Atom(at), _) => (b, at),
+                    _ => return,
+                };
+                let Some(place) = scopes.place(x) else { return };
+                let Ok(now) = self.expr(&mut (**x).clone(), scopes) else { return };
+                let atom = Type::AtomLit(atom.clone());
+                let keep = |m: &Type| if equal { !Type::disjoint(m, &atom) } else { *m != atom };
+                if !now.members().iter().any(keep) {
+                    scopes.facts.never = true;
+                } else if let Some(left) = only_members(&now, &keep) {
+                    let declared = scopes.facts.places.get(&place).map_or(now, |f| f.declared.clone());
+                    scopes.learn(place, left, &declared);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks the value a `match` (or a pattern) takes apart: its type, and
+    /// the type it is declared with, when it is narrowed here. The value is
+    /// then typed as declared: a pattern may be for a member it cannot be
+    /// here.
+    fn subject(&self, value: &mut Expr, scopes: &Scopes) -> Result<(Type, Type)> {
+        match scopes.fact(value) {
+            Some((place, fact)) => Ok((fact.now.clone(), self.expr(value, &scopes.without(&[place]))?)),
+            None => {
+                let t = self.expr(value, scopes)?;
+                Ok((t.clone(), t))
             }
         }
     }
@@ -3420,6 +3896,46 @@ impl FnCtx<'_> {
     }
 
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        if scopes.facts.places.is_empty() || matches!(e.kind, ExprKind::Match(..) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_)) {
+            return self.expr_here(e, scopes);
+        }
+        self.expr_narrowed(e, scopes)
+    }
+
+    /// Checks `e`, whose operands may be narrowed. What the narrower type
+    /// does not allow is checked with the declared one: `port == #none` where
+    /// `port` is known to be an `int`, or a generic call that takes its
+    /// types from an `Option` known to be `#none`.
+    #[inline(never)]
+    fn expr_narrowed(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        fn operand(e: &Expr) -> &Expr {
+            match &e.kind {
+                ExprKind::NamedArg(_, x) | ExprKind::Typed(x, _) => operand(x),
+                _ => e,
+            }
+        }
+        let places: Vec<Place> = e.children().into_iter().filter_map(|c| scopes.fact(operand(c)).map(|(p, _)| p)).collect();
+        if places.is_empty() {
+            return self.expr_here(e, scopes);
+        }
+        let mut copy = e.clone();
+        let (want, explicit, pipe) = (self.want.borrow().clone(), self.explicit.borrow().clone(), self.pipe.borrow().clone());
+        let (try_ok, spawning) = (self.try_ok.get(), self.spawning.get());
+        let err = match self.expr_here(e, scopes) {
+            Ok(t) => return Ok(t),
+            Err(err) => err,
+        };
+        *self.want.borrow_mut() = want;
+        *self.explicit.borrow_mut() = explicit;
+        *self.pipe.borrow_mut() = pipe;
+        self.try_ok.set(try_ok);
+        self.spawning.set(spawning);
+        let t = self.expr_here(&mut copy, &scopes.without(&places)).map_err(|_| err)?;
+        *e = copy;
+        Ok(t)
+    }
+
+    fn expr_here(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         if !self.spawning.get() {
             if let Some(ordered) = in_written_order(e) {
@@ -3512,7 +4028,15 @@ impl FnCtx<'_> {
                 }
                 for piece in lit.pieces.iter_mut() {
                     if let SqlPiece::Value { value, merge, conv, .. } = piece {
-                        let t = self.expr(value, scopes)?;
+                        let mut t = self.expr(value, scopes)?;
+                        // How a value goes in depends on the type it is
+                        // declared with (`#none` is NULL, and a `Json`'s
+                        // `#null` is not); only that it is not NULL counts.
+                        if let Some((_, fact)) = scopes.fact(value) {
+                            let none = Type::AtomLit("none".into());
+                            let there = if fact.now.members().contains(&none) { None } else { only_members(&fact.declared, &|m| *m != none) };
+                            t = there.filter(|t| crate::sql::param_conv(t, &sql_types()).is_ok()).unwrap_or_else(|| fact.declared.clone());
+                        }
                         if t == sql_type() {
                             *merge = true;
                         } else {
@@ -4160,6 +4684,9 @@ impl FnCtx<'_> {
             }
             ExprKind::Var(name) => match scopes.lookup(name) {
                 Some(t) => {
+                    if !scopes.facts.places.is_empty() {
+                        note_narrowed(&Expr::new(ExprKind::Var(name.clone()), span), &t, scopes);
+                    }
                     if let Some((level, Some(Kind::Var(id)))) = scopes.declared(name) {
                         if level < scopes.floor {
                             let kind = if self.in_defer.get() {
@@ -4324,14 +4851,10 @@ impl FnCtx<'_> {
             }
             ExprKind::Binary(op, l, r) => {
                 let op = *op;
-                let mut lt = self.expr(l, scopes)?;
-                let mut rt = if matches!(op, BinOp::And | BinOp::Or) {
-                    let before = self.try_ok.replace(false);
-                    let t = self.expr(r, scopes);
-                    self.try_ok.set(before);
-                    t?
+                let (mut lt, mut rt) = if matches!(op, BinOp::And | BinOp::Or) {
+                    self.both_sides(op == BinOp::And, l, r, scopes)?
                 } else {
-                    self.expr(r, scopes)?
+                    (self.expr(l, scopes)?, self.expr(r, scopes)?)
                 };
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
@@ -4581,6 +5104,10 @@ impl FnCtx<'_> {
         if self.pure {
             pure_type(self.name, &ty, span, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()))?;
         }
+        let ty = match e.kind {
+            ExprKind::Field(..) | ExprKind::Index(..) if !scopes.facts.places.is_empty() => self.narrowed_part(e, ty, scopes),
+            _ => ty,
+        };
         // A recursive type that is a list, tuple, ... is used as one (a
         // union stays: `match` opens it).
         let ty = match ty.unfold() {
@@ -4589,6 +5116,33 @@ impl FnCtx<'_> {
         };
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// The types of the two sides of `l && r` (`and`) or `l || r`: the right
+    /// one runs only when the left one is true, or false.
+    #[inline(never)]
+    fn both_sides(&self, and: bool, l: &mut Expr, r: &mut Expr, scopes: &Scopes) -> Result<(Type, Type)> {
+        let test = compares_atom(l).then(|| l.clone());
+        let lt = self.expr(l, scopes)?;
+        let before = self.try_ok.replace(false);
+        let rt = match test {
+            Some(test) => {
+                let mut right = scopes.clone();
+                self.assume(&test, and, &mut right);
+                self.expr(r, &right)
+            }
+            None => self.expr(r, scopes),
+        };
+        self.try_ok.set(before);
+        Ok((lt, rt?))
+    }
+
+    /// The type of `e`, a field or key read of declared type `ty`, here.
+    #[inline(never)]
+    fn narrowed_part(&self, e: &Expr, ty: Type, scopes: &Scopes) -> Type {
+        let Some((_, fact)) = scopes.fact(e) else { return ty };
+        note_narrowed(e, &fact.now, scopes);
+        fact.now.clone()
     }
 
     /// Whether this module may use struct (or struct module) `s`: a struct
@@ -6433,14 +6987,18 @@ impl FnCtx<'_> {
         let mut inner = scopes.clone();
         match pattern {
             None => {
+                let test = compares_atom(cond).then(|| cond.clone());
                 let t = self.no_try(|| self.expr(cond, &inner))?;
                 expect_type(&Type::Bool, &t, cond.span)?;
+                if let Some(test) = test {
+                    self.assume(&test, true, &mut inner);
+                }
             }
             Some(p) => {
                 if p.has_or() {
                     return Err(CompileError::new("`|` alternatives cannot be used in `while (const ...)`: write two loops, or a `match` in the body", p.span().unwrap_or(span)));
                 }
-                let vt = self.no_try(|| self.expr(cond, &inner))?;
+                let (_, vt) = self.no_try(|| self.subject(cond, &inner))?;
                 let mut seen: Vec<&str> = Vec::new();
                 for (name, s) in p.names() {
                     if seen.contains(&name) {
@@ -6670,8 +7228,12 @@ impl FnCtx<'_> {
             declare_kinds_across(inner, &names, at);
         }
         if let Some(g) = &mut f.filter {
+            let test = compares_atom(g).then(|| g.clone());
             let gt = self.expr(g, inner)?;
             expect_type(&Type::Bool, &gt, g.span)?;
+            if let Some(test) = test {
+                self.assume(&test, true, inner);
+            }
         }
         Ok(())
     }
@@ -6682,6 +7244,7 @@ impl FnCtx<'_> {
     fn cond_expr(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let ExprKind::Cond(c, a, b) = &mut e.kind else { unreachable!() };
+        let test = compares_atom(c).then(|| c.clone());
         let ct = self.expr(c, scopes)?;
         if ct != Type::Bool {
             return Err(CompileError::new(format!("the condition of `c ? a : b` must be a `bool`, found `{ct}`"), c.span));
@@ -6690,6 +7253,12 @@ impl FnCtx<'_> {
         // `c ? #big :small`, written as atoms were, reads `small` as a variable.
         let atom_then = matches!(a.kind, ExprKind::Atom(_));
         for (i, side) in [&mut **a, &mut **b].into_iter().enumerate() {
+            let narrowed = test.as_ref().map(|test| {
+                let mut s = scopes.clone();
+                self.assume(test, i == 0, &mut s);
+                s
+            });
+            let scopes = narrowed.as_ref().unwrap_or(scopes);
             if matches!(side.kind, ExprKind::Raise(_)) {
                 self.raise(side, scopes)?;
                 continue;
@@ -6757,11 +7326,20 @@ impl FnCtx<'_> {
             ExprKind::Field(m, k) => Some((m.clone(), Some(format!("#{k}")))),
             _ => None,
         };
-        let t = self.expr(&mut a, scopes)?;
-        let at = t.unfold();
+        let mut t = self.expr(&mut a, scopes)?;
         let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
         let none = Type::AtomLit("none".into());
-        let members: Vec<Type> = at.members().to_vec();
+        // A variable known to have a value here, or none: `??` goes by the
+        // type it is declared with.
+        if let Some((place, _)) = scopes.fact(&a) {
+            let ms = t.members();
+            let ok = ms.iter().filter(|m| is_ok(m)).count();
+            let there = if ok > 0 { ok } else { ms.iter().filter(|m| **m != none).count() };
+            if there == 0 || there == ms.len() {
+                t = self.expr(&mut a, &scopes.without(&[place]))?;
+            }
+        }
+        let members: Vec<Type> = t.members();
         let wraps = members.iter().any(is_ok);
         let gone = |m: &Type| if wraps { !is_ok(m) } else { *m == none };
         let there: Vec<Type> = members.iter().filter(|m| !gone(m)).cloned().collect();
@@ -6857,7 +7435,13 @@ impl FnCtx<'_> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
         let kw = if matches!(value.kind, ExprKind::Receive(_)) { "receive" } else { "match" };
-        let vt = self.expr(value, scopes)?;
+        // Patterns go by the declared type, missing arms by what is left.
+        let place = scopes.place(value);
+        let (now, vt) = self.subject(value, scopes)?;
+        let mut left = MembersLeft::new(&now, &vt, place.is_some() || arms.iter().any(|a| matches!(a.pattern, Pattern::Name(..))));
+        let start = scopes.facts.clone();
+        // What holds at the end of the arms so far that go on.
+        let mut end: Option<Facts> = None;
         let mut arm_types: Vec<(usize, Type)> = Vec::new();
         let mut all_return = true;
         for (i, arm) in arms.iter_mut().enumerate() {
@@ -6868,7 +7452,21 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self.bind_pat(&mut arm.pattern, &vt, scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
+            scopes.facts = start.clone();
+            let takes = left.arm(self, arm, scopes);
+            scopes.facts.never |= takes == Some(Type::Void);
+            let takes = takes.filter(|t| *t != Type::Void);
+            // A plain name after `#none -> ...` is never `#none`.
+            let rest = takes.as_ref().filter(|_| matches!(arm.pattern, Pattern::Name(..)));
+            let bound = self.bind_pat(&mut arm.pattern, rest.unwrap_or(&vt), scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
+            if let (Some(rest), true) = (rest, self.pure) {
+                // Native code converts the value.
+                let name = std::mem::replace(&mut arm.pattern, Pattern::Skip);
+                arm.pattern = Pattern::Typed(Box::new(name), rest.clone(), arm.span);
+            }
+            if let (Some(place), Some(t)) = (&place, takes) {
+                scopes.learn(place.clone(), t, &vt);
+            }
             for (name, s) in arm.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -6884,18 +7482,26 @@ impl FnCtx<'_> {
                     LETS.with(|l| l.borrow_mut().pop());
                 }
             }
+            let mut goes_on = true;
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {
+                    let test = compares_atom(g).then(|| g.clone());
                     let before = self.try_ok.replace(false);
                     let gt = self.expr(g, scopes);
                     self.try_ok.set(before);
                     expect_type(&Type::Bool, &gt?, g.span)?;
                     self.guard_calls(g);
                     guard_safe(g)?;
+                    if let Some(test) = test {
+                        self.assume(&test, true, scopes);
+                    }
                 }
                 match &mut arm.body {
                     // `_ -> raise "text"` fits any type.
-                    ArmBody::Expr(body) if matches!(body.kind, ExprKind::Raise(_)) => self.raise(body, scopes)?,
+                    ArmBody::Expr(body) if matches!(body.kind, ExprKind::Raise(_)) => {
+                        self.raise(body, scopes)?;
+                        goes_on = false;
+                    }
                     ArmBody::Expr(body) => {
                         let before = self.try_ok.replace(false);
                         let t = self.expr(body, scopes);
@@ -6918,13 +7524,21 @@ impl FnCtx<'_> {
                             ));
                         }
                         all_return &= returns;
+                        goes_on = !returns;
                     }
                 }
                 Ok(())
             })();
             scopes.pop();
             result?;
+            if goes_on {
+                match &mut end {
+                    Some(end) => join_facts(end, &scopes.facts),
+                    None => end = Some(scopes.facts.clone()),
+                }
+            }
         }
+        scopes.facts = end.unwrap_or(start);
         // Arms that can never run, and values no arm matches.
         let clauses = self.clauses.filter(|(s, _)| *s == span).map(|(_, c)| c);
         let mut rows: Vec<Vec<P>> = Vec::new();
@@ -6947,7 +7561,13 @@ impl FnCtx<'_> {
             }
         }
         // A call to typed clauses has arguments that fit one of them.
-        let open = if clauses == Some(Clauses::Typed) { None } else { useful(&rows, &[P::Any], std::slice::from_ref(&vt)) };
+        let open = if clauses == Some(Clauses::Typed) {
+            None
+        } else if now == vt {
+            useful(&rows, &[P::Any], std::slice::from_ref(&vt))
+        } else {
+            left.missing()
+        };
         if let Some(w) = open {
             let missing = w[0].to_string();
             if clauses.is_some() {
@@ -6958,7 +7578,7 @@ impl FnCtx<'_> {
                 ));
             }
             let msg = if missing == "_" {
-                format!("this `{kw}` does not cover every `{vt}`: add a `_ -> ...` arm")
+                format!("this `{kw}` does not cover every `{now}`: add a `_ -> ...` arm")
             } else {
                 format!("this `{kw}` does not cover `{missing}`: add an arm for it, or `_ -> ...`")
             };
@@ -8655,6 +9275,69 @@ thread_local! {
     /// Reads of an outer `let` in a lambda, without `as const`: an error if
     /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
     static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span, u8)>> = Default::default();
+}
+
+/// The members of union `declared` that values of type `given` are held as,
+/// if that can be told. A recursive type counts as one member: a `Json`
+/// given a `5` stays a `Json`.
+fn landing(declared: &Type, given: &Type) -> Option<Type> {
+    let Type::Union(parts) = declared else { return None };
+    let given = given.members();
+    let holds = |m: &Type, g: &Type| m == g || list_widens(m, g);
+    if !given.iter().all(|g| parts.iter().any(|m| holds(m, g))) {
+        return None;
+    }
+    let taken: Vec<Type> = parts.iter().filter(|m| given.iter().any(|g| holds(m, g))).cloned().collect();
+    if taken.len() == parts.len() { None } else { Type::union(taken).ok() }
+}
+
+/// The members of a `match`'s value that its arms so far leave.
+struct MembersLeft {
+    /// Each member, and the unguarded arms that may match it.
+    members: Vec<(Type, Vec<Vec<P>>)>,
+    declared: Type,
+    /// False for a value of no union, or when nothing asks.
+    wanted: bool,
+}
+
+impl MembersLeft {
+    /// For a value of type `now`, declared as `declared`; `wanted`: whether
+    /// anything asks.
+    fn new(now: &Type, declared: &Type, wanted: bool) -> MembersLeft {
+        let wanted = wanted && matches!(declared.unfold(), Type::Union(_));
+        MembersLeft { wanted, members: if wanted { now.members().into_iter().map(|m| (m, Vec::new())).collect() } else { Vec::new() }, declared: declared.clone() }
+    }
+
+    /// What the value is in `arm`, the next one: the members left that its
+    /// pattern may match. `None` when that says nothing new, `void` when
+    /// there are none.
+    fn arm(&mut self, ctx: &FnCtx, arm: &MatchArm, scopes: &Scopes) -> Option<Type> {
+        if !self.wanted || matches!(arm.pattern, Pattern::After(_)) {
+            return None;
+        }
+        let mut fits = Vec::new();
+        for (m, rows) in &mut self.members {
+            let mut pattern = arm.pattern.clone();
+            if matches!(ctx.bind_pat(&mut pattern, m, scopes), Ok(Some(_))) {
+                fits.push(m.clone());
+                if arm.guard.is_none() {
+                    rows.push(vec![to_p(&pattern)]);
+                }
+            }
+        }
+        if arm.guard.is_none() {
+            self.members.retain(|(m, rows)| rows.is_empty() || useful(rows, &[P::Any], std::slice::from_ref(m)).is_some());
+        }
+        if fits.is_empty() {
+            return Some(Type::Void);
+        }
+        only_members(&self.declared, &|m| fits.contains(m))
+    }
+
+    /// A value no arm matches.
+    fn missing(&self) -> Option<Vec<W>> {
+        self.members.iter().find_map(|(m, rows)| useful(rows, &[P::Any], std::slice::from_ref(m)))
+    }
 }
 
 /// Whether a `break` in `body` leaves the loop whose body it is (labelled

@@ -1345,6 +1345,9 @@ pub enum Stmt {
         cond: Expr,
         then_body: Vec<Stmt>,
         else_body: Option<Vec<Stmt>>,
+        /// Written `port ??= 80;`: `cond` is `port == #none`, and
+        /// `then_body` assigns.
+        fill: bool,
         span: Span,
     },
     /// `if (const (#ok, x) = value) { ... } else { ... }`: the first block

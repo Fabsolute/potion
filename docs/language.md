@@ -673,11 +673,11 @@ module Matching {
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
   error that says so.
-- A plain name has the type of the whole value, also after arms that took
-  some of its members: in `match (v) { #none -> 0.0, s -> s.area() }` on a
-  `Shape | #none`, `s` is still a `Shape | #none`, and the call is an
-  error that says to pick the member with a typed name: `s: Shape ->
-  s.area()`.
+- A plain name has the type of what the arms before it left: in
+  `match (v) { #none -> 0.0, s -> s.area() }` on a `Shape | #none`, `s` is a
+  `Shape`. Only arms without a guard that take a member of the union
+  completely count (`0 -> ...` takes no `int`, `Ok(0) -> ...` no `Ok`). See
+  [Narrowing](#narrowing).
 - `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
   in `let` and `let ... else`. The name has the type of what the pattern
   matched: in `Ok(n) as whole` on a `Result<int, string>`, `whole` is
@@ -730,6 +730,116 @@ module Matching {
   (`0 -> #zero, _ -> #many` gives `#many | #zero`; mixed numbers give
   `float`), or an error if their types cannot be told apart.
 - A `match` statement needs no `;` after its `}`.
+
+## Narrowing
+
+```potion
+struct Guest(name: string, email: string | #none = #none, visits: int | #none = #none);
+
+module Narrow {
+    export function next(port: int | #none): int {
+        if (port == #none) {
+            return 80;
+        }
+        return port + 1;                  // `port` is an `int` here
+    }
+
+    export function best(xs: list<int>): int | #none {
+        let best: int | #none = #none;
+        for (const x in xs) {
+            if (best == #none || x > best) {
+                best = x;                 // the type `best` is declared with stays
+            }
+        }
+        return best;
+    }
+
+    export function visit(guest: Guest): Guest {
+        let user = guest;
+        user.visits ??= 0;                // if it is `#none`
+        user.visits += 1;
+        return user;
+    }
+
+    export function doubled(n: #idle | #busy | int): int {
+        return match (n) {
+            #idle | #busy -> 0,
+            _ -> n * 2,
+        };
+    }
+}
+```
+
+- A check with `==` or `!=` against an atom narrows a variable of a union
+  type to the members it can still be, where the check tells: in the blocks
+  of `if`, and after the `if` when a block leaves (`return`, `raise`,
+  `break`, `continue`); on both sides of `c ? a : b`; on the right of `&&`
+  and `||`; in and after a `while` (after it only when no `break` leaves
+  it); after the `if` of a comprehension or a guard; after `assert` in a
+  test. `!`, `&&` and `||` in the condition count. `#none` is not special:
+  `#idle | #busy | int` narrows the same way. `atom` and `unknown` do not
+  narrow, as they are no unions.
+- An assignment narrows too: after `port = 80;`, or `let port: int | #none =
+  80;`, `port` is an `int`. (A value of a recursive type, a `Json`, stays
+  one.) Where two ways through the code meet, the variable is what it is on
+  either of them.
+- The variable keeps the type it is declared with: it can be assigned any
+  value of it later, `#none` as well. In a loop that assigns it, a round
+  starts with the declared type. `let copy = port;` declares `copy` with the
+  type `port` is declared with, and it is as narrow as `port` is there.
+- A comparison, a pattern or a call that needs the declared type still works
+  where the variable is known to be less: `port == #none`, or an arm for
+  `#none`, is no error where `port` is an `int`. A `match` needs no arm for
+  what the value cannot be there.
+- In a `match`, the members that earlier arms without a guard took
+  completely are gone for the later arms, for a plain name (`n -> n + 1`)
+  and for the variable matched.
+- With an `Option`, `Ok(...)` stays around the value: after `if (r == #none)
+  { return 0; }`, `r` is an `(#ok, int)`, and `const Ok(n) = r;` needs no
+  `else`.
+- Fields (`user.email`) and keys (`m["tea"]`, `m[key]`) of a variable narrow
+  like variables, until that field or key, the variable, or the variable in
+  the key is assigned. An assignment to another key counts when it may be
+  the same one: `m[other] = #none;` ends what was known about `m[key]`.
+  What a call gives does not narrow (`next()`, `Map.get(m, key)`): put it in
+  a variable.
+- A lambda, `defer` or `spawn` block sees what is known where it is written;
+  `port as const` has the type `port` has there.
+
+`port ??= 80;` is `if (port == #none) { port = 80; }`: the right side runs
+only when it is needed, and `port` is an `int` after it. It is a statement, for
+a variable, a field or a key (`user.email ??= "none";`), and the right side
+may be `raise "..."`. A type without `#none` is an error, and so is one with
+`Ok(...)`, whose value would stay wrapped:
+
+```potion
+// error: `??=` gives a value to what is `#none`, and `(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`
+module Wrong {
+    export function f(text: string): int {
+        let r = Int.parse(text);
+        r ??= 80;
+        return r;
+    }
+}
+```
+
+```potion
+// error: operator `+` cannot be applied to `#none | int` and `int`
+module Wrong {
+    function next(): int | #none -> 3;
+
+    export function f(): int {
+        let port = next();
+        while (port == #none) {
+            port = next();
+        }
+        port = next();
+        return port + 1;
+    }
+}
+```
+
+Example: [examples/Narrowing.potion](../examples/Narrowing.potion).
 
 ## `?` and `let ... else`
 
@@ -2800,7 +2910,9 @@ module Settings {
   twice, write `(f()?)?`.
 - It works inside `${...}` and in pure functions, not in guards, patterns or
   constants. A `a ?? b` whose value is not used is an error, unless `b` is
-  `raise "..."`. There is no `??=`.
+  `raise "..."`.
+- `port ??= 80;` gives a variable (or a field or key) a value when it is
+  `#none`: see [Narrowing](#narrowing).
 
 ### The pipe `|>`
 
