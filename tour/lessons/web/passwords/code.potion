@@ -1,0 +1,22 @@
+use Web;
+
+struct User(email: string, password: string);
+
+module Main {
+    function check(users: list<User>, email: string, password: string): Option<User> {
+        const user = List.find(users, u -> u.email == email);
+        return Password.matches(password, Option.map(user, u -> u.password)) ? user : #none;
+    }
+
+    function log_in(users: list<User>, email: string, password: string): string -> match (check(users, email, password)) {
+        Ok(user) -> "welcome, ${user.email}",
+        #none -> "wrong email or password",
+    };
+
+    export function main() {
+        const users = [User("ada@example.com", Password.hash("correct horse"))];
+        IO.println(log_in(users, "ada@example.com", "correct horse"));
+        IO.println(log_in(users, "ada@example.com", "battery staple"));
+        IO.println(log_in(users, "bob@example.com", "correct horse"));
+    }
+}

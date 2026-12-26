@@ -1,0 +1,102 @@
+use Web;
+
+/// What the forms to sign up and to log in send.
+struct Credentials(email: string, password: string);
+
+struct NewPassword(old: string, new: string);
+
+struct Account(min_password: int = 8) {
+    @Http.get("/")
+    export function home(c: Account, req: Request): Http.Reply -> Http.html(Pages.home(Auth.visitor(req)));
+
+    @Http.get("/signup")
+    export function sign_up_form(c: Account, req: Request): Http.Reply -> Http.html(Pages.sign_up());
+
+    @Http.post("/signup")
+    export function sign_up(c: Account, req: Request): Http.Reply {
+        return match (Http.form<Credentials>(req)) {
+            Ok(input) -> add(c, req, input),
+            Error(form) -> Http.html(Pages.sign_up(form), status: 422),
+        };
+    }
+
+    function add(c: Account, req: Request, input: Credentials): Http.Reply {
+        const wrong = (name: string, why: string): Http.Reply ->
+            Http.html(Pages.sign_up(Form.of(req).with_error(name, why)), status: 422);
+        if (!String.contains(input.email, "@")) {
+            return wrong("email", "must be an email address");
+        }
+        if (String.length(input.password) < c.min_password) {
+            return wrong("password", too_short(c));
+        }
+        const Ok(user) = Users.add(input.email, input.password) else {
+            return wrong("email", "has an account already");
+        };
+        return Auth.welcome(req, user);
+    }
+
+    @Http.get("/login")
+    export function log_in_form(c: Account, req: Request): Http.Reply -> Http.html(Pages.log_in());
+
+    @Http.post("/login")
+    export function log_in(c: Account, req: Request): Http.Reply {
+        return match (Http.form<Credentials>(req)) {
+            Ok(input) -> match (Users.check(input.email, input.password)) {
+                Ok(user) -> Auth.welcome(req, user),
+                // Not which of the two is wrong.
+                #none -> Http.html(Pages.log_in(Form.of(req).with_error("", "Wrong email or password.")), status: 422),
+            },
+            Error(form) -> Http.html(Pages.log_in(form), status: 422),
+        };
+    }
+
+    @Http.post("/logout")
+    export function log_out(c: Account, req: Request): Http.Reply ->
+        Http.redirect("/").with_cookie(Auth.sessions().stop(req));
+
+    @Http.get("/account")
+    export function show(c: Account, req: Request): Http.Reply -> Http.html(Pages.account(Auth.user(req)?));
+
+    /// Asks for the old password too: a computer left open is not enough.
+    @Http.post("/account/password")
+    export function change(c: Account, req: Request): Http.Reply {
+        const user = Auth.user(req)?;
+        return match (Http.form<NewPassword>(req)) {
+            Ok(input) -> set(c, req, user, input),
+            Error(form) -> Http.html(Pages.account(user, form), status: 422),
+        };
+    }
+
+    function set(c: Account, req: Request, user: User, input: NewPassword): Http.Reply {
+        const wrong = (name: string, why: string): Http.Reply ->
+            Http.html(Pages.account(user, Form.of(req).with_error(name, why)), status: 422);
+        if (!Password.matches(input.old, Ok(user.password))) {
+            return wrong("old", "is not your password");
+        }
+        if (String.length(input.new) < c.min_password) {
+            return wrong("new", too_short(c));
+        }
+        Users.set_password(user, input.new);
+        Auth.sessions().stop_where(s -> s.user_id == user.id);
+        return Auth.welcome(req, user);
+    }
+
+    function too_short(c: Account): string -> "must have at least ${c.min_password} characters";
+}
+
+module Site {
+    export function handler(): Http.Handler -> Router.of([Account()])
+        |> Http.error_pages(Pages.error)
+        |> Http.logged();
+
+    /// The port: `PORT`, or 4000.
+    export function port(): int -> Int.parse(Env.get("PORT") ?? "") ?? 4000;
+}
+
+supervisor App {
+    Accounts();
+    MemorySessions();
+    // `INSECURE_COOKIES=1` is for Safari, which keeps no `secure` cookie of
+    // http://localhost.
+    WebServer(port: Site.port(), handler: Site.handler(), secure_cookies: Env.get("INSECURE_COOKIES") == #none) as Web;
+}

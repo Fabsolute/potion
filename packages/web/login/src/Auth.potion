@@ -1,0 +1,27 @@
+use Web;
+
+/// What the server remembers of a visitor who logged in.
+struct Session(user_id: int);
+
+module Auth {
+    export function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    /// The user who sent the request, or a 401: `Auth.user(req)?` in a
+    /// handler lets only users past it.
+    export function user(req: Request): Result<User, HttpError> {
+        return match (visitor(req)) {
+            Ok(user) -> Ok(user),
+            #none -> Http.error(401, "Log in first."),
+        };
+    }
+
+    /// The user, or `#none` for a visitor who has not logged in.
+    export function visitor(req: Request): Option<User> {
+        const session = sessions().read(req)?;
+        return Users.find(session.user_id);
+    }
+
+    /// Goes to the user's page, logged in.
+    export function welcome(req: Request, user: User): Http.Reply ->
+        Http.redirect("/account").with_cookie(sessions().start(req, Session(user.id)));
+}

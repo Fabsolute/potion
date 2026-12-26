@@ -1,0 +1,51 @@
+use Web;
+
+/// `password` is the text that `Password.hash` made, never the password.
+struct User(id: int, email: string, password: string);
+
+/// The accounts, kept in a server's state. A real site keeps them in a
+/// database, with a unique index on the email.
+server Accounts(users: map<int, User> = {}, next: int = 1) {
+    export call find(state: Accounts, id: int): Option<User> -> Map.get(state.users, id);
+
+    export call by_email(state: Accounts, email: string): Option<User> -> with_email(state, email);
+
+    /// The new user, or `#none` when the email has an account.
+    export call add(state: Accounts, email: string, password: string): (Option<User>, Accounts) {
+        if (with_email(state, email) != #none) {
+            return (#none, state);
+        }
+        const user = User(state.next, email, password);
+        return (Ok(user), Accounts({...state.users, [user.id]: user}, next: state.next + 1));
+    }
+
+    export call set_password(state: Accounts, id: int, password: string): (bool, Accounts) -> match (Map.get(state.users, id)) {
+        Ok(user) -> (true, {...state, users: {...state.users, [id]: {...user, password}}}),
+        #none -> (false, state),
+    };
+
+    function with_email(state: Accounts, email: string): Option<User> -> List.find(Map.values(state.users), u -> u.email == email);
+}
+
+/// What the site does with accounts. Hashing takes a while, so it is done
+/// here, in the request's process, and not in the server that all wait for.
+module Users {
+    export function find(id: int): Option<User> -> App.Accounts.find(id);
+
+    /// The new user, or `#none` when the email has an account.
+    export function add(email: string, password: string): Option<User> ->
+        App.Accounts.add(address(email), Password.hash(password));
+
+    /// The user with this email and password. Without one, `matches` gets
+    /// `#none` and takes as long, so the answer's time tells nothing.
+    export function check(email: string, password: string): Option<User> {
+        const user = App.Accounts.by_email(address(email));
+        return Password.matches(password, Option.map(user, u -> u.password)) ? user : #none;
+    }
+
+    export function set_password(user: User, password: string): bool ->
+        App.Accounts.set_password(user.id, Password.hash(password));
+
+    // One account for `Ada@Example.com` and `ada@example.com`.
+    function address(email: string): string -> email |> String.trim() |> String.lower();
+}

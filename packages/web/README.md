@@ -333,6 +333,92 @@ Where they are kept:
   `get`, `change`, `remove`, `all`). It is given a hash of the cookie's text,
   not the text, so whoever reads the store cannot use a session.
 
+## Passwords and login
+
+A login is a session that knows the user, so the package adds only the
+passwords; which users there are is for your program:
+
+```potion
+// file: Users.potion
+use Web;
+
+struct User(id: int, email: string, password: string);
+
+module Users {
+    export function find(id: int): Option<User> -> App.Accounts.find(id);
+
+    /// The user with this email and password.
+    export function check(email: string, password: string): Option<User> {
+        const user = App.Accounts.by_email(email);
+        return Password.matches(password, Option.map(user, u -> u.password)) ? user : #none;
+    }
+}
+
+// file: Auth.potion
+use Web;
+
+struct Session(user_id: int);
+
+module Auth {
+    export function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    /// The user who sent the request, or a 401.
+    export function user(req: Request): Result<User, HttpError> {
+        const Ok(session) = sessions().read(req) else {
+            return Http.error(401, "Log in first.");
+        };
+        const Ok(user) = Users.find(session.user_id) else {
+            return Http.error(401, "Log in first.");
+        };
+        return Ok(user);
+    }
+}
+
+// file: Account.potion
+use Web;
+
+struct Credentials(email: string, password: string);
+
+struct Account(home: string = "/account") {
+    @Http.get("/account")
+    export function show(c: Account, req: Request): Http.Reply -> Http.text(Auth.user(req)?.email);
+
+    @Http.post("/login")
+    export function log_in(c: Account, req: Request): Http.Reply {
+        const Ok(form) = Http.form<Credentials>(req) else {
+            return Http.error(422, "An email and a password, please.");
+        };
+        const Ok(user) = Users.check(form.email, form.password) else {
+            return Http.error(422, "Wrong email or password.");
+        };
+        return Http.redirect(c.home).with_cookie(Auth.sessions().start(req, Session(user.id)));
+    }
+
+    @Http.post("/logout")
+    export function log_out(c: Account, req: Request): Http.Reply ->
+        Http.redirect("/").with_cookie(Auth.sessions().stop(req));
+}
+```
+
+- `Password.hash(text)` gives the text to keep for a password: PBKDF2 with
+  SHA-512, 220,000 rounds and a random salt, by OTP's `crypto`. The text says
+  how it was made (`$pbkdf2-sha512$i=220000$...`), so older ones still work
+  when a later version uses another number.
+- `Password.matches(text, stored)` takes an `Option<string>`. Call it for an
+  email without an account too, with `#none`: it takes as long and gives
+  `false`, so the time of the answer does not say who has an account. A text
+  that `hash` did not make gives `false` as well.
+- Both take about a tenth of a second of a core, on purpose. Call them in the
+  handler, not inside a server that other requests wait for.
+- After a new password, end the user's sessions with `stop_where`.
+- Not in the package: a limit on the attempts to log in, which a site on the
+  internet needs, a new password by email, API keys, and logins of other
+  sites (OAuth).
+
+[login](login) is a whole site with it, with its tests: sign up, log in, a
+new password and log out. `cd login && potion start`, then open
+`http://localhost:4000`.
+
 ## Requests from other sites
 
 A page of another site can have a visitor's browser send a form to yours. The
@@ -368,8 +454,9 @@ system chose for port `0`.
 
 - A body over 8 MB (8,000,000 bytes) is a 413.
 - A `raise` in a handler is a 500, which Bandit logs.
-- Not yet: WebSockets, passwords, static files, streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
-  `cors` does not mark it.
+- Not yet: WebSockets, static files, streaming bodies, an `Allow` header on a
+  405. The 413 is sent before the handler runs, so middleware such as `cors`
+  does not mark it.
 
 ## Tests
 

@@ -1,0 +1,62 @@
+use Web;
+
+/// The pages: functions that give `Html`.
+module Pages {
+    /// Around every page.
+    function layout(title: string, body: Html): Html -> html"""
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${title}</title>
+          </head>
+          <body>
+            <h1>${title}</h1>
+            ${body}
+          </body>
+        </html>
+        """;
+
+    export function home(visitor: Option<User>): Html -> layout("Welcome", match (visitor) {
+        Ok(user) -> html"""<p><a href="/account">${user.email}</a></p>""",
+        #none -> html"""<p><a href="/login">Log in</a> or <a href="/signup">sign up</a></p>""",
+    });
+
+    export function sign_up(form: Form = Form()): Html -> layout("Sign up", credentials("/signup", "new-password", form));
+
+    export function log_in(form: Form = Form()): Html -> layout("Log in", credentials("/login", "current-password", form));
+
+    // The email is shown again as it was typed, the password never is.
+    function credentials(action: string, password: string, form: Form): Html -> html"""
+        ${problem(form, "")}
+        <form method="post" action="${action}">
+          <p><label>Email <input name="email" type="email" autocomplete="username" value="${form.value("email")}" required></label> ${problem(form, "email")}</p>
+          <p><label>Password <input name="password" type="password" autocomplete="${password}" required></label> ${problem(form, "password")}</p>
+          <button>Go</button>
+        </form>
+        """;
+
+    export function account(user: User, form: Form = Form()): Html -> layout("Your account", html"""
+        <p>Logged in as ${user.email}.</p>
+        <form method="post" action="/logout"><button>Log out</button></form>
+        <h2>New password</h2>
+        <form method="post" action="/account/password">
+          <p><label>Old <input name="old" type="password" autocomplete="current-password" required></label> ${problem(form, "old")}</p>
+          <p><label>New <input name="new" type="password" autocomplete="new-password" required></label> ${problem(form, "new")}</p>
+          <button>Change it, and log out everywhere else</button>
+        </form>
+        """);
+
+    function problem(form: Form, name: string): Html | #none {
+        return match (form.error(name)) {
+            Ok(why) -> html"<strong>${why}</strong>",
+            #none -> #none,
+        };
+    }
+
+    export function error(e: HttpError): Html -> layout("Error ${e.status}", html"""
+        <p>${e.message}</p>
+        <p><a href="${e.status == 401 ? "/login" : "/"}">${e.status == 401 ? "Log in" : "Home"}</a></p>
+        """);
+}
