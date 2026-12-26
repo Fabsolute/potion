@@ -187,8 +187,12 @@ pub struct Resolved {
     /// Map shorthand entries (`{tea}` = `{tea: tea}`, also in `let {tea} =
     /// m;`): renaming the variable must keep the key.
     pub shorthand: std::collections::HashSet<usize>,
-    /// This file's `type` declarations: name -> symbol.
+    /// This file's `type` declarations: name -> symbol (the first of a name).
     pub types: HashMap<String, usize>,
+    /// Every `type` of a name, told apart by how many type arguments it
+    /// takes: name -> (fewest, most, symbol) (`type Page<T>` and `type
+    /// Page<T, Cursor>`; defaults count).
+    pub type_arities: HashMap<String, Vec<(usize, usize, usize)>>,
     /// token index -> (module, type) for qualified types (`Shop.Price`):
     /// the type name token. The module token is in `remote` as for calls.
     pub remote_types: HashMap<usize, (String, String)>,
@@ -771,6 +775,97 @@ pub fn matching_close(tokens: &[Token], open: usize) -> usize {
         }
     }
     tokens.len()
+}
+
+/// How many type arguments a declaration whose `<` (if any) is at `at`
+/// takes: (fewest, most); a default makes an argument optional.
+fn declared_arity(tokens: &[Token], at: usize) -> (usize, usize) {
+    let txt = |k: usize| tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    if txt(at) != "<" {
+        return (0, 0);
+    }
+    let (mut most, mut defaults) = (1usize, 0usize);
+    let mut d = 0i32;
+    let mut k = at + 1;
+    while k < tokens.len() {
+        match txt(k) {
+            "<" | "(" | "[" => d += 1,
+            ">" | ")" | "]" if d == 0 => break,
+            ">" | ")" | "]" => d -= 1,
+            ">>" if d <= 1 => break,
+            ">>" => d -= 2,
+            "," if d == 0 => most += 1,
+            "=" if d == 0 => defaults += 1,
+            ";" | "{" => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    (most - defaults.min(most), most)
+}
+
+/// How many type arguments the type name at `k` is written with
+/// (`Page<string, int>`: 2; `...` counts as one); 0 without `<`.
+pub fn type_argument_count(tokens: &[Token], k: usize) -> usize {
+    let txt = |k: usize| tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    if txt(k + 1) != "<" {
+        return 0;
+    }
+    let mut n = 1usize;
+    let mut d = 0i32;
+    let mut j = k + 2;
+    while j < tokens.len() {
+        match txt(j) {
+            "<" | "(" | "[" => d += 1,
+            ">" | ")" | "]" if d == 0 => break,
+            ">" | ")" | "]" => d -= 1,
+            ">>" if d <= 1 => break,
+            ">>" => d -= 2,
+            "," if d == 0 => n += 1,
+            ";" | "{" | "}" => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    n
+}
+
+/// The `type` named `name` that takes `count` type arguments, of several of
+/// one name; None when there is just one (the caller takes it as before).
+pub fn pick_type(arities: &HashMap<String, Vec<(usize, usize, usize)>>, name: &str, count: usize) -> Option<usize> {
+    let all = arities.get(name).filter(|all| all.len() > 1)?;
+    all.iter().find(|(fewest, most, _)| *fewest <= count && count <= *most).or_else(|| all.first()).map(|&(_, _, id)| id)
+}
+
+/// Whether a lambda may start after the token `prev`: where an expression
+/// starts, but not after `if`, `after` or `in`, where the first `->` ends a
+/// guard, a time or a comprehension's source or filter.
+fn lambda_may_follow(prev: &str) -> bool {
+    matches!(prev, "(" | "[" | "," | "=" | "return" | "->" | "|>" | ":" | "?" | "??" | "raise")
+}
+
+/// The end of a lambda's return type that starts at `start`: the token after
+/// it (`->` for a lambda), or None where something no type has comes first.
+/// The arrow form is in parentheses there, so the first `->` outside
+/// brackets ends it.
+fn lambda_return_type_end(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut k = start;
+    let mut angle = 0usize;
+    while k < tokens.len() {
+        let t = &tokens[k];
+        match t.text.as_str() {
+            "(" | "[" => k = scan_to(tokens, k + 1, &[]),
+            "<" => angle += 1,
+            ">" if angle > 0 => angle -= 1,
+            "," if angle > 0 => {}
+            "." | "|" | "..." => {}
+            _ if angle == 0 && t.text == "->" => return Some(k),
+            _ if t.kind == Kind::Word || t.kind == Kind::Atom => {}
+            _ => return None,
+        }
+        k += 1;
+    }
+    None
 }
 
 fn scan_to(tokens: &[Token], start: usize, stops: &[&str]) -> usize {
@@ -1534,6 +1629,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut lib_calls: HashMap<usize, (String, String)> = HashMap::new();
     // `type Name = ...;` at module level.
     let mut types: HashMap<String, usize> = HashMap::new();
+    let mut type_arities: HashMap<String, Vec<(usize, usize, usize)>> = HashMap::new();
     // Type parameters: (first token, last token, names) of their function,
     // type or struct (`type_params`, above).
     for i in 0..tokens.len() {
@@ -1560,6 +1656,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
             refs.insert(i + 1, id);
             types.entry(tokens[i + 1].text.clone()).or_insert(id);
+            let (fewest, most) = declared_arity(&tokens, i + 2);
+            type_arities.entry(tokens[i + 1].text.clone()).or_default().push((fewest, most, id));
             // `type Pair<T> = (T, T);`
             let end = scan_to(&tokens, i, &[";"]);
             define_type_params(&tokens, i + 2, end, &mut symbols, &mut refs, &mut type_params);
@@ -1746,6 +1844,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // signatures end in `;`. A clause's guard `if (...)` and a `-> value;`
         // body are walked up to that `;`.
         while j < tokens.len() && !matches!(txt(j), "{" | ";" | "->" | "if") {
+            // `: ((int) -> int) -> x -> x + n`: an arrow in parentheses is the type's
+            if matches!(txt(j), "(" | "[") {
+                j = scan_to(&tokens, j + 1, &[]);
+            }
             j += 1;
         }
         if txt(j) == ";" {
@@ -1864,7 +1966,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                             found = true;
                             break;
                         }
-                        "," | ";" | "=>" | "->" if !seen_in => break,
+                        "," | ";" | "->" if !seen_in => break,
                         _ => {}
                     }
                     k += 1;
@@ -1900,12 +2002,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                     let names = bind_pattern(&tokens, p, inn, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     for_skips.insert(p, inn + 1);
-                    // The source ends at `,`, `if`, `=>` or the body's `{`.
+                    // The source ends at `,`, `if`, `->` or the body's `{`.
                     let mut k = inn + 1;
                     let mut d = 0usize;
                     while k < tokens.len() {
                         let s = txt(k);
-                        if d == 0 && (matches!(s, "," | "if" | "=>" | "->" | ";") || (s == "{" && !opens_map(txt(k - 1)))) {
+                        if d == 0 && (matches!(s, "," | "if" | "->" | ";") || (s == "{" && !opens_map(txt(k - 1)))) {
                             break;
                         }
                         match s {
@@ -1952,12 +2054,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             if t.text == "match" && !(j > 0 && matches!(txt(j - 1), "." | "function")) {
                 match_pending.push(open.len());
             }
-            // `(x: int, y) => body`, `(t): Result<int, string> => body`
-            if t.text == "(" {
+            // `(x: int, y) -> body`, `(t): Result<int, string> -> body`, and
+            // `x -> body` (one parameter without a type). Not after `if`,
+            // `after` or `in`: there the first `->` ends a guard, a time or a
+            // comprehension's source or filter.
+            let starts_lambda = j == 0 || lambda_may_follow(txt(j - 1));
+            if t.text == "(" && starts_lambda {
                 let close = scan_to(&tokens, j + 1, &[]);
                 let arrow = match txt(close + 1) {
-                    "=>" => Some(close + 1),
-                    ":" => Some(scan_to(&tokens, close + 2, &["=>", "{"])).filter(|&a| txt(a) == "=>"),
+                    "->" => Some(close + 1),
+                    ":" => lambda_return_type_end(&tokens, close + 2).filter(|&a| txt(a) == "->"),
                     _ => None,
                 };
                 if let Some(arrow) = arrow {
@@ -1970,6 +2076,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     j = body;
                     continue;
                 }
+            }
+            if is_ident(t) && starts_lambda && txt(j + 1) == "->" && t.kind == Kind::Word {
+                let keep = scopes.len();
+                let names = bind_pattern(&tokens, j, j + 1, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
+                scopes.push(names.into_iter().collect());
+                let body = j + 2;
+                let end = if txt(body) == "{" { matching_close(&tokens, body) + 1 } else { scan_to(&tokens, body, &[","]) };
+                lambdas.push((end, keep));
+                j = body;
+                continue;
             }
             // `outer: while cond { ... }`: a label for the loop's body.
             if t.text == "while" && t.kind == Kind::Word && j >= 2 && txt(j - 1) == ":" && tokens.get(j - 2).is_some_and(is_ident) {
@@ -2328,7 +2444,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             .rev()
             .filter(|(a, b, _)| *a <= k && k <= *b)
             .find_map(|(_, _, ps)| ps.iter().find(|(n, _)| n == name).map(|(_, id)| *id));
-        if let Some(id) = param.or_else(|| types.get(name).copied()).or_else(|| structs.get(name).map(|sd| sd.sym)) {
+        let typed = pick_type(&type_arities, name, type_argument_count(&tokens, k)).or_else(|| types.get(name).copied());
+        if let Some(id) = param.or(typed).or_else(|| structs.get(name).map(|sd| sd.sym)) {
             refs.insert(k, id);
         } else if txt(k + 1) == "." && prev != "." && !remote.contains_key(&k) {
             // `Shop.Price`, `Store.Shop.Tagged<int>`: the last segment is the
@@ -2467,6 +2584,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         functions,
         shorthand,
         types,
+        type_arities,
         remote_types,
         lib_types,
         lib_calls,
@@ -2487,7 +2605,7 @@ pub fn pattern_head(tokens: &[Token], i: usize) -> bool {
 
 /// Whether Core exports a pattern `name` (`Ok`, `Error`), known everywhere
 /// by its name.
-/// Whether the name at `j` is called: `f(`, or `f<T, (int) => int>(`.
+/// Whether the name at `j` is called: `f(`, or `f<T, (int) -> int>(`.
 fn called_with_types(tokens: &[Token], j: usize) -> bool {
     let txt = |k: usize| tokens.get(k).map_or("", |t| t.text.as_str());
     match txt(j + 1) {
@@ -2797,8 +2915,39 @@ module M {
     }
 
     #[test]
+    fn bare_lambdas() {
+        let src = "module L {\n    function f(xs: list<int>, ready: bool, wait: int): list<int> {\n        let a = List.filter(xs, p -> p > 1);\n        let b = [n in List.map(xs, x -> x + 1) if ready -> n];\n        let c = match (xs) {\n            n if ready -> n,\n            _ -> y -> y,\n        };\n        return receive {\n            m -> m,\n            after wait -> [],\n        };\n    }\n    function g(n: int): int if (n > 0) -> n;\n    function adder(n: int): ((int) -> int) -> x -> x + n;\n}\n";
+        // `p -> p > 1`: one parameter without parentheses
+        assert_eq!(defn(src, 2, 37), Some((2, 32)));
+        // in a comprehension's source; its filter and a match guard are no lambdas
+        assert_eq!(defn(src, 3, 40), Some((3, 35)));
+        assert_eq!(defn(src, 3, 50), Some((1, 30)));
+        assert_eq!(defn(src, 3, 59), Some((3, 17)));
+        assert_eq!(defn(src, 5, 17), Some((1, 30)));
+        assert_eq!(defn(src, 5, 26), Some((5, 12)));
+        assert_eq!(defn(src, 6, 22), Some((6, 17)));
+        // an `after` time
+        assert_eq!(defn(src, 10, 18), Some((1, 43)));
+        // a clause's guard `if (n > 0) ->` is not a lambda's parameters
+        assert_eq!(defn(src, 13, 32), Some((13, 15)));
+        assert_eq!(defn(src, 13, 42), Some((13, 15)));
+        // an arrow in a parenthesized return type, then a lambda
+        assert_eq!(defn(src, 14, 51), Some((14, 46)));
+        assert_eq!(defn(src, 14, 55), Some((14, 19)));
+    }
+
+    #[test]
+    fn types_of_one_name() {
+        let src = "module T {\n    export type Page<T> = Page<T, int>;\n    export type Page<T, Cursor = int> = (list<T>, Cursor);\n    function f(a: Page<string>, b: Page<string, bool>, c: Page<list<int>>): int -> 1;\n}\n";
+        assert_eq!(defn(src, 1, 27), Some((2, 16)));
+        assert_eq!(defn(src, 3, 19), Some((1, 16)));
+        assert_eq!(defn(src, 3, 36), Some((2, 16)));
+        assert_eq!(defn(src, 3, 60), Some((1, 16)));
+    }
+
+    #[test]
     fn lambdas_and_function_values() {
-        let src = "module L {\n    function add_one(x: int): int {\n        return x + 1;\n    }\n    function f(by: int, xs: list<int>): list<string> {\n        let d = (x: int, y) => x * y * by;\n        let e = (t): Result<int, string> => {\n            let u = t;\n            return (:ok, u);\n        };\n        let g = List.map(xs, (p) => p + 1);\n        let add_one = 3;\n        return List.map(xs, Int.to_string);\n    }\n    function h(): int {\n        return twice(add_one);\n    }\n}\n";
+        let src = "module L {\n    function add_one(x: int): int {\n        return x + 1;\n    }\n    function f(by: int, xs: list<int>): list<string> {\n        let d = (x: int, y) -> x * y * by;\n        let e = (t): Result<int, string> -> {\n            let u = t;\n            return (:ok, u);\n        };\n        let g = List.map(xs, (p) -> p + 1);\n        let add_one = 3;\n        return List.map(xs, Int.to_string);\n    }\n    function h(): int {\n        return twice(add_one);\n    }\n}\n";
         let r = resolve(src).unwrap();
         // lambda parameters, in an expression body and a block body
         assert_eq!(defn(src, 5, 31), Some((5, 17)));

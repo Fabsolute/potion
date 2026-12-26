@@ -1190,9 +1190,12 @@ fn remote_target(
             })
             .or_else(|| lib_file(module))
     };
+    // `Fn<int, int>`, `Shop.Page<T, Cursor>`: of several types of one name,
+    // the one that takes as many type arguments.
+    let args = resolve::type_argument_count(&r.tokens, tok);
     if let Some((module, ty)) = r.remote_types.get(&tok) {
         if let Some((path, target_text, tr)) = module_file(module).and_then(open) {
-            if let Some(&sym) = tr.types.get(ty) {
+            if let Some(sym) = resolve::pick_type(&tr.type_arities, ty, args).or_else(|| tr.types.get(ty).copied()) {
                 return Some((path, target_text, tr, sym));
             }
         }
@@ -1206,7 +1209,7 @@ fn remote_target(
     // module of that name (`File`).
     if let Some((module, ty)) = r.lib_types.get(&tok) {
         let (path, target_text, tr) = open(lib_file(module)?)?;
-        let sym = *tr.types.get(ty)?;
+        let sym = resolve::pick_type(&tr.type_arities, ty, args).or_else(|| tr.types.get(ty).copied())?;
         return Some((path, target_text, tr, sym));
     }
     let (module, function) = match r.lib_calls.get(&tok) {
@@ -1582,7 +1585,7 @@ fn database_calls(name: &str) -> Vec<CompletionItem> {
         ("run", "(query: Sql): Result<int, SqlError>", "Runs a statement: how many rows it read or wrote."),
         (
             "transaction",
-            "<T, E>(work: (tx: server<NAME>) => Result<T, E>): Result<T, E | SqlError>",
+            "<T, E>(work: Fn<server<NAME>, Result<T, E>>): Result<T, E | SqlError>",
             "Runs `work` in a transaction: every query on this server in the same process goes through it. `Ok` commits, an `Error` or a raise rolls back; a commit can fail on a constraint, so the call may also give a `SqlError`.",
         ),
     ];
@@ -4167,7 +4170,7 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut d = 0i32;
-    // `(` inside: a function type's (`<(..., Request) => Reply>`)
+    // `(` inside: a function type's (`<(..., Request) -> Reply>`)
     let mut paren = 0i32;
     for k in name + 1..tokens.len() {
         let s = tokens[k].text.as_str();
@@ -4194,11 +4197,11 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
             ";" | "{" | "}" if d >= 1 => return None,
             _ => {}
         }
-        if s == "=>" || s == "|" {
+        if s == "->" || s == "|" {
             cur.push(' ');
         }
         cur.push_str(s);
-        if matches!(s, "," | "=>" | "|") {
+        if matches!(s, "," | "->" | "|") {
             cur.push(' ');
         }
     }
@@ -4289,8 +4292,8 @@ fn infer_type_arguments(code: &str, arg_types: &[Option<String>]) -> Option<Vec<
             }
             _ => {}
         }
-        // (`=>` is not a closing `>`)
-        if c == '>' && cur.ends_with('=') {
+        // (`->` is not a closing `>`)
+        if c == '>' && cur.ends_with('-') {
             d += 1;
         }
         cur.push(c);
@@ -4356,7 +4359,7 @@ fn generic_parts(t: &str) -> Option<(&str, &str)> {
         .then(|| (name, &t[open + 1..t.len() - 1]))
 }
 
-/// `t` split at `sep` outside brackets (`=>` is not a closer).
+/// `t` split at `sep` outside brackets (`->` is not a closer).
 fn split_top(t: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -4364,7 +4367,7 @@ fn split_top(t: &str, sep: char) -> Vec<String> {
     for c in t.chars() {
         match c {
             '(' | '<' | '[' | '{' => d += 1,
-            '>' if cur.ends_with('=') => {}
+            '>' if cur.ends_with('-') => {}
             ')' | '>' | ']' | '}' => d -= 1,
             _ if c == sep && d == 0 => {
                 out.push(std::mem::take(&mut cur).trim().to_string());
@@ -4423,7 +4426,16 @@ fn match_tokens(pattern: &str, ty: &str, names: &[String], found: &mut [Option<S
 /// "" when there are none.
 fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
     let line = r.tokens[r.symbols[sym_id].def].line;
-    compiler_doc(text, line).map(|doc| format!("\n\n{doc}")).unwrap_or_default()
+    // `type Fn<In, Out>` after `/// ...` `type Fn<Out>`: several types of one
+    // name share the doc of the first.
+    let sym = &r.symbols[sym_id];
+    let first = (sym.kind == resolve::SymKind::Type)
+        .then(|| r.type_arities.get(&sym.name).and_then(|all| all.first()).map(|&(_, _, id)| r.tokens[r.symbols[id].def].line))
+        .flatten();
+    compiler_doc(text, line)
+        .or_else(|| first.filter(|&f| f != line).and_then(|f| compiler_doc(text, f)))
+        .map(|doc| format!("\n\n{doc}"))
+        .unwrap_or_default()
 }
 
 /// The `///` documentation, as the compiler's lexer gives it, of the
@@ -6194,7 +6206,7 @@ mod tests {
         };
         assert!(shown.starts_with("```potion\nrun(query: Sql): Result<int, SqlError>\n```"), "{shown}");
         let (l, c) = at("App.Db.transaction(");
-        assert_eq!(hover_text(&src, l, c + 9).as_deref(), Some("transaction<T, E>(work: (tx: server<Canned>) => Result<T, E>): Result<T, E | SqlError>"));
+        assert_eq!(hover_text(&src, l, c + 9).as_deref(), Some("transaction<T, E>(work: Fn<server<Canned>, Result<T, E>>): Result<T, E | SqlError>"));
         // completion: the four calls, not the package's `query`
         let typing = src.replace("App.Db.all<Customer>(sql\"select id, name, email, tier from users where tier = ${tier}\");", "App.Db.");
         let (l, c) = typing.lines().enumerate().find_map(|(i, t)| t.trim_end().ends_with("return App.Db.").then(|| (i, t.len()))).unwrap();
@@ -6232,10 +6244,10 @@ mod tests {
 
     #[test]
     fn rest_in_a_function_type_as_written() {
-        let src = "struct Command(name: string, run: (..., string) => string);\n\nmodule M {\n    export function f(c: Command, g: (int, ...) => int): string -> c.name;\n}\n";
+        let src = "struct Command(name: string, run: (..., string) -> string);\n\nmodule M {\n    export function f(c: Command, g: (int, ...) -> int): string -> c.name;\n}\n";
         let col = |line: usize, needle: &str| src.lines().nth(line).unwrap().find(needle).unwrap() + 1;
-        assert_eq!(hover_text(src, 0, col(0, "run")).unwrap(), "Command.run: (..., string) => string");
-        assert_eq!(hover_text(src, 3, col(3, "g:")).unwrap(), "g: (int, ...) => int");
+        assert_eq!(hover_text(src, 0, col(0, "run")).unwrap(), "Command.run: (..., string) -> string");
+        assert_eq!(hover_text(src, 3, col(3, "g:")).unwrap(), "g: Fn<int, ..., int>");
     }
 
     #[test]
@@ -6395,9 +6407,15 @@ mod tests {
         assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
         // reading them: Core's `annotations`, and `Annotated`'s fields as
         // the receiver's type gives them
-        assert!(shown("annotations<Route", 2).contains("annotations<Route, (..., Request) => Reply>(value: unknown)"));
+        {
+            let got = shown("annotations<Route", 2);
+            assert!(got.contains("annotations<Route, Fn<..., Request, Reply>>(value: unknown)"), "{got}");
+        }
         assert!(shown("r.value.path", 2).contains("Annotated.value: Route"));
-        assert!(shown("r.call(", 3).contains("Annotated.call: (map<string, string>, Request) =>"));
+        {
+            let got = shown("r.call(", 3);
+            assert!(got.contains("Annotated.call: Fn<map<string, string>, Request,"), "{got}");
+        }
         assert!(shown("c.call.name", 3).contains("Annotated.call: Field"));
         assert!(shown("export function show", 17).contains("): Shop.Reply"));
         // a call of a `@deprecated` function is struck out
@@ -6722,7 +6740,7 @@ mod tests {
 
     #[test]
     fn local_names() {
-        let src = "module L {\n    function other(zzz: int): int -> zzz;\n\n    export function f(id: int, names: list<string>): int receives int {\n        const me = self();\n        let total = 0;\n        for (const x in [1, 2]) {\n            total += x;\n            \n        }\n        const g = (lam: int) => {\n            \n            return lam;\n        };\n        const r = match (id) {\n            1 -> 0,\n            armv -> armv,\n        };\n        spawn {\n            const inner = 1;\n            \n        }\n        \n        return total;\n    }\n}\n";
+        let src = "module L {\n    function other(zzz: int): int -> zzz;\n\n    export function f(id: int, names: list<string>): int receives int {\n        const me = self();\n        let total = 0;\n        for (const x in [1, 2]) {\n            total += x;\n            \n        }\n        const g = (lam: int) -> {\n            \n            return lam;\n        };\n        const r = match (id) {\n            1 -> 0,\n            armv -> armv,\n        };\n        spawn {\n            const inner = 1;\n            \n        }\n        \n        return total;\n    }\n}\n";
         let names = |line: u32, col: u32| -> Vec<(String, String)> {
             local_completions(src, None, Position::new(line, col)).into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect()
         };
@@ -6732,7 +6750,7 @@ mod tests {
         assert_eq!(names(8, 12), [("id", "int"), ("names", "list<string>"), ("me", "pid<int>"), ("total", "int"), ("x", "int")].map(|(a, b)| (a.to_string(), b.to_string())));
         assert_eq!(labels(11, 12), ["id", "names", "me", "total", "lam"]);
         assert_eq!(labels(20, 12), ["id", "names", "me", "total", "g", "r", "inner"]);
-        assert_eq!(names(22, 8)[4], ("g".to_string(), "(int) => int".to_string()));
+        assert_eq!(names(22, 8)[4], ("g".to_string(), "Fn<int, int>".to_string()));
         assert_eq!(labels(22, 8), ["id", "names", "me", "total", "g", "r"]);
         assert_eq!(labels(1, 40), ["zzz"]);
         // while typing (the file does not compile): the types still come
@@ -6744,12 +6762,12 @@ mod tests {
 
     #[test]
     fn tasks() {
-        let src = "module K {\n    function slow(n: int): string -> \"x\";\n\n    export function f(): string {\n        const t = Task.start(() => slow(1));\n        const s = Task.await(t);\n        const o = Task.await_within(t, 100);\n        const xs = [1, 2];\n        const ys = List.map(xs, (n) => n * 2);\n        Task.stop(t);\n        return s;\n    }\n}\n";
+        let src = "module K {\n    function slow(n: int): string -> \"x\";\n\n    export function f(): string {\n        const t = Task.start(() -> slow(1));\n        const s = Task.await(t);\n        const o = Task.await_within(t, 100);\n        const xs = [1, 2];\n        const ys = List.map(xs, (n) -> n * 2);\n        Task.stop(t);\n        return s;\n    }\n}\n";
         // the type arguments of a generic call, from its arguments' types
         assert_eq!(hover_text(src, 5, 24).as_deref(), Some("export inline function await<string>(t: task<string>): string"));
         assert_eq!(hover_text(src, 6, 24).as_deref(), Some("export inline function await_within<string>(t: task<string>, ms: int): Option<string>"));
         assert_eq!(hover_text(src, 4, 15).as_deref(), Some("t: task<string>"));
-        assert_eq!(infer_type_arguments("function map<T, U>(xs: list<T>, f: (T) => U): list<U>", &[Some("list<(int, string)>".into()), None]), Some(vec!["(int, string)".to_string(), "U".to_string()]));
+        assert_eq!(infer_type_arguments("function map<T, U>(xs: list<T>, f: (T) -> U): list<U>", &[Some("list<(int, string)>".into()), None]), Some(vec!["(int, string)".to_string(), "U".to_string()]));
         // lib/Task.potion: `extern module "Potion.task@" as Run` is an
         // extern (its functions are `Run.`'s), not the module's own
         let lib = lib_file("Task").unwrap();
@@ -7521,6 +7539,23 @@ mod tests {
     }
 
     #[test]
+    fn fn_types() {
+        let src = "module M {\n    function f(g: Fn<int, int>, h: Fn<string>, k: Fn<..., int, string>): int -> g(1);\n    function d(): Fn<int, int> -> x -> x * 2;\n}\n";
+        let at = |line0: usize, needle: &str, nth: usize| src.lines().nth(line0).unwrap().match_indices(needle).nth(nth).unwrap().0 as u32 + 1;
+        // of Core's several `Fn`s, the one with as many type arguments, with the doc of the first
+        let full = |line0: usize, col: u32| match hover(&Docs::new(), None, src, line0, col as usize).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        let g = full(1, at(1, "Fn<", 0));
+        assert!(g.starts_with("```potion\nexport type Fn<In, Out> = (In) -> Out\n```\n\nA function"), "{g}");
+        assert_eq!(hover_text(src, 1, at(1, "Fn<", 1) as usize).as_deref(), Some("export type Fn<Out> = () -> Out"));
+        assert_eq!(hover_text(src, 1, at(1, "Fn<", 2) as usize).as_deref(), Some("export type Fn<In1, In2, Out> = (In1, In2) -> Out"));
+        // a bare lambda's parameter
+        assert_eq!(hover_text(src, 2, at(2, "x ->", 0) as usize).as_deref(), Some("x: int"));
+    }
+
+    #[test]
     fn hover_native_functions() {
         let src = "module M {\n    function f(p: pid<int>): void receives int {\n        send(p, 1);\n        send(self(), 2);\n    }\n}\n";
         assert_eq!(hover_text(src, 2, 9).as_deref(), Some("export native function send<int>(to: pid<int>, message: int): void"));
@@ -7982,7 +8017,7 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
     }
     let why = if generic {
         "It is generic"
-    } else if sig.contains("=>") {
+    } else if names_fn_type(sig) {
         "A function type is in its signature"
     } else if names_stream(sig) {
         "A stream is in its signature"
@@ -7993,11 +8028,16 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
     format!("{shown}\n\n{note}")
 }
 
-/// Whether type text `ty` holds a function: `=>`, or a struct (of `decl`,
+/// Whether type text names a function type: `(int) -> int` or `Fn<int, int>`.
+fn names_fn_type(ty: &str) -> bool {
+    ty.contains(") ->") || ty.contains(")->") || ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '<')).any(|w| w.starts_with("Fn<"))
+}
+
+/// Whether type text `ty` holds a function: `->`, `Fn<...>`, or a struct (of `decl`,
 /// else of the project or lib) with such a field.
 fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolved, seen: &mut Vec<String>) -> bool {
     // (A stream holds functions too.)
-    if ty.contains("=>") || names_stream(ty) {
+    if names_fn_type(ty) || names_stream(ty) {
         return true;
     }
     for w in ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
