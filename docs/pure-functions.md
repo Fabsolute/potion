@@ -120,7 +120,7 @@ module Impure {
   Rust, with the same values, errors (`[2].age: expected int, found
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
   the keys `@Json.name("...")` gives fields, the checks of `@Json.min(...)`
-  and the like, and the tags of `Json.Tagged`.
+  and the like, a program's own (`Json.Check<T>`, from pure functions), and the tags of `Json.Tagged`.
   What they leave to the BEAM copy, which computes again: the length of a
   string that is not ASCII, when its graphemes must be counted (it has more
   bytes than `@Json.max_length` allows, or `@Json.min_length` asks for more

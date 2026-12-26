@@ -265,6 +265,9 @@ pub enum JsonCheck {
     Max,
     MinLength,
     MaxLength,
+    /// An annotation of a program's own, which checks the field if it gives
+    /// a `Json.Check<T>`; the bound is its call.
+    Own,
 }
 
 impl JsonCheck {
@@ -278,6 +281,7 @@ impl JsonCheck {
             JsonCheck::Max => "max",
             JsonCheck::MinLength => "min_length",
             JsonCheck::MaxLength => "max_length",
+            JsonCheck::Own => "test",
         }
     }
 
@@ -293,6 +297,22 @@ impl JsonCheck {
     }
 }
 
+/// Whether `e` is a tuple with a lambda that leaves out a parameter's type.
+fn has_bare_lambda(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Tuple(items) if items.iter().any(|i| matches!(&i.kind, ExprKind::Lambda(l) if l.params.iter().any(|p| p.1.is_none()))))
+}
+
+/// `Json.Check<T>`, `(Fn<T, bool>, string)`: its `T`.
+fn check_of(ret: &Type) -> Option<&Type> {
+    match ret {
+        Type::Tuple(ts) => match ts.as_slice() {
+            [Type::Fn(ps, b), Type::String] if ps.len() == 1 && **b == Type::Bool => Some(&ps[0]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The checks of a struct's fields, in written order.
 fn json_rules(module: &Module) -> Vec<JsonRule> {
     module
@@ -300,7 +320,21 @@ fn json_rules(module: &Module) -> Vec<JsonRule> {
         .iter()
         .filter_map(|a| {
             let AnnotationTarget::Field(field) = &a.target else { return None };
-            let check = JsonCheck::of(json_annotation(module, &a.name)?)?;
+            let Some(check) = json_annotation(module, &a.name).and_then(JsonCheck::of) else {
+                if json_annotation(module, &a.name).is_some() {
+                    return None;
+                }
+                let (m, f) = match a.name.rsplit_once('.') {
+                    Some((m, f)) => (m.to_string(), f.to_string()),
+                    None => module
+                        .uses
+                        .iter()
+                        .find_map(|u| u.function.as_ref().filter(|(_, n)| *n == a.name).map(|(f, _)| (u.path.clone(), f.clone())))
+                        .unwrap_or((module.name.clone(), a.name.clone())),
+                };
+                let call = Expr::new(ExprKind::RemoteCall(m, f, a.args.clone()), a.span);
+                return Some(JsonRule { field: field.clone(), check: JsonCheck::Own, bound: call, span: a.span });
+            };
             let bound = match &a.args.first()?.kind {
                 ExprKind::NamedArg(_, v) => (**v).clone(),
                 _ => a.args[0].clone(),
@@ -315,6 +349,9 @@ fn json_rules(module: &Module) -> Vec<JsonRule> {
 fn check_json_rules(module: &Module) -> Result<()> {
     let rules = json_rules(module);
     for (i, r) in rules.iter().enumerate() {
+        if r.check == JsonCheck::Own {
+            continue;
+        }
         let err = |m: String, span: Span| Err(CompileError::new(m, span));
         let name = r.check.name();
         let Some(f) = module.fields.iter().flatten().find(|f| f.name == r.field) else { continue };
@@ -2190,7 +2227,8 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 bad.span,
             ));
         }
-        // The call, checked as any call.
+        // The call, checked as any call; and what it gives.
+        let mut given = sig.ret.clone();
         if core {
             if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
                 return Err(CompileError::new("`@deprecated` takes the text each call warns with: `@deprecated(\"use f2\")`", a.span));
@@ -2222,7 +2260,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 explicit: Default::default(),
             };
             let mut call = Expr::new(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) }, a.span);
-            ctx.expr(&mut call, &Scopes::new())?;
+            given = ctx.expr(&mut call, &Scopes::new())?;
         }
         let entry = |target: &str, kind: Expr| {
             let at = |k| Expr::new(k, a.span);
@@ -2235,6 +2273,11 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             AnnotationTarget::Field(name) => {
                 if !field {
                     return Err(CompileError::new(format!("`@{shown}` goes on a function (`{place}`), not on field `{name}`"), a.span));
+                }
+                if let (Some(t), Some(fd)) = (check_of(&given), module.fields.iter().flatten().find(|x| x.name == *name)) {
+                    if t != crate::sql::option_of(&fd.ty).unwrap_or(&fd.ty) {
+                        return Err(CompileError::new(format!("`@{shown}` checks {} `{t}`, and field `{name}` is {} `{}`", a_or_an(&t.to_string()), a_or_an(&fd.ty.to_string()), fd.ty), a.span));
+                    }
                 }
                 if tabled && !core {
                     table.push(entry(name, Expr::new(ExprKind::Atom("field".into()), a.span)));
@@ -4376,6 +4419,9 @@ impl FnCtx<'_> {
 
     fn value_expr_here(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
         if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
+            return self.expr_expecting(e, expected.as_ref(), scopes);
+        }
+        if let (true, Mode::Value(expected)) = (has_bare_lambda(e), &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
         if matches!(e.kind, ExprKind::Match(..)) {
@@ -8689,6 +8735,19 @@ impl FnCtx<'_> {
                 e.ty = Some(t.clone());
                 Ok(t)
             }
+            // `(n -> n > 0, "text")` where `(Fn<int, bool>, string)` is
+            // expected: the lambda takes its parameter's type from there.
+            ExprKind::Tuple(ref items) if has_bare_lambda(e) && matches!(expected, Some(t @ Type::Tuple(ts)) if ts.len() == items.len() && !has_unknown_var(t)) => {
+                let Some(Type::Tuple(ts)) = expected else { unreachable!() };
+                let ExprKind::Tuple(items) = &mut e.kind else { unreachable!() };
+                for (item, t) in items.iter_mut().zip(ts) {
+                    let got = self.expr_expecting(item, Some(t), scopes)?;
+                    coerce(t, item, &got)?;
+                }
+                let t = Type::Tuple(ts.clone());
+                e.ty = Some(t.clone());
+                Ok(t)
+            }
             // A literal where `unknown` is expected in it (`list<unknown>`,
             // or `unknown` itself): each value converts on its own, so
             // values of other types form no union.
@@ -9227,12 +9286,24 @@ impl FnCtx<'_> {
                     // `@Json.min(18)`: the check, its bound (of a `float` a
                     // float) and what an error says was expected.
                     let float = *crate::sql::option_of(&ft).unwrap_or(&ft) == Type::Float;
-                    let rules: Vec<Expr> = sig
-                        .json_rules
-                        .iter()
-                        .filter(|r| r.field == f.name)
-                        .map(|r| tuple(vec![atom(r.check.name()), if float { float_bound(&r.bound) } else { r.bound.clone() }, text(&r.check.expected(&r.bound))]))
-                        .collect();
+                    let mut rules: Vec<Expr> = Vec::new();
+                    for r in sig.json_rules.iter().filter(|r| r.field == f.name) {
+                        if r.check == JsonCheck::Own {
+                            let ExprKind::RemoteCall(m, g, a) = &r.bound.kind else { unreachable!() };
+                            let its = if m == self.module { Some(self.sigs) } else { self.others.get(m.as_str()) };
+                            if its.and_then(|i| i.get(g.as_str())).is_none_or(|s| check_of(&s.ret).is_none()) {
+                                continue;
+                            }
+                            let mut call = if m == self.module { Expr::new(ExprKind::Call(g.clone(), a.clone()), span) } else { Expr::new(r.bound.kind.clone(), span) };
+                            self.expr(&mut call, &Scopes::new()).map_err(|e| {
+                                let short = name.rsplit('.').next().unwrap_or(name);
+                                CompileError::new(format!("{} (`{m}.{g}` checks field `{}` of `{short}`)", e.message, f.name), e.span)
+                            })?;
+                            rules.push(tuple(vec![atom("test"), call, text("")]));
+                        } else {
+                            rules.push(tuple(vec![atom(r.check.name()), if float { float_bound(&r.bound) } else { r.bound.clone() }, text(&r.check.expected(&r.bound))]));
+                        }
+                    }
                     let inner = if rules.is_empty() { inner } else { tuple(vec![atom("check"), inner, list(rules)]) };
                     fields.push(tuple(vec![text(key), atom(&f.name), inner, default]));
                 }

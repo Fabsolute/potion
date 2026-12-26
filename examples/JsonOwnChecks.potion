@@ -1,0 +1,50 @@
+// Checks of a program's own on a struct's fields: an annotation that gives a
+// `Json.Check<T>`, whether a value is right and what the error says when it
+// is not. `Json.decode` and `Json.decode_texts` make them, next to
+// `@Json.min` and the like (examples/JsonChecks.potion).
+// Run: potion run examples/JsonOwnChecks.potion demo
+
+struct Booking(
+    @JsonOwnChecks.filled("please write your name") name: string,
+    @Json.min(1) @JsonOwnChecks.even seats: int,
+    // For the value in an `Option`: `null` is fine.
+    @JsonOwnChecks.one_of(["window", "aisle"]) place: Option<string>,
+);
+
+module JsonOwnChecks {
+    @annotation<Field>
+    export pure function filled(message: string): Json.Check<string> -> (text -> text != "", message);
+
+    @annotation<Field>
+    export pure function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");
+
+    // For a field of any type: `one_of([1, 2])` goes on an `int`.
+    @annotation<Field>
+    export pure function one_of<T>(values: list<T>): Json.Check<T> ->
+        (value -> List.contains(values, value), "is not one of the choices");
+
+    // Read in Rust: a pure function, whose checks are pure too.
+    export pure function parse(text: string): Result<Booking, string> -> Json.decode<Booking>(text);
+
+    // A message for each field, as a form shows them.
+    export function from_form(fields: map<string, list<string>>): Result<Booking, map<string, string>> ->
+        Json.decode_texts<Booking>(fields);
+
+    function show(text: string): string {
+        return match (parse(text)) {
+            Ok(b) -> Json.encode(b),
+            Error(e) -> e,
+        };
+    }
+
+    export function demo(): (list<string>, Result<Booking, map<string, string>>) {
+        const shown = [
+            show("{\"name\": \"Ada\", \"seats\": 2}"),
+            show("{\"name\": \"\", \"seats\": 2}"),                       // name: please write your name
+            show("{\"name\": \"Ada\", \"seats\": 3}"),                    // seats: must be even
+            show("{\"name\": \"Ada\", \"seats\": 0}"),                    // seats: expected a number of at least 1, found 0
+            show("{\"name\": \"Ada\", \"seats\": 2, \"place\": \"roof\"}"), // place: is not one of the choices
+        ];
+        return (shown, from_form({"name": [""], "seats": ["3"]}));
+    }
+}

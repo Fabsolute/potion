@@ -4164,6 +4164,7 @@ compiler and available to every program, with nothing to declare or import:
 
 - their exported types are used by their bare names (`Result`, `Option`,
   from `lib/Core.potion`), or with the module name (`Core.Option<int>`);
+  only `Json.Check<T>` always has its module's name;
 - their exported functions are called with the module name, like any other
   module's: `List.first(xs)`.
 
@@ -4447,6 +4448,32 @@ module Api {
   `Json.decode_texts` below): building a struct, its defaults and
   `Json.encode` do not. As for a wrong type, the first error ends the
   reading of `Json.decode`.
+- A program writes its own checks as annotations that give a
+  `Json.Check<T>`: a tuple of whether a value is right, and what the error
+  says when it is not.
+
+  ```potion
+  module Checks {
+      @annotation<Field>
+      export pure function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");
+
+      @annotation<Field>
+      export pure function filled(message: string): Json.Check<string> -> (text -> text != "", message);
+
+      // {"name": "Ada", "seats": 3} gives the error "seats: must be even".
+      export pure function parse(text: string): Result<Booking, string> -> Json.decode<Booking>(text);
+  }
+
+  struct Booking(@Checks.filled("please write your name") name: string, @Checks.even seats: int);
+  ```
+
+  They are made where those of `Json` are, all of a field in the order
+  written. `T` is the field's type, or that of the value in its `Option`;
+  another is an error when compiling. The message stands alone after the
+  place (`seats: must be even`), and in `Json.decode_texts` without it. To
+  read such a struct in a pure function, its checks are pure functions
+  too. The type is always written `Json.Check`: a bare `Check` is free for
+  the program's own types.
 - `Json.decode_texts<T>(fields)` reads a struct from a `map<string,
   list<string>>`, the texts an HTML form or a query string gives by name, and
   converts each to its field's type (`"3"` to `3`). The fields are strings,

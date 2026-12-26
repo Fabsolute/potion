@@ -148,7 +148,9 @@ pub fn prelude() -> &'static [TypeDecl] {
                 .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
             // Native types are known to the parser by name, but for the
             // capitalised ones (`Topic`), which a module may also define.
-            for d in m.types.into_iter().filter(|d| d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
+            // `Json.Check` has a name a program may well use: only by its
+            // full name.
+            for d in m.types.into_iter().filter(|d| (m.name.as_str(), d.name.as_str()) != ("Json", "Check") && d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
                 assert!(!out.iter().any(|o| o.clash(&d).is_some()), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }

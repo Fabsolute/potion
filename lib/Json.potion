@@ -16,6 +16,7 @@ extern module erlang {
     unchecked function length(items: list<unknown>): int;
     unchecked function is_record(value: unknown): bool;
     unchecked function is_record as is_record_of(value: unknown, struct_module: atom, name: atom): bool;
+    unchecked function apply as apply_test(test: unknown, args: list<unknown>): bool;
     unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
@@ -99,6 +100,16 @@ module Json {
     @annotation<Field>
     export function name(key: string): string -> key;
 
+    /// A check of a program's own: whether a value is right, and what the
+    /// error says when it is not. An annotation that gives one checks the
+    /// fields it is on, where `min` and the others below do:
+    ///
+    ///     @annotation<Field>
+    ///     export pure function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");
+    ///
+    /// `struct Pair(@Checks.even count: int);` then gives `count: must be even`.
+    export type Check<T> = (Fn<T, bool>, string);
+
     /// The smallest value of a number field, included:
     /// `struct User(@Json.min(18) age: int);`. `decode` gives an error for
     /// a smaller one (`age: expected a number of at least 18, found 12`),
@@ -142,8 +153,9 @@ module Json {
 //   {union, [D]}                          members of different JSON kinds
 //   {check, D, [{Rule, Bound, Text}]}     a field with annotations: Rule is
 //                                         min | max | min_length | max_length,
-//                                         Text what an error expected; writing
-//                                         checks nothing
+//                                         Text what an error expected, or
+//                                         {test, {Fun, Message}, <<>>} for a
+//                                         `Json.Check`; writing checks nothing
 //   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
 //
 // It reads and writes JSON with Erlang's own `json` module (OTP 27+). Text
@@ -166,6 +178,7 @@ module "Potion.json@" {
     function decoded(result: unknown): unknown {
         return match (result) {
             (#ok, value) -> (#ok, value),
+            (#error, path: list<unknown>, message, #broken) -> (#error, erlang.iolist_to_binary([place(path), message])),
             (#error, path: list<unknown>, expected, found) -> (#error, erlang.iolist_to_binary([place(path), "expected ", expected, ", found ", found])),
             other -> erlang.error((#case_clause, other)),
         };
@@ -260,7 +273,8 @@ module "Potion.json@" {
         if (from_default) {
             return got;
         }
-        return match (checked(got, rules, [])) {
+        return match (checked(got, rules, d, [])) {
+            (#error, _, message, #broken) -> (#error, message),
             (#error, _, text, _) -> (#error, erlang.iolist_to_binary([has_length(d) ? "must have " : "must be ", text])),
             other -> other,
         };
@@ -487,25 +501,28 @@ module "Potion.json@" {
             (_, (#union, _)) -> read_union(v, looked_up(d, env), env, path),
             (_, (#rec, id, inner)) -> read(v, inner, maps.put(id, inner, env), path),
             (_, (#ref, id)) -> read(v, maps.get(id, env), env, path),
-            (_, (#check, inner, rules: list<unknown>)) -> checked(read(v, inner, env, path), rules, path),
+            (_, (#check, inner, rules: list<unknown>)) -> checked(read(v, inner, env, path), rules, inner, path),
             _ -> fail(v, d, env, path),
         };
     }
 
-    // The rules of a field's annotations, on what was read: the value in an
+    // The rules of a field's annotations, on what was read by `d`: the value in an
     // `Option`, where there is one.
-    function checked(got: unknown, rules: list<unknown>, path: list<unknown>): unknown {
-        return match (got) {
-            (#ok, #none) -> got,
-            (#ok, (#ok, x)) -> hold(x, rules, path, got),
-            (#ok, x) -> hold(x, rules, path, got),
+    function checked(got: unknown, rules: list<unknown>, d: unknown, path: list<unknown>): unknown {
+        return match ((got, d)) {
+            ((#ok, #none), (#option, _)) -> got,
+            ((#ok, (#ok, x)), (#option, _)) -> hold(x, rules, path, got),
+            ((#ok, x), _) -> hold(x, rules, path, got),
             _ -> got,
         };
     }
 
+    // An error of a `Json.Check` is its message, with `#broken` in the place
+    // of what was found.
     function hold(x: unknown, rules: list<unknown>, path: list<unknown>, got: unknown): unknown {
         return match (rules) {
             [] -> got,
+            [(#test, (test, message), _), ...rest] -> erlang.apply_test(test, [x]) ? hold(x, rest, path, got) : (#error, path, message, #broken),
             [(rule, bound, text), ...rest] -> match (broken(rule, bound, x)) {
                 #none -> hold(x, rest, path, got),
                 what -> (#error, path, text, what),

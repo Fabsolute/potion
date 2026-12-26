@@ -12227,6 +12227,104 @@ module A {
     }
 }
 
+/// Annotations that give a `Json.Check<T>`: the same on the BEAM and in
+/// native code, in lists and structs, for an `Option` and for a value that
+/// looks like an empty one.
+#[test]
+fn json_own_checks_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"use JsonOwnChecks.even as pair;
+
+struct Seat(@pair row: int, @A.known side: #none | #left, @A.above(1.5) @Json.max(9) width: float = 1.0) {}
+struct Plan(@Json.name("allSeats") @A.short(2) seats: list<Seat>, @JsonOwnChecks.one_of([1, 2]) floor: Option<int>) {}
+
+// A name that is free for a program's own type.
+struct Check(id: int) {}
+
+module A {
+    @annotation<Field>
+    export pure function known(): Json.Check<#none | #left> -> (side -> side == #left, "must be left");
+    @annotation<Field>
+    export pure function above(least: float): Json.Check<float> -> (x -> x > least, "must be above ${least}");
+    @annotation<Field>
+    export pure function short(most: int): Json.Check<list<Seat>> -> (xs -> List.length(xs) <= most, "at most ${most} seats");
+
+    export pure function plan(t: string): string {
+        return match (Json.decode<Plan>(t)) {
+            (#ok, p) -> Json.encode(p),
+            (#error, e) -> e,
+        };
+    }
+    export function check(): Check -> Check(1);
+}
+"#
+    .to_string();
+    let cases = [
+        (r#"{"allSeats": [{"row": 2, "side": "left"}]}"#, r#"{"allSeats":[{"row":2,"side":"left","width":1.0}],"floor":null}"#),
+        (r#"{"allSeats": [{"row": 2, "side": "left"}, {"row": 3, "side": "left"}]}"#, "allSeats[1].row: must be even"),
+        (r#"{"allSeats": [{"row": 2, "side": "none"}]}"#, "allSeats[0].side: must be left"),
+        (r#"{"allSeats": [{"row": 2, "side": "left", "width": 1.5}]}"#, "allSeats[0].width: must be above 1.5"),
+        (r#"{"allSeats": [{"row": 2, "side": "left", "width": 10}]}"#, "allSeats[0].width: expected a number of at most 9, found 10.0"),
+        (r#"{"allSeats": [{"row": "x", "side": "left"}]}"#, "allSeats[0].row: expected int, found string"),
+        (r#"{"allSeats": [{"row": 2, "side": "left"}, {"row": 2, "side": "left"}, {"row": 2, "side": "left"}]}"#, "allSeats: at most 2 seats"),
+        (r#"{"allSeats": [], "floor": 3}"#, "floor: is not one of the choices"),
+        (r#"{"allSeats": [], "floor": 2}"#, r#"{"allSeats":[],"floor":2}"#),
+        (r#"{"allSeats": [], "floor": null}"#, r#"{"allSeats":[],"floor":null}"#),
+        // Past 64 bits: the BEAM copy.
+        (r#"{"allSeats": [{"row": 9223372036854775809, "side": "left"}]}"#, "allSeats[0].row: must be even"),
+    ];
+    let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut checks: Vec<String> = cases.iter().map(|(text, out)| format!("'Potion.A':plan(<<\"{}\"/utf8>>) =:= <<\"{}\"/utf8>>", esc(text), esc(out))).collect();
+    checks.push(
+        r##"'Potion.JsonOwnChecks':demo() =:= {[<<"{\"name\":\"Ada\",\"seats\":2,\"place\":null}">>, <<"name: please write your name">>, <<"seats: must be even">>, <<"seats: expected a number of at least 1, found 0">>, <<"place: is not one of the choices">>], {error, #{<<"name">> => <<"please write your name">>, <<"seats">> => <<"must be even">>}}}"##
+            .into(),
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("json-own-checks-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("JsonOwnChecks.potion"), read_example("JsonOwnChecks.potion")), (PathBuf::from("A.potion"), extra.clone())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("JsonOwnChecks"), mode.probe("A")];
+        all.extend(checks.iter().cloned());
+        if mode.native() {
+            all.push(
+                r#"begin F = {'Potion.A', 'plan$beam', 1}, 1 = erlang:trace_pattern(F, true, [local, call_count]), <<"floor: is not one of the choices">> = 'Potion.A':plan(<<"{\"allSeats\": [], \"floor\": 3}">>), erlang:trace_info(F, call_count) =:= {call_count, 0} end"#
+                    .into(),
+            );
+        }
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn json_own_check_errors() {
+    let even = r#"@annotation<Field> export function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");"#;
+    let errors = [
+        ("struct S(@Q.even a: string);", even, "`@Q.even` checks an `int`, and field `a` is a `string`"),
+        ("struct S(@Q.even a: list<int>);", even, "`@Q.even` checks an `int`, and field `a` is a `list<int>`"),
+        ("struct S(@Q.even a: int);", &format!("{even} export pure function read(t: string): Result<S, string> -> Json.decode<S>(t);"), "cannot call `even` in a pure function: it is not pure"),
+        ("struct S(a: int);", "export function pair(): (Fn<int, bool>, int) -> (n -> n, 1);", "type mismatch"),
+        ("struct S(a: int);", "export function any(): Check<int> -> (n -> true, \"\");", "unknown type `Check`"),
+    ];
+    for (decl, body, expected) in errors {
+        let src = format!("{decl}\nmodule Q {{ {body} export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{decl} {body}\n  wanted: {expected}\n  got: {message}");
+    }
+}
+
 #[test]
 fn json_check_errors() {
     let errors = [
