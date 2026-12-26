@@ -442,7 +442,9 @@ geo_tools = { path = "../geo_tools" }
 - Every Potion package of the dependency tree is compiled from its sources
   with the project: its pure functions become native code, its migrations
   compare with its own version, its `extern rust` code uses its own `.rs`
-  files and crates. Its warnings are not shown, and `check` and `doc` list
+  files and crates. (One module of the project that calls such pure functions
+  of two packages has both packages' Rust code in its NIF, where two `.rs`
+  files of one name are an error.) Its warnings are not shown, and `check` and `doc` list
   only the project's own declarations.
 - A package's shared `extern` declarations (exported extern functions) are
   for the package itself: the project does not see them.

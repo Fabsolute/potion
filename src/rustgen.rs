@@ -242,9 +242,9 @@ pub struct Plan {
     /// (they may run long and are not part of its own recursion).
     pub via_nif: HashMap<String, HashSet<String>>,
     /// Without `beam_fallback`, a BEAM copy calls Rust functions through NIFs
-    /// of their own: `(Rust path, function, arity)`. With it, those of
+    /// of their own, one for each of these calls. With it, those of
     /// `higher` do, while the NIF is loaded.
-    pub rust_nifs: Vec<(String, String, usize)>,
+    pub rust_nifs: Vec<ExternCall>,
 }
 
 impl Plan {
@@ -438,15 +438,15 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
         let copied = |f: &str| plan.beam.contains(f) && (!beam_fallback || plan.higher.contains(f));
         let copies: Vec<(&Module, &Function)> = module.functions.iter().filter(|f| copied(&f.name)).map(|f| (module, f)).collect();
         for (c, _) in extern_calls(&copies) {
-            plan.rust_nifs.push((c.module.clone(), c.function.clone(), c.args.len()));
+            plan.rust_nifs.push(c.clone());
         }
     }
     plan
 }
 
 /// The NIF that runs a Rust function for a BEAM copy.
-pub fn rust_nif_name(module: &str, function: &str) -> String {
-    format!("rust${}", shim_name(module, function))
+pub fn rust_nif_name(c: &ExternCall) -> String {
+    format!("rust${}", shim_name(c))
 }
 
 /// An `extern rust` shim in the generated `lib.rs`: lines `first..=last`
@@ -465,17 +465,27 @@ pub struct Native {
     pub shims: Vec<Shim>,
 }
 
-/// The Rust name of the shim for `path::function`.
-fn shim_name(module: &str, function: &str) -> String {
-    let clean: String = module.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    format!("x_{clean}__{function}")
+/// The Rust name of the shim for a call of `path::function`. Each package has
+/// its own, as their declarations may differ.
+fn shim_name(c: &ExternCall) -> String {
+    let clean: String = c.module.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    match package(c) {
+        0 => format!("x_{clean}__{}", c.function),
+        k => format!("x{k}_{clean}__{}", c.function),
+    }
 }
 
-/// The `extern rust` calls in the functions of `nodes`, one per Rust function.
+/// The package whose Rust code the call is (see [`RustDecl::package`]).
+fn package(c: &ExternCall) -> usize {
+    c.rust.as_ref().map_or(0, |d| d.package)
+}
+
+/// The `extern rust` calls in the functions of `nodes`, one per Rust function
+/// and package.
 fn extern_calls<'a>(nodes: &[(&'a Module, &'a Function)]) -> Vec<(&'a ExternCall, Type)> {
     fn walk<'a>(e: &'a Expr, out: &mut Vec<(&'a ExternCall, Type)>) {
         if let ExprKind::ExternCall(c) = &e.kind {
-            if c.rust.is_some() && !out.iter().any(|(o, _)| o.module == c.module && o.function == c.function) {
+            if c.rust.is_some() && !out.iter().any(|(o, _)| o.module == c.module && o.function == c.function && package(o) == package(c)) {
                 out.push((c, e.ty.clone().expect("typed")));
             }
         }
@@ -491,6 +501,16 @@ fn extern_calls<'a>(nodes: &[(&'a Module, &'a Function)]) -> Vec<(&'a ExternCall
     for (_, f) in nodes {
         stmts(&f.body, &mut out);
     }
+    out
+}
+
+/// The packages whose `extern rust` code the NIF crate of `module` calls: its
+/// own, those of the pure functions it calls, and those of the inline
+/// functions whose bodies it has.
+pub fn rust_packages(module: &Module, program: &[&Module]) -> Vec<usize> {
+    let mut out: Vec<usize> = extern_calls(&call_graph(module, program).nodes).iter().map(|(c, _)| package(c)).collect();
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1535,7 +1555,7 @@ fn potion_native() -> bool {{
         let ret = rust_type(&ret);
         out.push('\n');
         let first = out.matches('\n').count() + 1;
-        writeln!(out, "#[inline(always)]\nfn {}({}) -> R<{ret}> {{", shim_name(&c.module, &c.function), params.join(", ")).unwrap();
+        writeln!(out, "#[inline(always)]\nfn {}({}) -> R<{ret}> {{", shim_name(c), params.join(", ")).unwrap();
         // (The values first: a call that does not fit the Rust function
         // gets rustc's plain "mismatched types".)
         let plain: Vec<String> = args.iter().map(|a| format!("p{}", &a[1..])).collect();
@@ -1544,7 +1564,7 @@ fn potion_native() -> bool {{
         }
         writeln!(out, "    Ok(<{ret} as Plain>::unplain({}::{}({})))\n}}", c.module, c.function, plain.join(", ")).unwrap();
         let last = out.matches('\n').count();
-        shims.push(Shim { first, last, path: format!("{}::{}", c.module, c.function), decl });
+        shims.push(Shim { first, last, path: format!("{}::{}", c.module, c.function), decl: *decl });
     }
 
     for (m, f) in needed {
@@ -1587,14 +1607,14 @@ fn potion_native() -> bool {{
     }
 
     // A BEAM copy's Rust calls.
-    for (path, function, _) in &plan.rust_nifs {
-        let (c, ret) = extern_calls(&graph.nodes).into_iter().find(|(c, _)| c.module == *path && c.function == *function).expect("a Rust call");
+    for nif in &plan.rust_nifs {
+        let (c, ret) = extern_calls(&graph.nodes).into_iter().find(|(c, _)| shim_name(c) == shim_name(nif)).expect("a Rust call");
         let params: Vec<String> = (0..c.args.len()).map(|i| format!(", a{i}: {}", rust_type(c.args[i].ty.as_ref().expect("typed")))).collect();
         let args: Vec<String> = (0..c.args.len()).map(|i| format!("a{i}")).collect();
-        let call = format!("ext(|| {}({})).and_then(|r| r)", shim_name(path, function), args.join(", "));
+        let call = format!("ext(|| {}({})).and_then(|r| r)", shim_name(c), args.join(", "));
         let call = if has_float(&ret) { format!("{call}.and_then(finite)") } else { call };
-        writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(path, function)).unwrap();
-        writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(path, function), params.concat()).unwrap();
+        writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(c)).unwrap();
+        writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(c), params.concat()).unwrap();
         writeln!(out, "    match {call} {{").unwrap();
         writeln!(out, "        Ok(r) => Ok(r.encode(env)),").unwrap();
         writeln!(out, "        Err(e) => Err(raise(e)),").unwrap();
@@ -3534,7 +3554,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 write!(s, "let t{i} = {}; ", expr(cx, a)).unwrap();
                 names.push(format!("t{i}"));
             }
-            let call = format!("ext(|| {}({}))??", shim_name(&c.module, &c.function), names.join(", "));
+            let call = format!("ext(|| {}({}))??", shim_name(c), names.join(", "));
             // A Rust float may be infinite or NaN; the BEAM has neither.
             if e.ty.as_ref().is_some_and(has_float) {
                 write!(s, "finite({call})? }}").unwrap();

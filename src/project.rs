@@ -523,8 +523,9 @@ impl Project {
                 modules.push((name, path));
             }
         }
-        let lock = (!self.rust_dependencies.is_empty()).then(|| self.root.clone());
-        Ok(crate::RustSetup { dependencies: self.rust_dependencies.clone(), modules, lock })
+        let crates: Vec<String> = self.rust_dependencies.iter().map(|(n, _)| n.clone()).collect();
+        let locks = if crates.is_empty() { Vec::new() } else { vec![(self.root.clone(), crates)] };
+        Ok(crate::RustSetup { dependencies: self.rust_dependencies.clone(), modules, locks })
     }
 
     /// Every `.potion` file of the project, sorted.

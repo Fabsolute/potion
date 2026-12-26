@@ -2129,8 +2129,8 @@ pub struct ExternCall {
     /// Check at run time that the result has the declared type (not `unchecked`).
     pub check: bool,
     /// A Rust function (`module` is its Rust path): only in pure functions,
-    /// compiled into the NIF.
-    pub rust: Option<RustDecl>,
+    /// compiled into the NIF. (Boxed: every expression has room for one.)
+    pub rust: Option<Box<RustDecl>>,
 }
 
 /// Where an `extern rust` function is declared, for errors from rustc.
@@ -2145,6 +2145,9 @@ pub struct RustDecl {
     /// The function that holds its Potion body (see [`extern_body_name`]),
     /// if it has one.
     pub body: Option<String>,
+    /// The package whose Rust code it is: 0 the program, `k` the `k`-th
+    /// package. Set when the whole program is known.
+    pub package: usize,
 }
 
 #[derive(Debug, Clone)]

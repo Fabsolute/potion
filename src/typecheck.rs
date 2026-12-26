@@ -151,14 +151,14 @@ pub struct External {
     pub function: String,
     pub unchecked: bool,
     /// An `extern rust` function (`module` is the Rust path).
-    pub rust: Option<RustDecl>,
+    pub rust: Option<Box<RustDecl>>,
 }
 
 impl External {
     /// From a module name as `ExternModule::beam_name` gives it.
     pub fn new(beam: &str, function: &str, unchecked: bool, decl: RustDecl) -> External {
         match beam.strip_prefix(RUST_PREFIX) {
-            Some(path) => External { module: path.to_string(), function: function.to_string(), unchecked: true, rust: Some(decl) },
+            Some(path) => External { module: path.to_string(), function: function.to_string(), unchecked: true, rust: Some(Box::new(decl)) },
             None => External { module: beam.to_string(), function: function.to_string(), unchecked, rust: None },
         }
     }
@@ -720,6 +720,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                     params: f.params.iter().map(|p| p.ty.clone()).collect(),
                     ret: f.ret.clone(),
                     body: f.body.is_some().then(|| extern_body_name(&ext.name, &f.name)),
+                    package: 0,
                 })),
                 lib: false,
                 receives: None,
@@ -2664,7 +2665,7 @@ fn local_calls_expr(e: &Expr, module: &str, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Call(name, _) => out.push(name.clone()),
         // A Rust function whose Potion body may run.
-        ExprKind::ExternCall(ExternCall { rust: Some(RustDecl { body: Some(b), .. }), .. }) => out.push(b.clone()),
+        ExprKind::ExternCall(ExternCall { rust: Some(decl), .. }) => out.extend(decl.body.clone()),
         // `Self.f()` before type checking rewrites it to a local call.
         ExprKind::RemoteCall(m, name, _) if m == module => out.push(name.clone()),
         _ => {}

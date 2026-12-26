@@ -132,6 +132,27 @@ impl Lock {
         ))
     }
 
+    /// Adds the crates of another lock's Rust section.
+    pub fn add_rust(&mut self, other: &Lock) {
+        if self.rust.is_empty() {
+            self.rust = other.rust.clone();
+            return;
+        }
+        let Some(toml::Value::Array(more)) = other.rust.get("package") else { return };
+        if let toml::Value::Array(packages) = self.rust.entry("package").or_insert_with(|| toml::Value::Array(Vec::new())) {
+            for p in more {
+                if !packages.iter().any(|q| ["name", "version", "source"].iter().all(|k| p.get(k) == q.get(k))) {
+                    packages.push(p.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether the Rust section has a version of the crate `name`.
+    pub fn has_crate(&self, name: &str) -> bool {
+        self.rust.get("package").and_then(|p| p.as_array()).is_some_and(|ps| ps.iter().any(|p| p.get("name").and_then(|n| n.as_str()) == Some(name)))
+    }
+
     /// Replaces the Rust section with a `Cargo.lock`, leaving out the NIF crates.
     pub fn set_cargo_lock(&mut self, cargo_lock: &str) -> Result<(), String> {
         let mut table: toml::Table = toml::from_str(cargo_lock).map_err(|e| format!("Cargo.lock: {e}"))?;

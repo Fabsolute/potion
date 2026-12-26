@@ -1349,8 +1349,8 @@ fn nif_module_forms(module: &Module, nif: &str, beam_fallback: bool, plan: &crat
             names.push((f.name.clone(), n, not_loaded(fl, &module.name)));
         }
     }
-    for (path, function, n) in &plan.rust_nifs {
-        names.push((crate::rustgen::rust_nif_name(path, function), *n, not_loaded(l, &module.name)));
+    for c in &plan.rust_nifs {
+        names.push((crate::rustgen::rust_nif_name(c), c.args.len(), not_loaded(l, &module.name)));
     }
     let list: Vec<String> = names.iter().map(|(name, n, _)| format!("{{{},{n}}}", atom(name))).collect();
     let mut forms = vec![
@@ -5375,7 +5375,7 @@ impl FnGen {
             // function's Potion body.
             ExprKind::ExternCall(c) if c.rust.is_some() => {
                 let nif = self.rust_nif.clone();
-                let name = crate::rustgen::rust_nif_name(&c.module, &c.function);
+                let name = crate::rustgen::rust_nif_name(c);
                 if let (Some(nif), false) = (&nif, self.rust_or_body) {
                     let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
                     return remote(l, nif, &name, &args);

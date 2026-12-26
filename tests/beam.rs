@@ -14215,6 +14215,84 @@ fn potion_packages() {
     assert!(stdout.contains("\n  src/fastm.rs\n") && stdout.contains("\n  src/ops.potion\n"), "{stdout}");
 }
 
+/// A package's `extern rust` calls run its own `.rs` files and crates, also
+/// where its pure and inline functions are copied into another package's NIF.
+#[test]
+fn rust_code_of_packages() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("rust-packages");
+    let potion = |dir: &Path, args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let project = |name: &str, toml: &str, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(base.join(name).join("src")).unwrap();
+        let package = if name == "app" { "" } else { "[package]\ndescription = \"x\"\nlicenses = [\"MIT\"]\n" };
+        std::fs::write(base.join(name).join("potion.toml"), format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n[build]\nrust = true\n{package}{toml}")).unwrap();
+        for (file, text) in files {
+            std::fs::write(base.join(name).join("src").join(file), text).unwrap();
+        }
+    };
+    project(
+        "one",
+        "[rust-dependencies]\nlibm = \"0.2\"\n",
+        &[
+            ("twice.rs", "pub fn twice(n: i64) -> i64 { n * 2 }\n"),
+            (
+                "One.potion",
+                "extern rust module twice as Twice { pure function twice(n: int64): int64; }\n\
+                 extern rust module libm as Libm { pure function cbrt(x: float): float; }\n\
+                 extern rust module i64 as I { pure function abs(n: int64): int64; }\n\
+                 module One {\n\
+                     export function on_beam(n: int64): int64 -> Twice.twice(n);\n\
+                     export pure function next(n: int64): int64 -> Twice.twice(I.abs(n)) + 1;\n\
+                     export inline function thrice(n: int64): int64 -> Twice.twice(n) + n;\n\
+                     export pure function root(x: float): float -> Libm.cbrt(x);\n\
+                 }\n",
+            ),
+        ],
+    );
+    project(
+        "two",
+        "",
+        &[
+            ("half.rs", "pub fn half(n: i64) -> i64 { n / 2 }\n"),
+            (
+                "Two.potion",
+                "extern rust module half as Half { pure function half(n: int64): int64; }\n\
+                 module Two { export pure function half(n: int64): int64 -> Half.half(n); }\n",
+            ),
+        ],
+    );
+    let main = "extern rust module own as Own { pure function minus(n: int64): int64; }\n\
+                module Main {\n\
+                    export function calls(): list<int64> -> [One.on_beam(4), One.next(-4), One.thrice(4), Two.half(4), all(4)];\n\
+                    export pure function all(n: int64): int64 -> Own.minus(One.next(n)) + Two.half(n);\n\
+                    export pure function root(x: float): float -> One.root(x);\n\
+                }\n";
+    let deps = "[dependencies]\none = { path = \"../one\" }\ntwo = { path = \"../two\" }\n";
+    project("app", deps, &[("own.rs", "pub fn minus(n: i64) -> i64 { -n }\n"), ("Main.potion", main)]);
+    let (code, stdout, stderr) = potion(&base.join("app"), &["run", "Main", "calls"]);
+    assert_eq!((code, stdout.trim()), (Some(0), "[8,9,12,2,-7]"), "{stderr}");
+    let (code, stdout, stderr) = potion(&base.join("app"), &["run", "Main", "root", "27.0"]);
+    assert_eq!((code, stdout.trim()), (Some(0), "3.0"), "{stderr}");
+    // The crate's version is pinned by the package that asks for it.
+    assert!(std::fs::read_to_string(base.join("one/potion.lock")).unwrap().contains("name = \"libm\""));
+
+    // The program does not get a package's Rust code, and one NIF cannot
+    // have two modules of one name.
+    std::fs::write(base.join("app/src/Main.potion"), format!("extern rust module half as H {{ pure function half(n: int64): int64; }}\n{}", main.replace("Own.minus(One.next(n))", "H.half(n)"))).unwrap();
+    let (code, _, stderr) = potion(&base.join("app"), &["check"]);
+    assert!(code == Some(1) && stderr.contains("unknown Rust crate `half`"), "{stderr}");
+    std::fs::write(base.join("app/src/Main.potion"), main).unwrap();
+    std::fs::write(base.join("app/src/half.rs"), "").unwrap();
+    let (code, _, stderr) = potion(&base.join("app"), &["check"]);
+    assert!(code == Some(1) && stderr.contains("module `Main` calls Rust code of several packages: ") && stderr.contains(" are both Rust module `half`"), "{stderr}");
+}
+
 /// `potion deps` fetches the Hex packages of a path package too.
 #[test]
 fn deps_of_a_path_package() {

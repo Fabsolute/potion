@@ -136,12 +136,45 @@ pub struct RustSetup {
     /// The project's `.rs` files (`[build] rust = true`): Rust module name
     /// (the file stem) and absolute path.
     pub modules: Vec<(String, PathBuf)>,
-    /// The project root, whose `potion.lock` pins the crates' versions
-    /// (its Rust section), if there are dependencies.
-    pub lock: Option<PathBuf>,
+    /// The project roots whose `potion.lock` pins the crates' versions (its
+    /// Rust section), with the crates each asks for. More than one for a
+    /// module that calls Rust code of several packages.
+    pub locks: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl RustSetup {
+    /// One crate's setup, for code of several packages: the crates and `.rs`
+    /// files of all of them. An error when two of them are not the same but
+    /// have one name.
+    fn merged(setups: &[&RustSetup]) -> Result<RustSetup, String> {
+        let mut out = RustSetup::default();
+        for s in setups {
+            for (name, value) in &s.dependencies {
+                match out.dependencies.iter().find(|(n, _)| n == name) {
+                    Some((_, v)) if v != value => {
+                        return Err(format!("the Rust crate `{name}` is `{v}` in the [rust-dependencies] of one package and `{value}` in another's"));
+                    }
+                    Some(_) => {}
+                    None => out.dependencies.push((name.clone(), value.clone())),
+                }
+            }
+            for (name, path) in &s.modules {
+                match out.modules.iter().find(|(n, _)| n == name) {
+                    Some((_, p)) if p != path => return Err(format!("{} and {} are both Rust module `{name}`", p.display(), path.display())),
+                    Some(_) => {}
+                    None => out.modules.push((name.clone(), path.clone())),
+                }
+            }
+            out.locks.extend(s.locks.iter().cloned());
+        }
+        for (name, path) in &out.modules {
+            if out.dependencies.iter().any(|(d, _)| d.replace('-', "_") == *name) {
+                return Err(format!("{} has the name of the crate `{name}` in another package's [rust-dependencies]", path.display()));
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether `path` (`libm::tgamma`'s module part) starts with a crate or
     /// module the NIF crate has.
     pub fn knows(&self, path: &str) -> bool {
@@ -1069,6 +1102,13 @@ fn compile_units(
         let accessors = consts::accessors(&u.module);
         u.module.functions.extend(accessors);
     }
+    // A Rust call stays one of its own package's code wherever the function
+    // that makes it is copied to.
+    for u in units.iter_mut().filter(|u| u.package > 0) {
+        for f in &mut u.module.functions {
+            rust_calls_of(&mut f.body, u.package);
+        }
+    }
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(units[i].err(error));
@@ -1085,7 +1125,7 @@ fn compile_units(
         .collect();
     let mut body_notes: Vec<Vec<String>> = Vec::new();
     for (k, u) in units.iter_mut().enumerate() {
-        match lower_rust_calls(&mut u.module, &unit_options(options, &u.path), &bodies) {
+        match lower_rust_calls(&mut u.module, &unit_options(options, &u.path), &rusts, &bodies) {
             Ok((ws, used)) => {
                 warnings[k].extend(ws);
                 body_notes.push(used);
@@ -1104,12 +1144,25 @@ fn compile_units(
         (Some(setup), Some(project)) => Some(migrations_output(setup, project, units.iter().filter(|u| !u.lib && u.package == 0).map(|u| &u.module), &program)?),
         _ => None,
     };
+    // What each module's NIF crate may use: its own package's Rust code, and
+    // that of the packages whose functions it has.
+    let mut setups: Vec<RustSetup> = Vec::new();
+    for u in &units {
+        let used = if u.module.functions.iter().any(|f| f.pure) { rustgen::rust_packages(&u.module, &program) } else { Vec::new() };
+        setups.push(match used[..] {
+            [] => rusts[u.package].clone(),
+            [one] => rusts[one].clone(),
+            _ => RustSetup::merged(&used.iter().map(|k| &rusts[*k]).collect::<Vec<_>>())
+                .map_err(|e| u.err(CompileError::new(format!("{} `{}` calls Rust code of several packages: {e}", u.module.kind(), u.module.name), u.module.span)))?,
+        });
+    }
     let mut outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
         .zip(body_notes)
         .zip(asts)
-        .flat_map(|(((u, warnings), body_notes), ast)| {
+        .zip(setups)
+        .flat_map(|((((u, warnings), body_notes), ast), setup)| {
             if u.module.is_extern_only() {
                 return vec![CompileOutput {
                     module: u.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -1135,14 +1188,14 @@ fn compile_units(
             let unit = unit_options(options, &u.path);
             let options: &Options = &unit;
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
-            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &rusts[u.package]);
+            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &setup);
             let (rust, rust_shims) = match native {
                 Some(n) => (Some(n.code), n.shims),
                 None => (None, Vec::new()),
             };
             // The native functions' module, named after this build of them.
             let has_pure = u.module.functions.iter().any(|f| f.pure);
-            let nif = has_pure.then(|| nif_module_name(&u.module.name, rust.as_deref().unwrap_or(""), &rusts[u.package]));
+            let nif = has_pure.then(|| nif_module_name(&u.module.name, rust.as_deref().unwrap_or(""), &setup));
             let rust = match (&rust, &nif) {
                 (Some(code), Some(n)) => {
                     let init = |m: &str| format!("rustler::init!(\"{}\")", m.replace('\\', "\\\\").replace('"', "\\\""));
@@ -1183,7 +1236,7 @@ fn compile_units(
                 bridge: codegen::bridge(&u.module, &shown_path(&u.path, options)),
                 rust,
                 rust_shims,
-                rust_setup: rusts[u.package].clone(),
+                rust_setup: setup,
                 path: u.path.clone(),
                 source: u.source.clone(),
                 warnings,
@@ -2182,12 +2235,15 @@ fn write_nif_crate(out: &CompileOutput, rust: &str, out_dir: &Path) -> Result<Pa
     std::fs::write(crate_dir.join("lib.rs"), rust).map_err(io)?;
     // Every NIF crate of a project has the same dependencies, so the Rust
     // section of potion.lock pins them all: written as the crate's
-    // Cargo.lock before the build, read back after it.
+    // Cargo.lock before the build, read back after it. A crate with code of
+    // several packages is pinned by the locks of all of them.
     let crate_lock = crate_dir.join("Cargo.lock");
-    if let Some(root) = &out.rust_setup.lock {
-        if let Some(text) = lock::Lock::read(root)?.cargo_lock() {
-            std::fs::write(&crate_lock, text).map_err(io)?;
-        }
+    let mut pinned = lock::Lock::default();
+    for (root, _) in &out.rust_setup.locks {
+        pinned.add_rust(&lock::Lock::read(root)?);
+    }
+    if let Some(text) = pinned.cargo_lock() {
+        std::fs::write(&crate_lock, text).map_err(io)?;
     }
     Ok(crate_dir)
 }
@@ -2277,11 +2333,14 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     if !output.status.success() {
         return Err(nif_build_error(out, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
     }
-    if let Some(root) = &out.rust_setup.lock {
+    for (root, crates) in &out.rust_setup.locks {
         if let Ok(text) = std::fs::read_to_string(&crate_lock) {
             let mut lock = lock::Lock::read(root)?;
-            lock.set_cargo_lock(&text)?;
-            lock.write(root)?;
+            // With other packages' crates in it, only for what is missing.
+            if out.rust_setup.locks.len() == 1 || !crates.iter().all(|c| lock.has_crate(c)) {
+                lock.set_cargo_lock(&text)?;
+                lock.write(root)?;
+            }
         }
     }
 
@@ -2708,6 +2767,21 @@ fn unit_options<'a>(options: &'a Options, path: &Path) -> std::borrow::Cow<'a, O
     }
 }
 
+/// Marks the `extern rust` calls in `body` as those of a package.
+fn rust_calls_of(body: &mut [ast::Stmt], package: usize) {
+    fn expr(e: &mut ast::Expr, package: usize) {
+        if let ast::ExprKind::ExternCall(ast::ExternCall { rust: Some(decl), .. }) = &mut e.kind {
+            decl.package = package;
+        }
+        e.children_mut().into_iter().for_each(|c| expr(c, package));
+        e.blocks_mut().into_iter().for_each(|b| rust_calls_of(b, package));
+    }
+    for s in body {
+        s.exprs_mut().into_iter().for_each(|e| expr(e, package));
+        s.blocks_mut().into_iter().for_each(|b| rust_calls_of(b, package));
+    }
+}
+
 /// Decides what each `extern rust` call of the compiled functions becomes:
 /// * with `no_nif`, or when the Rust module is not found, a call of the
 ///   function's Potion body (an error without one);
@@ -2722,11 +2796,14 @@ fn unit_options<'a>(options: &'a Options, path: &Path) -> std::borrow::Cow<'a, O
 fn lower_rust_calls(
     module: &mut ast::Module,
     options: &Options,
+    rusts: &[RustSetup],
     bodies: &std::collections::HashMap<String, ast::Function>,
 ) -> Result<(Vec<Warning>, Vec<String>), CompileError> {
     use ast::{Expr, ExprKind, Stmt};
     struct Lower<'a> {
         options: &'a Options,
+        /// What the code of each package can call.
+        rusts: &'a [RustSetup],
         needed: Vec<String>,
         warnings: Vec<Warning>,
         used: Vec<String>,
@@ -2756,7 +2833,7 @@ fn lower_rust_calls(
             let Some(decl) = &mut c.rust else { return Ok(()) };
             let path = format!("{}::{}", c.module, c.function);
             let first = c.module.split("::").next().unwrap_or_default().to_string();
-            let known = self.options.rust.knows(&c.module);
+            let known = self.rusts[decl.package].knows(&c.module);
             let shown = decl.body.as_deref().map(|b| b.trim_start_matches(ast::EXTERN_BODY_PREFIX).replacen("__", ".", 1)).unwrap_or_default();
             let add_body = format!("give it a Potion body in its declaration (`pure function {}(...): ... {{ ... }}`)", c.function);
             let setting = if self.options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
@@ -2808,7 +2885,7 @@ fn lower_rust_calls(
             Ok(())
         }
     }
-    let mut lower = Lower { options, needed: Vec::new(), warnings: Vec::new(), used: Vec::new(), quiet: false };
+    let mut lower = Lower { options, rusts, needed: Vec::new(), warnings: Vec::new(), used: Vec::new(), quiet: false };
     let mut done: Vec<String> = Vec::new();
     for f in module.functions.iter_mut().filter(|f| !f.name.starts_with(ast::EXTERN_BODY_PREFIX)) {
         lower.stmts(&mut f.body)?;
@@ -2911,11 +2988,12 @@ fn rust_wrappers(module: &mut ast::Module) {
     use ast::{Expr, ExprKind, Stmt};
     struct Wrappers {
         taken: std::collections::HashSet<String>,
-        made: Vec<(String, String, ast::ExternCall, error::Span)>,
+        made: Vec<(usize, String, ast::ExternCall, error::Span)>,
     }
     impl Wrappers {
         fn name(&mut self, c: &ast::ExternCall, span: error::Span) -> String {
-            if let Some((_, name, _, _)) = self.made.iter().find(|(_, _, m, _)| m.module == c.module && m.function == c.function) {
+            let package = c.rust.as_ref().map_or(0, |d| d.package);
+            if let Some((_, name, _, _)) = self.made.iter().find(|(p, _, m, _)| *p == package && m.module == c.module && m.function == c.function) {
                 return name.clone();
             }
             let clean: String = c.module.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
@@ -2928,7 +3006,7 @@ fn rust_wrappers(module: &mut ast::Module) {
             }
             self.taken.insert(name.clone());
             let template = ast::ExternCall { args: Vec::new(), ..c.clone() };
-            self.made.push((c.module.clone(), name.clone(), template, span));
+            self.made.push((package, name.clone(), template, span));
             name
         }
         fn stmts(&mut self, body: &mut [Stmt]) {
