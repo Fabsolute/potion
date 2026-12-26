@@ -3968,7 +3968,7 @@ module LibTour {
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
-| `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; the type `Json` (see [JSON](#json)) |
+| `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; `Json.decode_texts<T>(fields)`: a struct from texts by name, as a form sends them; the type `Json` (see [JSON](#json)) |
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
@@ -4195,6 +4195,26 @@ module Api {
 
   module Users {
       export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
+  }
+  ```
+- `Json.decode_texts<T>(fields)` reads a struct from a `map<string,
+  list<string>>`, the texts an HTML form or a query string gives by name, and
+  converts each to its field's type (`"3"` to `3`). The fields are strings,
+  numbers, `bool`, `Date`, `DateTime` and atom literals, or an `Option` or a
+  list of one. A list takes all the texts of its name, another field the
+  last. An empty text is `#none` for an `Option` and a missing value for the
+  others but `string`; a missing `bool` is `false` (a box that is not
+  ticked), also with a default. The error has a message for every wrong
+  field, by its name: `{"quantity": "must be a whole number", "item": "is
+  required"}`. A `T: json` with a field of another type raises.
+
+  ```potion
+  struct Search(text: string, page: int = 1, sold_out: bool);
+
+  module Searches {
+      export function read(fields: map<string, list<string>>): Result<Search, map<string, string>> {
+          return Json.decode_texts<Search>(fields);    // {"text": ["tea"], "page": ["2"]}
+      }
   }
   ```
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit

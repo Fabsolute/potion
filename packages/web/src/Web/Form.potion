@@ -1,0 +1,53 @@
+namespace Web;
+
+extern module uri_string {
+    unchecked function dissect_query(query: string): list<(string, string | #true)> | (#error, atom, unknown);
+}
+
+/// What an HTML form sent: the texts of each input by its name (several for
+/// a name given more than once), and what was wrong, by the input's name.
+/// `Form()` is an empty one, for a page that shows the form the first time.
+struct Form(fields: map<string, list<string>> = {}, errors: map<string, string> = {}) {
+    /// The form a request sent, not converted or checked (`Http.form` does
+    /// that). A body that is no form gives an error by the name `""`.
+    export function of(req: Request): Form {
+        const "application/x-www-form-urlencoded" + _ = String.lower(Http.header(req, "content-type") ?? "") else {
+            return Form(errors: {"": "the form was not sent as application/x-www-form-urlencoded"});
+        };
+        return match (uri_string.dissect_query(req.body)) {
+            pairs: list<(string, string | #true)> -> Form(fields: collected(pairs, {}) |> Map.map((texts) => List.reverse(texts))),
+            _ -> Form(errors: {"": "the form could not be read"}),
+        };
+    }
+
+    /// The text of the input `name`, the last one when there are more, or
+    /// `""`: `value="${form.value("item")}"`.
+    export function value(form: Form, name: string): string -> List.last(form.values(name)) ?? "";
+
+    /// All the texts of `name`, in order.
+    export function values(form: Form, name: string): list<string> -> Map.get(form.fields, name) ?? [];
+
+    /// What was wrong with the input `name`, or with the whole form
+    /// (`form.error("")`).
+    export function error(form: Form, name: string): Option<string> -> Map.get(form.errors, name);
+
+    /// The form with another error, for what a type cannot say:
+    /// `Form.of(req).with_error("quantity", "must be at least 1")`.
+    export function with_error(form: Form, name: string, message: string): Form {
+        return Form(form.fields, {...form.errors, [name]: message});
+    }
+
+    // (Each name's texts from last to first.)
+    function collected(pairs: list<(string, string | #true)>, fields: map<string, list<string>>): map<string, list<string>> {
+        return match (pairs) {
+            [] -> fields,
+            [(name, value), ...rest] -> {
+                const text = match (value) {
+                    #true -> "",
+                    t: string -> t,
+                };
+                return collected(rest, {...fields, [name]: [text, ...(Map.get(fields, name) ?? [])]});
+            },
+        };
+    }
+}

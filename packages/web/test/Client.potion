@@ -42,6 +42,9 @@ struct Things(): Controller {
 
 struct Thing(name: string, size: int = 1);
 
+/// What a form in the tests sends.
+struct Sent(name: string, size: int, tag: list<string>, note: Option<string>);
+
 /// Items, routed by the annotations of their functions (`Router.of`).
 struct Items(prefix: string) {
     @Http.get("/items")

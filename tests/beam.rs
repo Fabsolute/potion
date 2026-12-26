@@ -15962,3 +15962,44 @@ fn html_errors() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// `Json.decode_texts<T>`: a struct from the texts of a form.
+#[test]
+fn json_decode_texts() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+struct In(item: string, n: int, m: int = 7, big: int64 = 1, price: float = 1.5, gift: bool = true, note: Option<string>, max: Option<int>, tags: list<string>, nums: list<int> = [1], day: Option<Date>, at: Option<DateTime>, @Json.name("kind-of") kind: #red | #green = #red);
+struct Bad(n: map<string, int>);
+module T {
+    function read(m: map<string, list<string>>): string -> match (Json.decode_texts<In>(m)) { Ok(v) -> Json.encode(v), Error(e) -> Json.encode(e) };
+    function any<T: json>(m: map<string, list<string>>): Result<T, map<string, string>> -> Json.decode_texts<T>(m);
+    export function all(): string -> read({"item": ["", " tea "], "n": [" 3 "], "note": [""], "max": ["4"], "tags": ["a", ""], "nums": ["1", "2"], "gift": ["on"], "day": ["2026-01-02"], "at": ["2026-01-02T03:04:05Z"], "kind-of": ["green"], "price": ["2"]});
+    export function empty(): string -> read({"item": [""], "n": ["-1"], "m": [""], "max": [" "]});
+    export function wrong(): Result<In, map<string, string>> -> any<In>({"n": ["x"], "m": ["1.5"], "big": ["9223372036854775808"], "price": ["a"], "gift": ["maybe"], "max": ["x"], "nums": ["1", "b"], "day": ["2026-13-01"], "at": ["2026-01-02T03:04"], "kind-of": ["blue"]});
+    export function missing(): string -> read({});
+    export function bad(): Result<Result<Bad, map<string, string>>, Failure> -> try any<Bad>({});
+}
+"#;
+    let dir = out_dir("decode_texts");
+    build_files(&[("T.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.T':all() =:= <<"{\"item\":\" tea \",\"n\":3,\"m\":7,\"big\":1,\"price\":2.0,\"gift\":true,\"note\":null,\"max\":4,\"tags\":[\"a\",\"\"],\"nums\":[1,2],\"day\":\"2026-01-02\",\"at\":\"2026-01-02T03:04:05.000Z\",\"kind-of\":\"green\"}">>"##,
+            r##"'Potion.T':empty() =:= <<"{\"item\":\"\",\"n\":-1,\"m\":7,\"big\":1,\"price\":1.5,\"gift\":false,\"note\":null,\"max\":null,\"tags\":[],\"nums\":[1],\"day\":null,\"at\":null,\"kind-of\":\"red\"}">>"##,
+            r##"'Potion.T':wrong() =:= {error, #{<<"item">> => <<"is required">>, <<"n">> => <<"must be a whole number">>, <<"m">> => <<"must be a whole number">>, <<"big">> => <<"is out of range">>, <<"price">> => <<"must be a number">>, <<"gift">> => <<"must be true or false">>, <<"max">> => <<"must be a whole number">>, <<"nums">> => <<"must be a whole number">>, <<"day">> => <<"must be a date, such as 2026-12-24">>, <<"at">> => <<"must be a date and time with its zone, such as 2026-12-24T09:30:00Z">>, <<"kind-of">> => <<"must be one of: green, red">>}}"##,
+            r##"'Potion.T':missing() =:= <<"{\"item\":\"is required\",\"n\":\"is required\"}">>"##,
+            r##"case 'Potion.T':bad() of {error, {error, <<"Json.decode_texts cannot read the field `n`", _/binary>>}} -> true end"##,
+        ],
+    );
+    let error = |code: &str| compile_error(&[("M.potion", &format!("struct Bad(n: map<string, int>);\nmodule M {{ export {code} }}"))], &potion::Options::default());
+    let message = error("function f(): Result<Bad, map<string, string>> -> Json.decode_texts<Bad>({});");
+    assert!(message.contains("cannot read the field `n` of `Bad`, a `map<string, int>`: a text gives"), "{message}");
+    let message = error("function f(): Result<int, map<string, string>> -> Json.decode_texts<int>({});");
+    assert!(message.contains("`Json.decode_texts` gives a struct, with a field for each name, not an `int`"), "{message}");
+    let message = error("pure function f(m: map<string, list<string>>): bool { const x = Json.decode_texts<Bad>(m); return true; }");
+    assert!(message.contains("pure"), "{message}");
+}

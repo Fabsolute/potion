@@ -1,0 +1,59 @@
+use Web;
+
+/// The pages of `/orders`. A browser's forms send only `GET` and `POST`, so
+/// removing an order is a `POST` of its own.
+struct Orders(store: server<Store>) {
+    @Http.get("/")
+    export function home(c: Orders, req: Request): Http.Reply -> Http.redirect("/orders");
+
+    @Http.get("/orders")
+    export function index(c: Orders, req: Request): Http.Reply -> Http.html(Pages.orders(c.store.all()));
+
+    @Http.get("/orders/new")
+    export function form(c: Orders, req: Request): Http.Reply -> Http.html(Pages.new_order());
+
+    @Http.post("/orders")
+    export function create(c: Orders, req: Request): Http.Reply {
+        return match (Http.form<OrderInput>(req)) {
+            Ok(input) if input.quantity < 1 -> wrong(Form.of(req).with_error("quantity", "must be at least 1")),
+            Ok(input) -> {
+                const order = c.store.add(input);
+                return Http.redirect("/orders/${order.id}");
+            },
+            Error(form) -> wrong(form),
+        };
+    }
+
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply {
+        const Ok(order) = c.store.find(id) else {
+            return Http.not_found("There is no order ${id}.");
+        };
+        return Http.html(Pages.order(order));
+    }
+
+    @Http.post("/orders/{id}/delete")
+    export function delete(c: Orders, id: int, req: Request): Http.Reply {
+        c.store.remove(id);
+        return Http.redirect("/orders");
+    }
+
+    // The form again, with what was typed and what is wrong.
+    function wrong(form: Form): Http.Reply -> Http.html(Pages.new_order(form), status: 422);
+}
+
+module Site {
+    export function handler(store: server<Store>): Http.Handler {
+        return Router.of([Orders(store)])
+            |> Http.error_pages(Pages.error)
+            |> Http.logged();
+    }
+
+    /// The port: `PORT`, or 4000.
+    export function port(): int -> Int.parse(Env.get("PORT") ?? "") ?? 4000;
+}
+
+supervisor App {
+    Store();
+    WebServer(port: Site.port(), handler: Site.handler(Store)) as Web;
+}

@@ -4547,8 +4547,8 @@ impl FnCtx<'_> {
         // of the JSON runtime with a description of the concrete type.
         if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
             let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
-            if lib && m == "Json" && (f == "decode" || f == "encode") {
-                let target = if f == "decode" {
+            if lib && m == "Json" && matches!(f.as_str(), "decode" | "decode_texts" | "encode") {
+                let target = if f != "encode" {
                     ty.members().into_iter().find_map(|t| match t {
                         Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
                         _ => None,
@@ -4558,6 +4558,9 @@ impl FnCtx<'_> {
                 };
                 let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
                 let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
+                if f == "decode_texts" {
+                    self.only_texts(&target, span)?;
+                }
                 if self.pure {
                     if let Err(m) = crate::rustjson::check(&spec) {
                         let m = if mentions_rec(&target, "Json.Json", &mut Vec::new()) { "cannot use the type `Json` in a pure function yet".to_string() } else { m };
@@ -7881,9 +7884,42 @@ impl FnCtx<'_> {
         Ok(t)
     }
 
-    /// A call of a generic function: each type parameter is inferred from the
-    /// arguments, like the element type of a list literal of the values it
-    /// stands for (numbers mix to float, distinct types form a union).
+    /// `Json.decode_texts<T>` takes a struct whose fields a text can give (a
+    /// `T: json` is checked when the call runs).
+    fn only_texts(&self, t: &Type, span: Span) -> Result<()> {
+        let name = match t {
+            Type::Var(_) => return Ok(()),
+            Type::Struct(name, _) if !matches!(name.as_str(), "Date" | "DateTime") => name,
+            _ => return Err(CompileError::new(format!("`Json.decode_texts` gives a struct, with a field for each name, not {} `{t}`", a_or_an(&t.to_string())), span)),
+        };
+        let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
+        let Some(sig) = iface.and_then(|i| i.get(STRUCT)) else { return Ok(()) };
+        let one = |t: &Type| match t {
+            Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::String | Type::AtomLit(_) | Type::Var(_) => true,
+            Type::Struct(n, _) => n == "Date" || n == "DateTime",
+            Type::Union(ms) => ms.iter().all(|m| matches!(m, Type::AtomLit(_))),
+            _ => false,
+        };
+        for f in sig.fields.as_deref().unwrap_or_default() {
+            let some = f.ty.members().into_iter().find_map(|m| match m {
+                Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
+                _ => None,
+            });
+            let fits = match (&f.ty, some) {
+                (Type::List(e), _) => one(e),
+                (_, Some(inner)) => one(&inner),
+                (t, None) => one(t),
+            };
+            if !fits {
+                return Err(CompileError::new(
+                    format!("`Json.decode_texts` cannot read the field `{}` of `{name}`, a `{}`: a text gives a `string`, a number, a `bool`, a `Date`, a `DateTime` or an atom literal, or an `Option` or a list of one", f.name, f.ty),
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The description of type `t` the JSON runtime reads and writes by
     /// (see `Potion.json@` in lib/Json.potion), or an error for a type with no JSON
     /// form. `stack` holds the recursive types and structs being described.
@@ -8053,6 +8089,9 @@ impl FnCtx<'_> {
         })
     }
 
+    /// A call of a generic function: each type parameter is inferred from the
+    /// arguments, like the element type of a list literal of the values it
+    /// stands for (numbers mix to float, distinct types form a union).
     fn generic_call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
         // Type arguments given by hand: they decide, the arguments must fit.
         if let Some(types) = explicit {

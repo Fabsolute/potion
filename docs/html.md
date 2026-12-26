@@ -36,7 +36,8 @@ module Shop {
 ```
 
 `Html.to_string(html)` gives the text to send. It works in every program,
-with or without a web package.
+with or without a web package. [`potion_web`](../packages/web/README.md#pages-and-forms)
+sends pages (`Http.html(page)`) and reads forms.
 
 ## The literal
 

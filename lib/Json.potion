@@ -79,6 +79,15 @@ module Json {
     /// `value` as JSON text (struct fields in the order they are declared).
     export portable function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
 
+    /// A struct from fields whose values are all text, as an HTML form or a
+    /// query string gives them: each text is converted to its field's type
+    /// (`"3"` to an `int`). A name given more than once has several texts: a
+    /// `list` field takes them all, any other the last. The error has a
+    /// message for each field that has none or a wrong one, by its name.
+    ///
+    ///     Json.decode_texts<Order>({"item": ["tea"], "quantity": ["3"]})
+    export function decode_texts<T>(fields: map<string, list<string>>): Result<T, map<string, string>> -> raise "the compiler replaces each call of Json.decode_texts";
+
     /// The JSON key of a struct's field, when it is not the field's name:
     /// `struct User(@Json.name("user_name") name: string);` reads and
     /// writes `{"user_name": ...}`. Pure functions read and write it too.
@@ -146,6 +155,132 @@ module "Potion.json@" {
             f: float -> #float,
             #int64 -> #int64,
             _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // `Json.decode_texts<T>(fields)`: a struct whose fields are read from
+    // texts, or every field's error.
+    export function decode_texts(texts: map<string, list<string>>, d: unknown): unknown {
+        return match (d) {
+            (#rec, _, (#struct, struct_module, fields: list<unknown>)) -> struct_from_texts(fields, texts, struct_module, [], {}),
+            _ -> raise "Json.decode_texts reads a struct",
+        };
+    }
+
+    function struct_from_texts(fields: list<unknown>, texts: map<string, list<string>>, struct_module: unknown, acc: list<unknown>, errors: map<string, unknown>): unknown {
+        return match (fields) {
+            [] -> errors == {} ? (#ok, erlang.apply(struct_module, #"$potion_new", lists.reverse(acc))) : (#error, errors),
+            [((key: string), _, d, default), ...rest] -> {
+                if (!takes_text(d)) {
+                    raise "Json.decode_texts cannot read the field `${key}`: its type is not one that a text gives";
+                }
+                return match (from_texts(Map.get(texts, key) ?? [], d, default)) {
+                    (#ok, value) -> struct_from_texts(rest, texts, struct_module, [value, ...acc], errors),
+                    (#error, why) -> struct_from_texts(rest, texts, struct_module, acc, {...errors, [key]: why}),
+                    _ -> erlang.error(#case_clause),
+                };
+            },
+            _ -> raise "not a JSON description",
+        };
+    }
+
+    // (The compiler checks this too, where the type is known.)
+    function takes_text(d: unknown): bool {
+        return match (d) {
+            (#list, inner) -> one_text(inner),
+            (#option, inner) -> one_text(inner),
+            _ -> one_text(d),
+        };
+    }
+
+    function one_text(d: unknown): bool {
+        return match (d) {
+            #int | #int64 | #float | #bool | #string | #date | #datetime | (#atoms, _) -> true,
+            _ -> false,
+        };
+    }
+
+    // The texts given for a field: the last one counts, but for a list. An
+    // empty one is no value, but for a `string`. A box that is not ticked is
+    // not sent, so a missing `bool` is `false`, also with a default.
+    function from_texts(texts: list<string>, d: unknown, default: unknown): unknown {
+        return match ((d, List.last(texts))) {
+            ((#list, _), #none) -> absent(default, (#ok, [])),
+            ((#list, inner), _) -> list_from_texts(texts, inner, []),
+            ((#option, _), #none) -> absent(default, (#ok, #none)),
+            ((#option, inner), Ok(text)) -> is_blank(text) ? (#ok, #none) : some(from_text(text, inner)),
+            (#bool, #none) -> (#ok, false),
+            (#bool, Ok(text)) -> is_blank(text) ? (#ok, false) : from_text(text, d),
+            (_, #none) -> absent(default, (#error, "is required")),
+            (_, Ok(text)) -> d != #string && is_blank(text) ? absent(default, (#error, "is required")) : from_text(text, d),
+        };
+    }
+
+    function is_blank(text: string): bool -> String.trim(text) == "";
+
+    function absent(default: unknown, otherwise: unknown): unknown {
+        return match (default) {
+            (#default, value) -> (#ok, value),
+            _ -> otherwise,
+        };
+    }
+
+    function some(read: unknown): unknown {
+        return match (read) {
+            (#ok, _) -> (#ok, read),
+            _ -> read,
+        };
+    }
+
+    function list_from_texts(texts: list<string>, d: unknown, acc: list<unknown>): unknown {
+        return match (texts) {
+            [] -> (#ok, lists.reverse(acc)),
+            [text, ...rest] -> match (from_text(text, d)) {
+                (#ok, value) -> list_from_texts(rest, d, [value, ...acc]),
+                failed -> failed,
+            },
+        };
+    }
+
+    function from_text(text: string, d: unknown): unknown {
+        const trimmed = String.trim(text);
+        return match (d) {
+            #string -> (#ok, text),
+            #int -> or_wrong(Int.parse(trimmed), "must be a whole number"),
+            #int64 -> match (Int.parse(trimmed)) {
+                Ok(n) -> n >= -9223372036854775808 && n <= 9223372036854775807 ? (#ok, n) : (#error, "is out of range"),
+                #none -> (#error, "must be a whole number"),
+            },
+            #float -> or_wrong(Float.parse(trimmed), "must be a number"),
+            #bool -> match (trimmed) {
+                "on" | "true" | "1" -> (#ok, true),
+                "off" | "false" | "0" -> (#ok, false),
+                _ -> (#error, "must be true or false"),
+            },
+            #date -> or_wrong(parse_date(trimmed), "must be a date, such as 2026-12-24"),
+            #datetime -> match (read(trimmed, d, {}, [])) {
+                (#ok, at) -> (#ok, at),
+                _ -> (#error, "must be a date and time with its zone, such as 2026-12-24T09:30:00Z"),
+            },
+            (#atoms, pairs: list<unknown>) -> match (lists.keyfind(trimmed, 1, pairs)) {
+                (_, name) -> (#ok, name),
+                _ -> (#error, erlang.iolist_to_binary(["must be one of: ", lists.join(", ", labels(pairs))])),
+            },
+            _ -> raise "not a type that a text gives",
+        };
+    }
+
+    function labels(pairs: list<unknown>): list<unknown> {
+        return match (pairs) {
+            [(label, _), ...rest] -> [label, ...labels(rest)],
+            _ -> [],
+        };
+    }
+
+    function or_wrong(parsed: unknown, why: string): unknown {
+        return match (parsed) {
+            (#ok, value) -> (#ok, value),
+            _ -> (#error, why),
         };
     }
 

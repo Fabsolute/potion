@@ -101,4 +101,34 @@ module WebTest {
     test "and again on the same port" {
         assert Client.text(Client.send("GET", WebServer.start(port: 47813, handler: Client.handler()).port(), "/things/5")) == "thing 5";
     }
+
+    test "forms: the inputs' texts, and what is wrong" {
+        const sent = (body: string, type: string): Request => Request("POST", ["f"], {}, {"content-type": type}, body);
+        const urlencoded = "application/x-www-form-urlencoded; charset=UTF-8";
+        const good = sent("name=a+b%26%C3%A7&size=3&tag=x&tag=&tag=y&flag", urlencoded);
+        assert Http.form<Sent>(good) == Ok(Sent("a b&ç", 3, ["x", "", "y"], #none));
+        const form = Form.of(good);
+        assert (form.value("tag"), form.values("tag"), form.value("flag"), form.value("no")) == ("y", ["x", "", "y"], "", "");
+        const Error(wrong) = Http.form<Sent>(sent("size=big&note=hi", urlencoded)) else {
+            raise "a wrong form was read";
+        };
+        assert (wrong.error("name"), wrong.error("size"), wrong.error("note")) == (Ok("is required"), Ok("must be a whole number"), #none);
+        assert (wrong.value("size"), wrong.value("note")) == ("big", "hi");
+        assert wrong.with_error("note", "is rude").error("note") == Ok("is rude");
+        assert Form.of(sent("name=%zz", urlencoded)).error("") == Ok("the form could not be read");
+        const json = Form.of(sent("{}", "application/json"));
+        assert json.error("") == Ok("the form was not sent as application/x-www-form-urlencoded");
+        assert Http.form<Sent>(sent("{}", "application/json")) == Error(json);
+    }
+
+    test "pages, redirects and error pages" {
+        const page = Http.html(html"<p>${"<"}</p>", status: 201);
+        assert page == Response(201, "<p>&lt;</p>", {"content-type": "text/html; charset=utf-8"});
+        assert Http.redirect("/a?b=1") == Response(303, "", {"location": "/a?b=1"});
+        const handler = Http.error_pages((req: Request): Http.Reply => Http.error(418, "tea"), (e) => html"<b>${e.status} ${e.message}</b>");
+        const asked = (accept: string): Response => Http.response(handler(Request("GET", [], {}, {"accept": accept}, "")));
+        assert asked("text/html,application/xml;q=0.9") == Response(418, "<b>418 tea</b>", {"content-type": "text/html; charset=utf-8"});
+        assert asked("application/json, Text/HTML;q=0.1").body == "<b>418 tea</b>";
+        assert (asked("*/*").body, asked("application/json").body) == ("{\"error\":\"tea\"}", "{\"error\":\"tea\"}");
+    }
 }

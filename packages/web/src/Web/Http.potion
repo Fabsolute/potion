@@ -28,7 +28,7 @@ struct HttpError(status: int, message: string);
 /// function's parameter of that name.
 struct Route(method: string, path: string);
 
-/// Requests and replies of a JSON API.
+/// Requests and replies: JSON, HTML pages, forms and errors.
 module Http {
     /// What a handler gives: a response, or an error, which `?` returns
     /// (`Http.body<Order>(req)?`).
@@ -54,6 +54,63 @@ module Http {
     /// A body of plain text.
     export function text(body: string, status: int = 200): Response {
         return Response(status, body, {"content-type": "text/plain; charset=utf-8"});
+    }
+
+    /// A page: `Http.html(Pages.orders(orders))`.
+    export function html(page: Html, status: int = 200): Response {
+        return Response(status, Html.to_string(page), {"content-type": "text/html; charset=utf-8"});
+    }
+
+    /// Sends the browser to another page, which it asks for with a `GET`
+    /// (303): what a form's `POST` replies when it is done. `to` is a path
+    /// (`"/orders"`) or a whole URL; never one a user gave, unless it was
+    /// checked.
+    export function redirect(to: string): Response {
+        return Response(303, "", {"location": to});
+    }
+
+    /// The body, sent by an HTML form, as a `T`: a struct with a field for
+    /// each input, by its name. The texts are converted to the fields' types
+    /// (see `Json.decode_texts`): an empty input is `#none` for an `Option`,
+    /// and a box that is not ticked `false`. The error is the form as it was
+    /// sent, with a message for each input that was wrong, to show again.
+    ///
+    ///     match (Http.form<OrderInput>(req)) {
+    ///         Ok(input) -> ...,
+    ///         Error(form) -> Http.html(Pages.new_order(form), status: 422),
+    ///     }
+    export function form<T: json>(req: Request): Result<T, Form> {
+        const form = Form.of(req);
+        if (form.errors != {}) {
+            return Error(form);
+        }
+        return match (Json.decode_texts<T>(form.fields)) {
+            Ok(value) -> Ok(value),
+            Error(errors) -> Error(Form(form.fields, errors)),
+        };
+    }
+
+    /// Middleware that shows errors to people: a browser that asks for a
+    /// page (its `accept` header has `text/html`) gets `page(error)` with
+    /// the error's status, any other client the JSON.
+    ///
+    ///     handler |> Http.error_pages(Pages.error)
+    export function error_pages(handler: Handler, page: (HttpError) => Html): Handler {
+        return (req: Request): Reply => {
+            const reply = handler(req);
+            return match (reply) {
+                Error(e) -> accepts_html(req) ? html(page(e), status: e.status) : reply,
+                _ -> reply,
+            };
+        };
+    }
+
+    function accepts_html(req: Request): bool {
+        const types = String.split(String.lower(header(req, "accept") ?? ""), ",");
+        return List.any(types, (t) => match (String.trim(t)) {
+            "text/html" | "text/html;" + _ -> true,
+            _ -> false,
+        });
     }
 
     /// A 404, as a reply or as the error of a `Result`.

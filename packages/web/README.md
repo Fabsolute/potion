@@ -1,6 +1,6 @@
 # potion_web
 
-JSON APIs for [Potion](../../README.md): requests and replies as Potion
+JSON APIs and HTML pages for [Potion](../../README.md): requests and replies as Potion
 types, routes to controllers, middleware as plain functions, and a web
 server on [Bandit](https://hex.pm/packages/bandit). Plug stays inside: no
 `Plug.Conn`, macros or untyped assigns in a program.
@@ -108,6 +108,7 @@ a route is exported; the compiler checks that it fits the route: its
   their names in lower case (repeated ones joined with `", "`), and the body,
   read whole before the handler.
 - `Response(status, body, headers)`.
+- `Form(fields, errors)`: see [pages and forms](#pages-and-forms).
 - `HttpError(status, message)`: sent as its status with `{"error":
   message}`.
 - `Http.Reply = Response | (#error, HttpError)`: what a handler gives. A
@@ -121,7 +122,8 @@ a route is exported; the compiler checks that it fits the route: its
 
 - `Http.body<T>(req)`: the body as JSON of type `T`, or a 422 saying why
   not (`"quantity: expected int, found string"`).
-- `Http.json(value, status: 201)`, `Http.text("ok")`.
+- `Http.json(value, status: 201)`, `Http.text("ok")`, `Http.html(page)`,
+  `Http.redirect("/orders")`.
 - `Http.not_found("no order 12")`, `Http.error(409, "closed")`: errors, as a
   reply or as a `Result`'s error.
 - `Http.header(req, "Authorization")`: a header by its name in any case.
@@ -139,6 +141,78 @@ Middleware takes a handler and gives one, so it is piped on:
 Who sends a request comes from a function the program calls, such as
 `Auth.user(req)?` in the example: a `Result<User, HttpError>` with a 401.
 
+## Pages and forms
+
+`Http.html(page)` sends a page written with
+[`html"..."`](../../docs/html.md), `Http.redirect("/orders")` sends the
+browser to another one (303, what a form's `POST` replies when it is done).
+
+`Http.form<T>(req)` reads what an HTML form sent as a struct, with a field
+for each input by its name. When something is wrong its error is a `Form`:
+the texts as they were typed and a message for each input, to show the form
+again:
+
+```potion
+use Web;
+
+struct OrderInput(item: string, quantity: int, gift: bool, note: Option<string>);
+
+struct Orders(store: server<Store>) {
+    @Http.post("/orders")
+    export function create(c: Orders, req: Request): Http.Reply {
+        return match (Http.form<OrderInput>(req)) {
+            Ok(input) -> {
+                c.store.add(input);
+                return Http.redirect("/orders");
+            },
+            Error(form) -> Http.html(Pages.new_order(form), status: 422),
+        };
+    }
+}
+
+module Pages {
+    export function new_order(form: Form = Form()): Html -> html"""
+        <form method="post" action="/orders">
+          <input name="item" value="${form.value("item")}">
+          <input name="quantity" value="${form.value("quantity")}">
+          ${match (form.error("quantity")) {
+              Ok(why) -> html"<p>${why}</p>",
+              #none -> #none,
+          }}
+          <button>Save</button>
+        </form>
+        """;
+}
+```
+
+- Each text is converted to its field's type: `string`, `int`, `int64`,
+  `float`, `bool`, `Date`, `DateTime` and atom literals (`#small | #large`),
+  an `Option` or a list of one. Another type (a struct in a struct) raises
+  when a form is read.
+- An empty input is `#none` for an `Option`, the default of a field that has
+  one, and otherwise `is required`; for a `string` it is `""`. A box that is
+  not ticked is not sent, so a missing `bool` is `false`. A name sent more
+  than once fills a list; any other field takes the last.
+- `form.value(name)` and `form.values(name)` are the texts, `form.error(name)`
+  the message. `Form()` is an empty form, for the first time.
+- What a type cannot say is checked by the program:
+  `Form.of(req).with_error("quantity", "must be at least 1")` is the form
+  with that message.
+- The form is sent as a browser does by default
+  (`application/x-www-form-urlencoded`). For any other body, such as a file
+  upload (`multipart/form-data`), `form.error("")` says so.
+- Browsers' forms send only `GET` and `POST`: remove an order with
+  `@Http.post("/orders/{id}/delete")`.
+
+`handler |> Http.error_pages(Pages.error)` shows errors to people: a browser,
+whose `accept` header has `text/html`, gets the page that `Pages.error(e:
+HttpError): Html` makes, and any other client the JSON. Put it before
+`Http.logged()`. It does not see a `raise` or the 413 of a body that is too
+large.
+
+The whole site, with its tests, is in [site](site): `cd site && potion
+start`, then open `http://localhost:4000/orders`.
+
 ## The server
 
 `WebServer(port: int = 4000, handler: Http.Handler)` is an extern server:
@@ -150,8 +224,9 @@ system chose for port `0`.
 
 - A body over 8 MB (8,000,000 bytes) is a 413.
 - A `raise` in a handler is a 500, which Bandit logs.
-- Not yet: WebSockets, HTML pages, streaming bodies, an `Allow` header on
-  a 405. The 413 is sent before the handler runs, so middleware such as
+- Not yet: WebSockets, cookies and sessions, static files, a check that a
+  form was sent from the site itself (another site's page can send one too),
+  streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
   `cors` does not mark it.
 
 ## Tests
