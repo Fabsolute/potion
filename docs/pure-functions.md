@@ -119,8 +119,10 @@ module Impure {
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
-  the keys `@Json.name("...")` gives fields, and the tags of `Json.Tagged`.
-  What they leave to the BEAM copy, which computes again: a number past 64
+  the keys `@Json.name("...")` gives fields, the checks of `@Json.min(...)`
+  and the like, and the tags of `Json.Tagged`.
+  What they leave to the BEAM copy, which computes again: the length of a
+  string that is not ASCII (`@Json.min_length`), a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256
   moves to a dirty scheduler), and a string to write that is not UTF-8 (the

@@ -11816,6 +11816,138 @@ module M {
 }
 
 #[test]
+fn json_checks_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `Page<T>`: annotations next to a type parameter; `Kid`: a struct in a
+    // struct, whose errors name both JSON keys; `Limits`: the ends of 64
+    // bits, negative and float bounds.
+    let extra = r#"use Json.min as least;
+
+struct Pet(@Json.name("petName") @Json.max_length(3) pet_name: string) {}
+struct Kid(@Json.name("petName") @Json.max_length(3) pet_name: string, @Json.name("next") @Json.max_length(1) next_pets: list<Pet> = []) {}
+struct Limits(
+    @Json.min(-9223372036854775808) @Json.max(Bounds.NONE) low: int = 0,
+    @Json.max(9_223_372_036_854_775_806) big: int64 = 0,
+    @Json.name("a \"ratio\"\n") @Json.min(-1.5) @Json.max(2) ratio: Option<float>,
+    @Json.min_length(1) ids: Option<list<int>>,
+) {}
+struct Bounds(all: bool) {
+    export const FIRST = 1;
+    export const NONE = -1;
+}
+struct Page<T>(@Json.name("allItems") @Json.min_length(1) all_items: list<T>, @least(Bounds.FIRST) page: int = 1) {}
+
+module A {
+    export pure function kid(t: string): Result<Kid, string> -> Json.decode<Kid>(t);
+    export pure function limits(t: string): Result<Limits, string> -> Json.decode<Limits>(t);
+    export pure function page(t: string): Result<Page<int>, string> -> Json.decode<Page<int>>(t);
+    export pure function kid_text(t: string): string {
+        return match (Json.decode<Kid>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    export pure function limits_text(t: string): string {
+        return match (Json.decode<Limits>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    export pure function page_text(t: string): string {
+        return match (Json.decode<Page<int>>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    // Encoding checks nothing, and construction neither.
+    export pure function encoded(): string -> Json.encode(Page([1], page: -5));
+}
+"#
+    .to_string();
+    let cases = [
+        ("kid_text", r#"{"petName": "abc"}"#, r#"{"petName":"abc","next":[]}"#),
+        ("kid_text", r#"{"petName": "abcd"}"#, "petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"pet_name": "abc"}"#, "petName: expected string, found nothing (the field is missing)"),
+        ("kid_text", r#"{"petName": 1}"#, "petName: expected string, found int"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "abcd"}]}"#, "next[0].petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "a"}, {"petName": "b"}]}"#, "next: expected a length of at most 1, found 2"),
+        // The length of a string is its graphemes, as `String.length`.
+        ("kid_text", r#"{"petName": "e\u0301e\u0301e\u0301"}"#, "{\"petName\":\"e\u{301}e\u{301}e\u{301}\",\"next\":[]}"),
+        ("kid_text", r#"{"petName": "\r\n\r\n\r\n"}"#, r#"{"petName":"\r\n\r\n\r\n","next":[]}"#),
+        ("kid_text", r#"{"petName": "çöşü"}"#, "petName: expected a length of at most 3, found 4"),
+        // A default is not checked.
+        ("limits_text", "{}", r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        ("limits_text", r#"{"low": 0}"#, "low: expected a number of at most -1, found 0"),
+        ("limits_text", r#"{"low": -9223372036854775808}"#, r#"{"low":-9223372036854775808,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        // Past 64 bits: the BEAM copy.
+        ("limits_text", r#"{"low": -9223372036854775809}"#, "low: expected a number of at least -9223372036854775808, found -9223372036854775809"),
+        ("limits_text", r#"{"big": 9223372036854775807}"#, "big: expected a number of at most 9223372036854775806, found 9223372036854775807"),
+        ("limits_text", r#"{"a \"ratio\"\n": 2}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":2.0,"ids":null}"#),
+        ("limits_text", r#"{"a \"ratio\"\n": 2.5}"#, r#"["a \"ratio\"\n"]: expected a number of at most 2, found 2.5"#),
+        ("limits_text", r#"{"a \"ratio\"\n": -1.75}"#, r#"["a \"ratio\"\n"]: expected a number of at least -1.5, found -1.75"#),
+        ("limits_text", r#"{"a \"ratio\"\n": "x"}"#, r#"["a \"ratio\"\n"]: expected float or null, found string"#),
+        ("limits_text", r#"{"ids": null}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        ("limits_text", r#"{"ids": []}"#, "ids: expected a length of at least 1, found 0"),
+        ("limits_text", r#"{"ids": ["x"]}"#, "ids[0]: expected int, found string"),
+        ("page_text", r#"{"allItems": [1, 2], "page": 3}"#, r#"{"allItems":[1,2],"page":3}"#),
+        ("page_text", r#"{"allItems": []}"#, "allItems: expected a length of at least 1, found 0"),
+        ("page_text", r#"{"allItems": [1], "page": 0}"#, "page: expected a number of at least 1, found 0"),
+    ];
+    let mut checks: Vec<String> = cases
+        .iter()
+        .map(|(f, text, out)| {
+            let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("'Potion.A':{f}(<<\"{}\"/utf8>>) =:= <<\"{}\"/utf8>>", esc(text), esc(out))
+        })
+        .collect();
+    checks.push("'Potion.A':encoded() =:= <<\"{\\\"allItems\\\":[1],\\\"page\\\":-5}\">>".into());
+    checks.push("length('Potion.JsonChecks':demo()) =:= 4".into());
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("json-checks-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("JsonChecks.potion"), read_example("JsonChecks.potion")), (PathBuf::from("A.potion"), extra.clone())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("JsonChecks"), mode.probe("A")];
+        all.extend(checks.iter().cloned());
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn json_check_errors() {
+    let errors = [
+        ("struct S(@Json.min(1) @Json.min(2) a: int);", "`@Json.min` is given twice"),
+        ("struct S(@Json.min(1) a: string);", "`@Json.min` is for a number, and field `a` is a `string` (its length: `@Json.min_length`)"),
+        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` is for a number, and field `a` is a `T`"),
+        ("struct S(@Json.min(1.5) a: int);", "`@Json.min` of an `int` takes a whole number"),
+        ("struct S(@Json.max(9223372036854775808) a: int);", "the bound of `@Json.max` must fit in 64 bits"),
+        ("struct S(@Json.max(9007199254740993) a: float);", "this whole number is not exact as a `float`"),
+        ("struct S(@Json.max_length(1) a: int);", "`@Json.max_length` is for a `string` or a list, and field `a` is an `int`"),
+        ("struct S(@Json.min_length(-1) a: string);", "`@Json.min_length` takes a length"),
+        ("struct S(@Json.min(2) @Json.max(1) a: int);", "no value fits: `@Json.min` is above `@Json.max`"),
+        ("struct S(@Json.max(0) @Json.min(0.5) a: Option<float>);", "no value fits: `@Json.min` is above `@Json.max`"),
+        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@Json.min` is for a number"),
+    ];
+    for (decl, expected) in errors {
+        let src = format!("{decl}\nmodule Q {{ export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{decl}\n  wanted: {expected}\n  got: {message}");
+    }
+}
+
+#[test]
 fn json_constraint() {
     // `<T: json>`: the call passes how to read and write its `T`, as the
     // last argument.
@@ -16134,6 +16266,40 @@ module T {
     assert!(message.contains("`Json.decode_texts` gives a struct, with a field for each name, not an `int`"), "{message}");
     let message = error("pure function f(m: map<string, list<string>>): bool { const x = Json.decode_texts<Bad>(m); return true; }");
     assert!(message.contains("pure"), "{message}");
+}
+
+/// The checks of `@Json.min(...)` and the like in `Json.decode_texts`: an
+/// error for each field, and none for a default or an empty `Option`.
+#[test]
+fn json_decode_texts_checks() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+struct In(@Json.min_length(2) name: string, @Json.min(18) @Json.max(99) age: int, @Json.min(1) page: int = 0, @Json.max(5) stars: Option<int>, @Json.min(0) price: float = -1.0, @Json.min_length(1) tags: list<string>, @Json.min_length(3) ids: list<int> = [1]);
+module T {
+    export function read(m: map<string, list<string>>): Result<In, map<string, string>> -> Json.decode_texts<In>(m);
+    export function text(m: map<string, list<string>>): string -> match (read(m)) { Ok(v) -> Json.encode(v), Error(e) -> Json.encode(e) };
+    export function good(): string -> text({"name": ["Ada"], "age": ["18"], "page": ["1"], "stars": ["5"], "price": ["0"], "tags": ["a"], "ids": ["1", "2", "3"]});
+    export function defaults(): string -> text({"name": ["Ada"], "age": ["99"], "page": [""], "stars": [""], "tags": ["a"]});
+    export function broken(): Result<In, map<string, string>> -> read({"name": ["A"], "age": ["17"], "page": ["0"], "stars": ["6"], "price": ["-0.5"], "ids": ["1"]});
+    export function wrong(): Result<In, map<string, string>> -> read({"name": [""], "age": ["x"], "tags": ["a"]});
+    export function missing(): Result<In, map<string, string>> -> read({"age": ["100"]});
+}
+"#;
+    let dir = out_dir("decode_texts_checks");
+    build_files(&[("T.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.T':good() =:= <<"{\"name\":\"Ada\",\"age\":18,\"page\":1,\"stars\":5,\"price\":0.0,\"tags\":[\"a\"],\"ids\":[1,2,3]}">>"##,
+            r##"'Potion.T':defaults() =:= <<"{\"name\":\"Ada\",\"age\":99,\"page\":0,\"stars\":null,\"price\":-1.0,\"tags\":[\"a\"],\"ids\":[1]}">>"##,
+            r##"'Potion.T':broken() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a number of at least 18">>, <<"page">> => <<"must be a number of at least 1">>, <<"stars">> => <<"must be a number of at most 5">>, <<"price">> => <<"must be a number of at least 0">>, <<"tags">> => <<"must have a length of at least 1">>, <<"ids">> => <<"must have a length of at least 3">>}}"##,
+            r##"'Potion.T':wrong() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a whole number">>}}"##,
+            r##"'Potion.T':missing() =:= {error, #{<<"name">> => <<"is required">>, <<"age">> => <<"must be a number of at most 99">>, <<"tags">> => <<"must have a length of at least 1">>}}"##,
+        ],
+    );
 }
 
 /// Checking one file, as an editor does: the defaults of another module's

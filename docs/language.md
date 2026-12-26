@@ -4385,6 +4385,29 @@ module Api {
       export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
   }
   ```
+- Other annotations of `Json` check what a field is read as (pure
+  functions too):
+
+  | Annotation | On | Checks |
+  |---|---|---|
+  | `@Json.min(n)`, `@Json.max(n)` | `int`, `int64`, `float` | the smallest and largest value |
+  | `@Json.min_length(n)`, `@Json.max_length(n)` | `string`, `list<T>` | its length, as `String.length` (graphemes) and `List.length` count it |
+
+  ```potion
+  struct Signup(@Json.min_length(1) name: string, @Json.min(18) age: int);
+
+  module Signups {
+      // {"name": "Ada", "age": 12} gives the error
+      // "age: expected a number of at least 18, found 12".
+      export function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
+  }
+  ```
+
+  The bounds are included, and an `Option` of these types is checked when
+  there is a value. Only reading checks (`Json.decode`, and
+  `Json.decode_texts` below): building a struct, its defaults and
+  `Json.encode` do not. As for a wrong type, the first error ends the
+  reading of `Json.decode`.
 - `Json.decode_texts<T>(fields)` reads a struct from a `map<string,
   list<string>>`, the texts an HTML form or a query string gives by name, and
   converts each to its field's type (`"3"` to `3`). The fields are strings,
@@ -4394,7 +4417,9 @@ module Api {
   others but `string`; a missing `bool` is `false` (a box that is not
   ticked), also with a default. The error has a message for every wrong
   field, by its name: `{"quantity": "must be a whole number", "item": "is
-  required"}`. A `T: json` with a field of another type raises.
+  required"}`. The checks of `@Json.min(...)` and the like hold too: `must
+  be a number of at least 18`, `must have a length of at least 1`. A
+  `T: json` with a field of another type raises.
 
   ```potion
   struct Search(text: string, page: int = 1, sold_out: bool);

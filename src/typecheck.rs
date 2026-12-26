@@ -53,6 +53,8 @@ pub struct Sig {
     /// On a struct's [`STRUCT`] entry: the fields `@Json.name("...")`
     /// gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
+    /// On the same entry: what `@Json.min(18)` and the like check.
+    pub json_rules: Vec<JsonRule>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -236,17 +238,164 @@ fn check_json_keys(module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// The function of `Json` that annotation `name` calls: `Json.min`, or `min`
+/// after `use Json.min;`.
+fn json_annotation<'a>(module: &'a Module, name: &'a str) -> Option<&'a str> {
+    name.strip_prefix("Json.").or_else(|| {
+        module.uses.iter().find_map(|u| match &u.function {
+            Some((f, alias)) if u.path == "Json" && alias == name => Some(f.as_str()),
+            _ => None,
+        })
+    })
+}
+
+/// `@Json.min(18)` on a struct's field: what `Json.decode` checks.
+#[derive(Debug, Clone)]
+pub struct JsonRule {
+    pub field: String,
+    pub check: JsonCheck,
+    /// A number, a constant.
+    pub bound: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonCheck {
+    Min,
+    Max,
+    MinLength,
+    MaxLength,
+}
+
+impl JsonCheck {
+    fn of(name: &str) -> Option<JsonCheck> {
+        [JsonCheck::Min, JsonCheck::Max, JsonCheck::MinLength, JsonCheck::MaxLength].into_iter().find(|c| c.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            JsonCheck::Min => "min",
+            JsonCheck::Max => "max",
+            JsonCheck::MinLength => "min_length",
+            JsonCheck::MaxLength => "max_length",
+        }
+    }
+
+    fn length(self) -> bool {
+        matches!(self, JsonCheck::MinLength | JsonCheck::MaxLength)
+    }
+
+    /// What an error says was expected.
+    fn expected(self, bound: &Expr) -> String {
+        let of = if self.length() { "length" } else { "number" };
+        let side = if matches!(self, JsonCheck::Min | JsonCheck::MinLength) { "least" } else { "most" };
+        format!("a {of} of at {side} {}", bound_text(bound))
+    }
+}
+
+/// The checks of a struct's fields, in written order.
+fn json_rules(module: &Module) -> Vec<JsonRule> {
+    module
+        .annotations
+        .iter()
+        .filter_map(|a| {
+            let AnnotationTarget::Field(field) = &a.target else { return None };
+            let check = JsonCheck::of(json_annotation(module, &a.name)?)?;
+            let bound = match &a.args.first()?.kind {
+                ExprKind::NamedArg(_, v) => (**v).clone(),
+                _ => a.args[0].clone(),
+            };
+            Some(JsonRule { field: field.clone(), check, bound, span: a.span })
+        })
+        .collect()
+}
+
+/// Checks the bounds of `@Json.min(18)` and the like: on types that have
+/// what they check, each once, and with values that fit.
+fn check_json_rules(module: &Module) -> Result<()> {
+    let rules = json_rules(module);
+    for (i, r) in rules.iter().enumerate() {
+        let err = |m: String, span: Span| Err(CompileError::new(m, span));
+        let name = r.check.name();
+        let Some(f) = module.fields.iter().flatten().find(|f| f.name == r.field) else { continue };
+        let ty = crate::sql::option_of(&f.ty).unwrap_or(&f.ty);
+        let on = format!("field `{}` is {} `{}`", f.name, a_or_an(&f.ty.to_string()), f.ty);
+        let text = bound_text(&r.bound);
+        if rules[..i].iter().any(|q| q.field == r.field && q.check == r.check) {
+            return err(format!("`@Json.{name}` is given twice"), r.span);
+        }
+        if r.check.length() {
+            if !matches!(ty, Type::String | Type::List(_)) {
+                return err(format!("`@Json.{name}` is for a `string` or a list, and {on}"), r.span);
+            }
+            if !text.parse::<i64>().is_ok_and(|n| n >= 0) {
+                return err(format!("`@Json.{name}` takes a length, as in `@Json.{name}(3)`"), r.bound.span);
+            }
+        } else {
+            if !matches!(ty, Type::Int | Type::Int64 | Type::Float) {
+                let hint = if matches!(ty, Type::String | Type::List(_)) { format!(" (its length: `@Json.{name}_length`)") } else { String::new() };
+                return err(format!("`@Json.{name}` is for a number, and {on}{hint}"), r.span);
+            }
+            let whole = text.parse::<i128>().ok();
+            if *ty != Type::Float && whole.is_none() {
+                return err(format!("`@Json.{name}` of {} `{ty}` takes a whole number, as in `@Json.{name}(18)`", a_or_an(&ty.to_string())), r.bound.span);
+            }
+            if whole.is_some_and(|n| i64::try_from(n).is_err()) {
+                return err(format!("the bound of `@Json.{name}` must fit in 64 bits"), r.bound.span);
+            }
+            if *ty == Type::Float && whole.is_some_and(|n| n.unsigned_abs() > 1 << 53) {
+                return err(format!("this whole number is not exact as a `float`: write the bound of `@Json.{name}` as one"), r.bound.span);
+            }
+        }
+        for q in &rules[..i] {
+            let (low, high) = match (q.check, r.check) {
+                (JsonCheck::Min, JsonCheck::Max) | (JsonCheck::MinLength, JsonCheck::MaxLength) => (q, r),
+                (JsonCheck::Max, JsonCheck::Min) | (JsonCheck::MaxLength, JsonCheck::MinLength) => (r, q),
+                _ => continue,
+            };
+            if q.field == r.field && bound_order(&low.bound, &high.bound).is_gt() {
+                return err(format!("no value fits: `@Json.{}` is above `@Json.{}`", low.check.name(), high.check.name()), r.span);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The order of two bounds, both whole numbers or both floats.
+fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
+    let (a, b) = (bound_text(a), bound_text(b));
+    match (a.parse::<i64>(), b.parse::<i64>()) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        _ => a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse::<f64>().unwrap_or(0.0)),
+    }
+}
+
+/// `@min(1)` of a `float`: the bound `1.0`.
+fn float_bound(e: &Expr) -> Expr {
+    let kind = match &e.kind {
+        ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
+        ExprKind::Unary(op, inner) => ExprKind::Unary(*op, Box::new(float_bound(inner))),
+        k => k.clone(),
+    };
+    Expr::new(kind, e.span)
+}
+
+/// The bound of an annotation as written, without `_`.
+fn bound_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg, inner) => format!("-{}", bound_text(inner)),
+        ExprKind::Int(n) | ExprKind::Float(n) => n.replace('_', ""),
+        _ => String::new(),
+    }
+}
+
 /// The fields of a struct that `@Json.name("key")` (or `@name("key")`
 /// after `use Json.name;`) gives another JSON key, with that key.
 fn json_keys(module: &Module) -> Vec<(String, String)> {
-    let is_json_name = |name: &str| {
-        name == "Json.name"
-            || module.uses.iter().any(|u| u.path == "Json" && matches!(&u.function, Some((f, alias)) if f == "name" && alias == name))
-    };
     let mut out = Vec::new();
     for a in &module.annotations {
         let AnnotationTarget::Field(field) = &a.target else { continue };
-        if !is_json_name(&a.name) {
+        if json_annotation(module, &a.name) != Some("name") {
             continue;
         }
         let arg = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x });
@@ -336,6 +485,7 @@ pub fn interface(module: &Module) -> Interface {
                     _ => String::new(),
                 }),
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -362,6 +512,7 @@ pub fn interface(module: &Module) -> Interface {
             annotation: None,
             deprecated: None,
             json_keys: json_keys(module),
+            json_rules: json_rules(module),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -409,6 +560,7 @@ pub fn interface(module: &Module) -> Interface {
             annotation: None,
             deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -455,6 +607,7 @@ pub fn interface(module: &Module) -> Interface {
             annotation: None,
             deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -505,6 +658,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         annotation: None,
         deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
     }
 }
 
@@ -580,6 +734,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 annotation: None,
                 deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -1955,6 +2110,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             return Ok((m, f, sig));
         }
@@ -2161,6 +2317,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         }
     }
+    check_json_rules(module)?;
     Ok(table)
 }
 
@@ -5665,6 +5822,7 @@ impl FnCtx<'_> {
                 annotation: None,
                 deprecated: None,
                 json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
@@ -9029,6 +9187,16 @@ impl FnCtx<'_> {
                         None => atom("required"),
                     };
                     let key = sig.json_keys.iter().find(|(n, _)| *n == f.name).map_or(f.name.as_str(), |(_, k)| k.as_str());
+                    // `@Json.min(18)`: the check, its bound (of a `float` a
+                    // float) and what an error says was expected.
+                    let float = *crate::sql::option_of(&ft).unwrap_or(&ft) == Type::Float;
+                    let rules: Vec<Expr> = sig
+                        .json_rules
+                        .iter()
+                        .filter(|r| r.field == f.name)
+                        .map(|r| tuple(vec![atom(r.check.name()), if float { float_bound(&r.bound) } else { r.bound.clone() }, text(&r.check.expected(&r.bound))]))
+                        .collect();
+                    let inner = if rules.is_empty() { inner } else { tuple(vec![atom("check"), inner, list(rules)]) };
                     fields.push(tuple(vec![text(key), atom(&f.name), inner, default]));
                 }
                 stack.pop();

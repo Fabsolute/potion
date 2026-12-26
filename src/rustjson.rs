@@ -65,9 +65,24 @@ enum Spec {
     Tagged(String, Vec<(String, Spec)>),
     Union(Vec<Spec>),
     Rec(String, Box<Spec>),
+    /// A field with annotations: what they check, after reading.
+    Check(Box<Spec>, Vec<Rule>),
     /// A use of the recursive type being defined: its id, and (once
     /// `resolve` ran) the kinds and the expected text of its description.
     Ref(String, Vec<u8>, String),
+}
+
+/// `@min(18)`: the comparison a value must pass and what an error says was
+/// expected.
+#[derive(Debug, Clone)]
+struct Rule {
+    /// Of the length, not the value.
+    length: bool,
+    /// `>=` or `<=`.
+    op: &'static str,
+    /// The bound, as Rust code.
+    bound: String,
+    text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +119,7 @@ fn spec_of(e: &Expr) -> Result<Spec, String> {
 
 fn resolve(s: &mut Spec, env: &mut Vec<(String, Vec<u8>, String)>) {
     match s {
-        Spec::List(d) | Spec::Option(d) => resolve(d, env),
+        Spec::List(d) | Spec::Option(d) | Spec::Check(d, _) => resolve(d, env),
         Spec::Struct(fields) => fields.iter_mut().for_each(|f| resolve(&mut f.spec, env)),
         Spec::Tagged(_, ds) => ds.iter_mut().for_each(|(_, d)| resolve(d, env)),
         Spec::Union(ds) => ds.iter_mut().for_each(|d| resolve(d, env)),
@@ -192,6 +207,30 @@ fn spec(e: &Expr) -> Result<Spec, String> {
             Spec::Union(ds.iter().map(spec).collect::<Result<_, _>>()?)
         }
         ("rec", 3) => Spec::Rec(format!("{:?}", items[1].kind), Box::new(spec(&items[2])?)),
+        ("check", 3) => {
+            let ExprKind::List(rs) = &items[2].kind else { return bad() };
+            let mut rules = Vec::new();
+            for r in rs {
+                let ExprKind::Tuple(rv) = &r.kind else { return bad() };
+                let rule = atom_of(&rv[0]).ok_or("a rule")?;
+                let (sign, digits) = match &rv[1].kind {
+                    ExprKind::Unary(_, inner) => ("-", &inner.kind),
+                    k => ("", k),
+                };
+                let bound = match digits {
+                    ExprKind::Int(n) => format!("({sign}{}i64)", n.replace('_', "")),
+                    ExprKind::Float(n) => format!("({sign}{}f64)", n.replace('_', "")),
+                    _ => return bad(),
+                };
+                rules.push(Rule {
+                    length: rule.ends_with("_length"),
+                    op: if rule.starts_with("min") { ">=" } else { "<=" },
+                    bound,
+                    text: text_of(&rv[2]).ok_or("a text")?.to_string(),
+                });
+            }
+            Spec::Check(Box::new(spec(&items[1])?), rules)
+        }
         ("ref", 2) => Spec::Ref(format!("{:?}", items[1].kind), Vec::new(), String::new()),
         ("map", 2) => return Err("cannot use a `map` in a pure function yet".into()),
         _ => return bad(),
@@ -253,7 +292,7 @@ fn expected(s: &Spec) -> String {
         Spec::Option(d) => format!("{} or null", expected(d)),
         Spec::Atoms(names) => names.iter().map(|n| String::from_utf8_lossy(&escaped(n.as_bytes())).into_owned()).collect::<Vec<_>>().join(" or "),
         Spec::Union(ds) => ds.iter().map(expected).collect::<Vec<_>>().join(" or "),
-        Spec::Rec(_, d) => expected(d),
+        Spec::Rec(_, d) | Spec::Check(d, _) => expected(d),
         Spec::Ref(_, _, e) => e.clone(),
     }
 }
@@ -275,7 +314,7 @@ fn kinds(s: &Spec) -> Vec<u8> {
             k
         }
         Spec::Union(ds) => ds.iter().flat_map(kinds).collect(),
-        Spec::Rec(_, d) => kinds(d),
+        Spec::Rec(_, d) | Spec::Check(d, _) => kinds(d),
         Spec::Ref(_, k, _) => k.clone(),
     }
 }
@@ -375,13 +414,35 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
         Spec::Option(d) => {
             let inner = option_inner(t);
             format!(
-                "match {j} {{ J::Null => Ok({}), _ => match {} {{ Ok(x) => Ok({}), Err(mut e) => {{ if e.path.len() == path.len() {{ e.expected = &{}[..]; }} Err(e) }} }} }}",
+                "match {j} {{ J::Null => Ok({}), _ => match {} {{ Ok(x) => Ok({}), Err(mut e) => {{ if e.path.len() == path.len() && !e.broken {{ e.expected = &{}[..]; }} Err(e) }} }} }}",
                 none(t),
                 read(d, &inner, j, gen)?,
                 some("x", &inner, t),
                 lit(expected(s).as_bytes())
             )
         }
+        // The rules hold for the value in an `Option`, where there is one.
+        Spec::Check(d, rules) => match &**d {
+            Spec::Option(inner) => {
+                let checked = Spec::Option(Box::new(Spec::Check(inner.clone(), rules.clone())));
+                read(&checked, t, j, gen)?
+            }
+            _ => {
+                let (l, x) = (format!("'n{}", fresh()), format!("x{}", fresh()));
+                let mut code = format!("{l}: {{ let {x} = match {} {{ Ok(y) => y, Err(e) => break {l} Err(e) }}; ", read(d, t, j, gen)?);
+                for r in rules {
+                    let (value, found) = match &**d {
+                        Spec::Str if r.length => (format!("jlength({x}.bytes())?"), "n.to_string()"),
+                        _ if r.length => (format!("{x}.len() as i64"), "n.to_string()"),
+                        Spec::Float => (x.clone(), "erl_float(n)"),
+                        _ => (x.clone(), "n.to_string()"),
+                    };
+                    write!(code, "let n = {value}; if !(n {} {}) {{ break {l} Err(jbroken(path, {}, {found})); }} ", r.op, r.bound, lit(r.text.as_bytes())).unwrap();
+                }
+                write!(code, "Ok({x}) }}").unwrap();
+                code
+            }
+        },
         Spec::Atoms(names) => {
             let mut arms = String::new();
             for n in names {
@@ -502,6 +563,7 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
         Spec::Bool => format!("o.extend_from_slice(if *{v} {{ b\"true\" }} else {{ b\"false\" }});"),
         Spec::Str => format!("jstr(cx, o, ({v}).bytes())?;"),
         Spec::Null => "o.extend_from_slice(b\"null\");".into(),
+        Spec::Check(d, _) => write(d, t, v)?,
         Spec::List(d) => {
             let et = match t {
                 Type::List(e) => (**e).clone(),
@@ -704,10 +766,26 @@ struct JErr {
     path: Vec<Seg>,
     expected: &'static [u8],
     found: Vec<u8>,
+    /// The type is right, but a rule of the field's annotations is broken.
+    broken: bool,
 }
 
 fn jerr(path: &[Seg], expected: &'static [u8], found: Vec<u8>) -> Box<JErr> {
-    Box::new(JErr { path: path.to_vec(), expected, found })
+    Box::new(JErr { path: path.to_vec(), expected, found, broken: false })
+}
+
+fn jbroken(path: &[Seg], expected: &'static [u8], found: String) -> Box<JErr> {
+    Box::new(JErr { path: path.to_vec(), expected, found: found.into_bytes(), broken: true })
+}
+
+/// `String.length`: graphemes, one for each byte of ASCII text (but `\r\n`);
+/// the BEAM copy counts those of other texts.
+fn jlength(b: &[u8]) -> R<i64> {
+    if b.is_ascii() && !b.contains(&b'\r') {
+        Ok(b.len() as i64)
+    } else {
+        Err(Fb::Overflow)
+    }
 }
 
 fn jfail<T>(path: &[Seg], expected: &'static [u8], j: &J) -> Result<T, Box<JErr>> {
