@@ -244,8 +244,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             } else if chars[i..].starts_with(&['.', '.', '.']) {
                 // `...xs` (spread / rest)
                 i += 3;
-            } else if chars[i..].starts_with(&['<', '<', '=']) || (chars[i..].starts_with(&['>', '>', '=']) && !open_generic(&chars[line_start..start])) {
-                // `m <<= 1`, `rest >>= 1`
+            } else if chars[i..].starts_with(&['?', '?', '=']) || chars[i..].starts_with(&['<', '<', '=']) || (chars[i..].starts_with(&['>', '>', '=']) && !open_generic(&chars[line_start..start])) {
+                // `port ??= 80`, `m <<= 1`, `rest >>= 1`
                 i += 3;
             } else if two == "<<" || (two == ">>" && shift_right(&chars, i)) {
                 // `r << 16`, `rgb >> 8` (not the two `>` of `list<list<int>>`)
@@ -1973,6 +1973,14 @@ return n;
         let src = "use Json.decode;\nuse Json.name as json;\nuse Shop.Web as W;\nuse Shop.Web.Http as H;\n\nmodule M {\n    export function f(): int -> W.Http.g(json(1));\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("name as", "name   as")).unwrap(), src);
+    }
+
+    #[test]
+    fn fallback_assignments() {
+        let src = "module M {\nfunction f(p:int|#none,u:User):int{\nlet port=p;\nport??=80;\nu.visits ??=0;\nlet m = {};\nm[\"a\"]??=1;\nreturn port;\n}\n}\n";
+        let want = "module M {\n    function f(p: int | #none, u: User): int {\n        let port = p;\n        port ??= 80;\n        u.visits ??= 0;\n        let m = {};\n        m[\"a\"] ??= 1;\n        return port;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 
     #[test]
