@@ -1,0 +1,5 @@
+/: 303 /teas
+/teas: 200 <ul><li>Earl Grey</li><li>Sencha</li></ul>
+/teas/2: 200 <h1>Sencha</h1>
+/teas/7: 404 <h1>Error 404</h1><p>there is no tea 7</p>
+/teas/7: 404 {"error":"there is no tea 7"}

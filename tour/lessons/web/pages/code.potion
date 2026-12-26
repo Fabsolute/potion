@@ -1,0 +1,38 @@
+use Web;
+
+struct Teas(names: list<string>) {
+    @Http.get("/")
+    export function home(t: Teas, req: Request): Http.Reply -> Http.redirect("/teas");
+
+    @Http.get("/teas")
+    export function index(t: Teas, req: Request): Http.Reply {
+        return Http.html(html"<ul>${[name in t.names -> html"<li>${name}</li>"]}</ul>");
+    }
+
+    @Http.get("/teas/{number}")
+    export function show(t: Teas, number: int, req: Request): Http.Reply {
+        const Ok(name) = List.nth(t.names, number - 1) else {
+            return Http.not_found("there is no tea ${number}");
+        };
+        return Http.html(html"<h1>${name}</h1>");
+    }
+}
+
+module Main {
+    function error_page(e: HttpError): Html -> html"<h1>Error ${e.status}</h1><p>${e.message}</p>";
+
+    function visit(path: list<string>, accept: string = "text/html") {
+        const site = Router.of([Teas(["Earl Grey", "Sencha"])]) |> Http.error_pages(error_page);
+        const response = Http.response(site(Request("GET", path, {}, {"accept": accept}, "")));
+        const to = Map.get(response.headers, "location") ?? response.body;
+        IO.println("/${String.join(path, "/")}: ${response.status} ${to}");
+    }
+
+    export function main() {
+        visit([]);
+        visit(["teas"]);
+        visit(["teas", "2"]);
+        visit(["teas", "7"]);
+        visit(["teas", "7"], accept: "application/json");
+    }
+}
