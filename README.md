@@ -143,6 +143,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
 | [examples/Fallbacks.potion](examples/Fallbacks.potion) | `a ?? b`: a default for `#none` or an `Error`, chains, `raise` on the right, `try f() ?? 0`, in a pure function |
+| [examples/MapKeys.potion](examples/MapKeys.potion) | map reads: `m[key]` after `Map.has_key` or an assignment, `unchecked m[key]`, `let {tea} = unchecked m;` |
 | [examples/Narrowing.potion](examples/Narrowing.potion) | narrowing: after `if (port == #none) { ... }` `port` is an `int`; fields, `match` arms, comprehensions, `port ??= 80;` |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |

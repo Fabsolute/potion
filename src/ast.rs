@@ -1886,6 +1886,12 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// `prices.tea`: the same as `prices[#tea]`.
     Field(Box<Expr>, String),
+    /// `unchecked m[key]`, `unchecked m.a["b"]`: map reads (all of the
+    /// path) that need no check that the key is there. In `let {tea} =
+    /// unchecked m;` it is about the pattern. The type checker replaces it
+    /// by what it holds. `true`: it is an error if there is no map read in
+    /// it (`false` for a part of the path of `unchecked user.cups[k] += 1;`).
+    Unchecked(Box<Expr>, bool),
     /// Implicit `int` -> `float` conversion, inserted by the type checker where a
     /// `float` is expected and an `int` is given (`Geometry.area(3, 4)`).
     /// Integer literals are converted in place instead (`3` becomes `3.0`).
@@ -2233,7 +2239,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -2355,6 +2361,7 @@ impl Expr {
             ExprKind::Unary(UnOp::Neg, e) => format!("-{}", e.written()?),
             ExprKind::List(es) => format!("[{}]", list(es)?),
             ExprKind::Field(e, f) => format!("{}.{f}", e.written()?),
+            ExprKind::Unchecked(e, _) => format!("unchecked {}", e.written()?),
             ExprKind::Index(e, k) => format!("{}[{}]", e.written()?, k.written()?),
             ExprKind::Call(f, args) => format!("{f}({})", list(args)?),
             ExprKind::RemoteCall(m, f, args) => format!("{m}.{f}({})", list(args)?),
@@ -2365,7 +2372,7 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()

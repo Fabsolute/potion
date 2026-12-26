@@ -3952,6 +3952,11 @@ impl Parser {
         if compound.is_some() || fill {
             self.advance();
         }
+        // `unchecked m[key] += 1;`: the keys read on the way need not be known.
+        let (target, unchecked) = match target.kind {
+            ExprKind::Unchecked(inner, _) => (*inner, true),
+            _ => (target, false),
+        };
         // The path, from the variable out.
         let mut steps: Vec<(Expr, bool)> = Vec::new();
         let mut cur = &target;
@@ -3982,6 +3987,9 @@ impl Parser {
             Some((_, false)) => Expr::new(ExprKind::Int("1".into()), span),
             _ => self.expr()?,
         };
+        if unchecked && compound.is_none() && !fill && steps.len() < 2 {
+            return Err(CompileError::new("this assignment reads no key, it sets one: leave out `unchecked`", span));
+        }
         // Keys that could do something, or cost something, are named first.
         let mut lets: Vec<(String, Expr)> = Vec::new();
         for (k, _) in steps.iter_mut() {
@@ -3994,13 +4002,15 @@ impl Parser {
         }
         // The reads along the path: `user`, `user.address`, ...
         let mut reads = vec![Expr::new(ExprKind::Var(name.clone()), target.span)];
-        for (k, field) in &steps {
+        let last = if compound.is_some() || fill { steps.len() } else { steps.len().saturating_sub(1) };
+        for (i, (k, field)) in steps.iter().enumerate() {
             let prev = reads.last().unwrap().clone();
             let read = match &k.kind {
                 ExprKind::Atom(f) if *field => ExprKind::Field(Box::new(prev), f.clone()),
                 _ => ExprKind::Index(Box::new(prev), Box::new(k.clone())),
             };
-            reads.push(Expr::new(read, k.span));
+            let read = Expr::new(read, k.span);
+            reads.push(if unchecked { Expr::new(ExprKind::Unchecked(Box::new(read), i + 1 == last), k.span) } else { read });
         }
         let read = reads.last().unwrap().clone();
         let path = !steps.is_empty();
@@ -4695,7 +4705,7 @@ impl Parser {
             }
             if let Some((_, takes)) = self.compound_at(0) {
                 // `user.age += 1;`: an assignment statement.
-                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) && self.assign_at == Some(lhs.span) {
+                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unchecked(..)) && self.assign_at == Some(lhs.span) {
                     break;
                 }
                 return Err(self.compound_value(&lhs, takes, op));
@@ -5283,16 +5293,16 @@ impl Parser {
         }
     }
 
-    /// `unchecked sql"..."` (kept out of `primary`, whose stack frame every
+    /// `unchecked sql"..."`, `unchecked m[key]` (kept out of `primary`, whose stack frame every
     /// level of a nested expression pays for).
     #[inline(never)]
     fn unchecked_sql(&mut self, span: Span) -> Result<Expr> {
         self.advance();
         if !matches!(self.peek(), Tok::Sql(_)) {
-            return Err(CompileError::new(
-                "`unchecked` goes before a `sql\"...\"` query, which is then not checked against the schema (or before an extern function)",
-                span,
-            ));
+            // The value and the fields, keys and calls after it; `?` and
+            // operators are outside.
+            let e = self.unary_with(false)?;
+            return Ok(Expr::new(ExprKind::Unchecked(Box::new(e), true), span));
         }
         let mut e = self.primary()?;
         if let ExprKind::Sql(lit) = &mut e.kind {
@@ -5721,8 +5731,8 @@ mod tests {
         assert_eq!(show(&e), "(c ? unchecked sql\"set ${x}\" : sql\"\")");
         let ExprKind::Cond(_, yes, no) = &e.kind else { panic!("{e:?}") };
         assert!(matches!(&yes.kind, ExprKind::Sql(SqlLit { unchecked: true, .. })) && matches!(&no.kind, ExprKind::Sql(SqlLit { unchecked: false, .. })));
-        let err = parse(lex("module M { function f(): int { return unchecked 1; } }").unwrap()).unwrap_err();
-        assert!(err.message.contains("`unchecked` goes before a `sql\"...\"` query"), "{}", err.message);
+        let err = parse(lex("module M { function f(): int { return unchecked; } }").unwrap()).unwrap_err();
+        assert!(err.message.contains("expected an expression"), "{}", err.message);
     }
 
     #[test]
@@ -5790,6 +5800,7 @@ mod tests {
             ExprKind::AsConst(n) => format!("{n} as const"),
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::TryCatch(a) => format!("try {}", show(a)),
+            ExprKind::Unchecked(a, _) => format!("unchecked {}", show(a)),
             ExprKind::Raise(a) => format!("raise {}", show(a)),
             ExprKind::Bytes(segs) => format!("bytes[{}]", segs.iter().map(|s| show(&s.value)).collect::<Vec<_>>().join(", ")),
             ExprKind::Template(pieces) => pieces

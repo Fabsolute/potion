@@ -74,8 +74,8 @@ Potion is young. Things that do not exist yet:
   `bool`, `string`, `bytes` and lists of these, and Erlang or Elixir code reaches them only through an exported
   pure function. A wrong declaration is found when cargo builds the NIF,
   not by `potion check` or the editor.
-- Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
-  and `Map.get_or` do not.
+- `unchecked m[k]` raises `{badkey, Key}` for a missing key; `Map.get` and
+  `Map.get_or` do not.
 
 Behaviour to be aware of:
 

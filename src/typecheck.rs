@@ -1617,6 +1617,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pure: false,
                 portable: false,
                 try_ok: std::cell::Cell::new(true),
+                unchecked: Default::default(),
                 receives: None,
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
@@ -1706,6 +1707,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             pure: (f.pure || f.portable),
             portable: f.portable,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: f.receives.clone(),
             // In a server, its handlers and private functions run in its process.
             server_self: server_self.clone().filter(|_| (f.visibility != Visibility::Export || f.handler.is_some()) && tests.part != Some(f.span.file) && !tests.blocks.iter().any(|t| t.function == f.name)),
@@ -2002,6 +2004,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 pure: false,
                 portable: false,
                 try_ok: std::cell::Cell::new(true),
+                unchecked: Default::default(),
                 receives: None,
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
@@ -2135,6 +2138,7 @@ fn check_consts(module: &mut Module, sigs: &Interface, others: &Interfaces) -> R
             pure: false,
             portable: false,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: None,
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -2487,6 +2491,8 @@ struct Scopes {
 struct Facts {
     /// The narrowed places: one without an entry has its declared type.
     places: HashMap<Place, Fact>,
+    /// Keys known to be in their map: `m["tea"]` can be read.
+    keys: HashSet<Place>,
     /// A check above can never go this way (`port != #none` right after
     /// `port = #none;`): this point says nothing about the code after it.
     never: bool,
@@ -2537,6 +2543,7 @@ fn join_facts(facts: &mut Facts, other: &Facts) {
         *facts = other.clone();
         return;
     }
+    facts.keys.retain(|k| other.keys.contains(k));
     facts.places.retain(|place, fact| {
         let Some(o) = other.places.get(place) else { return false };
         match Type::union(vec![fact.now.clone(), o.now.clone()]) {
@@ -2580,6 +2587,7 @@ fn key_text(k: &Expr) -> Option<String> {
         ExprKind::Bool(b) => Some(format!("#{b}")),
         ExprKind::Str(t) => Some(format!("{t:?}")),
         ExprKind::Int(n) => Some(n.trim_start_matches('0').to_string()),
+        ExprKind::Tuple(xs) => Some(format!("({})", xs.iter().map(key_text).collect::<Option<Vec<_>>>()?.join(", "))),
         _ => None,
     }
 }
@@ -2594,6 +2602,7 @@ fn assigned_part<'e>(name: &str, value: &'e Expr) -> (Vec<&'e Expr>, Expr, &'e E
     };
     fn same(a: &Expr, b: &Expr, same_key: &dyn Fn(&Expr, &Expr) -> bool) -> bool {
         match (&a.kind, &b.kind) {
+            (ExprKind::Unchecked(x, _), _) => same(x, b, same_key),
             (ExprKind::Var(x), ExprKind::Var(y)) => x == y,
             (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same(x, y, same_key),
             (ExprKind::Index(x, k), ExprKind::Index(y, l)) => same_key(k, l) && same(x, y, same_key),
@@ -2641,13 +2650,85 @@ fn given_type(e: &Expr) -> Option<Type> {
     }
 }
 
-/// Whether condition `c` compares anything with an atom.
+/// Whether condition `c` may tell something about a variable: it compares
+/// with an atom, asks for a key, or reads one with `unchecked`.
 fn compares_atom(c: &Expr) -> bool {
     match &c.kind {
+        _ if key_asked(c).is_some() => true,
         ExprKind::Unary(UnOp::Not, x) => compares_atom(x),
         ExprKind::Binary(BinOp::And | BinOp::Or, a, b) => compares_atom(a) || compares_atom(b),
-        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => matches!(a.kind, ExprKind::Atom(_)) != matches!(b.kind, ExprKind::Atom(_)),
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if matches!(a.kind, ExprKind::Atom(_)) != matches!(b.kind, ExprKind::Atom(_)) => true,
+        _ => has_unchecked(c),
+    }
+}
+
+/// The map and the key of `Map.has_key(m, key)`, also `m |>
+/// Map.has_key(key)` and, by a `use` line, `has_key(m, key)`.
+fn key_asked(c: &Expr) -> Option<(&Expr, &Expr)> {
+    let (call, piped) = match &c.kind {
+        ExprKind::Pipe(m, call) => (&**call, Some(&**m)),
+        _ => (c, None),
+    };
+    let args = match &call.kind {
+        ExprKind::RemoteCall(m, f, args) if m == "Map" && f == "has_key" => args,
+        ExprKind::Call(f, args) if f == "has_key" => args,
+        _ => return None,
+    };
+    match (args.as_slice(), piped) {
+        ([m, k], None) => Some((m, k)),
+        ([k], Some(m)) => Some((m, k)),
+        _ => None,
+    }
+}
+
+/// Moves the `unchecked` of `unchecked m[key].total()` to the read whose
+/// function is called; `false` if there is no read.
+fn mark_receiver(e: &mut Expr) -> bool {
+    match &mut e.kind {
+        ExprKind::MethodCall(t, ..) | ExprKind::TypeArgs(t, _) => mark_receiver(t),
+        ExprKind::Field(..) | ExprKind::Index(..) => {
+            let read = std::mem::replace(e, Expr::new(ExprKind::Bool(false), e.span));
+            *e = Expr::new(ExprKind::Unchecked(Box::new(read), true), e.span);
+            true
+        }
         _ => false,
+    }
+}
+
+/// Element `i` of a tuple, in a path of keys (no key is written so).
+fn element(i: usize) -> Step {
+    Step::Key(format!("@{i}"))
+}
+
+fn has_map_pattern(p: &Pattern) -> bool {
+    matches!(p, Pattern::Map(..)) || p.children().into_iter().any(has_map_pattern)
+}
+
+fn has_unchecked(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Unchecked(..)) || (!matches!(e.kind, ExprKind::Lambda(_) | ExprKind::SpawnBlock(..)) && e.children().into_iter().any(has_unchecked))
+}
+
+/// How the error of a key that may be missing starts.
+const UNKNOWN_KEY: &str = "nothing here says that the map has this key";
+
+/// The key reads marked `unchecked` that `e` surely does when it is
+/// evaluated.
+fn unchecked_reads<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &e.kind {
+        ExprKind::Unchecked(inner, _) => {
+            let mut at = &**inner;
+            while let ExprKind::MethodCall(t, ..) | ExprKind::TypeArgs(t, _) = &at.kind {
+                at = t;
+            }
+            while let ExprKind::Field(t, _) | ExprKind::Index(t, _) = &at.kind {
+                out.push(at);
+                at = t;
+            }
+            unchecked_reads(at, out);
+        }
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, _) | ExprKind::Default(a, _) | ExprKind::Cond(a, _, _) | ExprKind::Match(a, _) => unchecked_reads(a, out),
+        ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_) | ExprKind::TryCatch(_) => {}
+        _ => e.children().into_iter().for_each(|c| unchecked_reads(c, out)),
     }
 }
 
@@ -3070,7 +3151,9 @@ impl Scopes {
         self.stack.pop();
         self.kinds.pop();
         let n = self.stack.len();
-        self.facts.places.retain(|p, _| p.level < n && !p.steps.iter().any(|s| matches!(s, Step::Var(l, _) if *l >= n)));
+        let lives = |p: &Place| p.level < n && !p.steps.iter().any(|s| matches!(s, Step::Var(l, _) if *l >= n));
+        self.facts.places.retain(|p, _| lives(p));
+        self.facts.keys.retain(lives);
     }
 
     /// The type of variable `name` here: the declared one, or what is left
@@ -3102,6 +3185,7 @@ impl Scopes {
             ExprKind::Var(n) | ExprKind::AsConst(n) => return Some(Place { level: self.level(n)?, name: n.clone(), steps: Vec::new() }),
             ExprKind::Field(t, f) => (t, Step::Key(format!("#{f}"))),
             ExprKind::Index(t, k) => (t, self.step(k)),
+            ExprKind::Unchecked(x, _) => return self.place(x),
             _ => return None,
         };
         if step == Step::Any {
@@ -3142,24 +3226,112 @@ impl Scopes {
     /// Variable `name` gets a new value (its parts at `keys` do, when it
     /// has some): what was known about it is gone.
     fn forget(&mut self, name: &str, keys: &[&Expr]) {
-        if self.facts.places.is_empty() {
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
             return;
         }
         let Some(level) = self.level(name) else { return };
         let steps: Vec<Step> = keys.iter().map(|k| self.step(k)).collect();
         self.facts.places.retain(|p, _| {
             if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
-                return !steps.is_empty();
+                return false;
             }
             // A part around the one assigned stays what it is.
             (p.level, p.name.as_str()) != (level, name) || p.steps.len() < steps.len() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
         });
+        self.facts.keys.retain(|p| {
+            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
+                return false;
+            }
+            // `m[other] = x` takes no key away, but the map in `m[other]`
+            // is another one.
+            (p.level, p.name.as_str()) != (level, name) || p.steps.len() <= steps.len() && !steps.is_empty() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
+        });
+    }
+
+    /// Keys known to be in the map that `value` gives, as paths into it: of
+    /// a literal, and of a variable (or a part of one).
+    fn known_keys(&self, value: &Expr) -> Vec<Vec<Step>> {
+        let mut out = Vec::new();
+        let entries = match &value.kind {
+            ExprKind::Map(entries) => entries,
+            // For `let (n, {tea}) = (1, {tea: 2});`.
+            ExprKind::Tuple(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    out.extend(self.known_keys(x).into_iter().map(|rest| [vec![element(i)], rest].concat()));
+                }
+                return out;
+            }
+            ExprKind::MapUpdate(base, entries) => {
+                out = self.known_keys(base);
+                // (A value replaced has keys of its own.)
+                out.retain(|path| path.len() == 1 || entries.iter().all(|(k, _)| path[0].apart(&self.step(k))));
+                entries
+            }
+            _ => {
+                if let Some(place) = self.place(value).filter(|_| !self.facts.keys.is_empty()) {
+                    let n = place.steps.len();
+                    for p in &self.facts.keys {
+                        if (p.level, &p.name) == (place.level, &place.name) && p.steps.len() > n && p.steps[..n] == place.steps[..] {
+                            out.push(p.steps[n..].to_vec());
+                        }
+                    }
+                }
+                return out;
+            }
+        };
+        for (k, v) in entries {
+            let step = self.step(k);
+            if step != Step::Any {
+                out.extend(self.known_keys(v).into_iter().map(|rest| [vec![step.clone()], rest].concat()));
+                out.push(vec![step]);
+            }
+        }
+        out
+    }
+
+    /// The map read `e` is known to find its key.
+    fn learn_key(&mut self, e: &Expr) {
+        if let Some(p) = self.place(e).filter(|p| !p.steps.is_empty()) {
+            self.facts.keys.insert(p);
+        }
+    }
+
+    /// The `unchecked` reads of `e`, which was just evaluated.
+    fn learn_reads(&mut self, e: &Expr) {
+        let mut reads = Vec::new();
+        unchecked_reads(e, &mut reads);
+        reads.into_iter().for_each(|r| self.learn_key(r));
+    }
+
+    /// `place` just got the value of an expression with these known keys.
+    fn learn_keys(&mut self, place: Place, keys: Vec<Vec<Step>>) {
+        for path in keys {
+            let mut p = place.clone();
+            p.steps.extend(path);
+            self.facts.keys.insert(p);
+        }
+    }
+
+    /// A value taken apart by `pattern`: a map pattern's keys were there.
+    fn learn_pattern(&mut self, place: &Place, pattern: &Pattern) {
+        match pattern {
+            Pattern::As(p, _, _) => self.learn_pattern(place, p),
+            Pattern::Map(entries, _, _) => {
+                for (k, _) in entries {
+                    let step = self.step(k);
+                    if step != Step::Any {
+                        self.learn_keys(place.clone(), vec![vec![step]]);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Before a loop whose rounds run `bodies`: what they assign may have
     /// any value at the start of a round, and after the loop.
     fn before_loop(&mut self, bodies: &[&[Stmt]]) {
-        if self.facts.places.is_empty() {
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
             return;
         }
         let mut all = Vec::new();
@@ -3202,6 +3374,9 @@ struct FnCtx<'a> {
     /// False while checking a place where `?` cannot be compiled (the right
     /// side of `&&`/`||`, a guard, a `match` arm's value).
     try_ok: std::cell::Cell<bool>,
+    /// Checking the read in `unchecked m[key]` (until the read takes it),
+    /// and whether there was a map to read.
+    unchecked: std::cell::Cell<(bool, bool)>,
     /// `receives T` of the function being checked.
     receives: Option<Type>,
     /// In a server's handler or private function: the server's message type
@@ -3389,7 +3564,28 @@ impl FnCtx<'_> {
                 pattern.span().unwrap_or(span),
             ));
         }
-        let mut vt = self.value_expr(value, scopes, Mode::Value(None))?;
+        // `let {tea} = unchecked m;`
+        let mut unchecked = false;
+        let taken = has_map_pattern(pattern);
+        if let (ExprKind::Unchecked(inner, _), true) = (&mut value.kind, taken) {
+            let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+            let read = matches!(inner.kind, ExprKind::Field(..) | ExprKind::Index(..));
+            if !read && (else_body.is_some() || assert) {
+                return Err(CompileError::new("this pattern may fail to match, as when a key is missing: leave out `unchecked`", value.span));
+            }
+            *value = inner;
+            self.unchecked.set((read, false));
+            unchecked = true;
+        }
+        let place = scopes.place(value);
+        // (Told after what is wrong with the types.)
+        let mut keys = Ok(());
+        if taken && !unchecked && else_body.is_none() && !assert {
+            keys = self.pattern_keys(pattern, &mut Vec::new(), &scopes.known_keys(value), value, scopes);
+        }
+        let vt = self.value_expr(value, scopes, Mode::Value(None));
+        self.unchecked.set((false, false));
+        let mut vt = vt?;
         let mut seen: Vec<&str> = Vec::new();
         for (name, span) in pattern.names() {
             if seen.contains(&name) {
@@ -3465,13 +3661,63 @@ impl FnCtx<'_> {
         if !parameter && !ids.is_empty() {
             note_let(ids, names, span);
         }
+        keys?;
+        if let Some(place) = place {
+            scopes.learn_pattern(&place, pattern);
+        }
         Ok(false)
+    }
+
+    /// `let {tea} = m;` reads keys as `m.tea` does: those of `pattern`, at
+    /// `path` in `value`, must be among the `known` ones.
+    fn pattern_keys(&self, pattern: &Pattern, path: &mut Vec<Step>, known: &[Vec<Step>], value: &Expr, scopes: &Scopes) -> Result<()> {
+        match pattern {
+            Pattern::As(p, _, _) | Pattern::Typed(p, _, _) => self.pattern_keys(p, path, known, value, scopes),
+            Pattern::Map(entries, _, _) => {
+                for (k, p) in entries {
+                    path.push(scopes.step(k));
+                    if !known.contains(path) {
+                        let v = value.written().filter(|v| !v.contains('@'));
+                        let shown = match &k.kind {
+                            ExprKind::Atom(a) => format!("{{{a}}}"),
+                            _ => "{...}".to_string(),
+                        };
+                        let fix = match &v {
+                            Some(v) => format!("write `let {shown} = unchecked {v};` if you are sure, or add `else {{ ... }}`"),
+                            None if matches!(&value.kind, ExprKind::Var(_)) => format!("take it apart in the body, `let {shown} = unchecked stock;` if you are sure, or with `else {{ ... }}`"),
+                            None => "write `= unchecked ...;` if you are sure, or add `else { ... }`".to_string(),
+                        };
+                        return Err(CompileError::new(format!("{UNKNOWN_KEY}, and this pattern raises `badkey` without it: {fix}"), k.span));
+                    }
+                    self.pattern_keys(p, path, known, value, scopes)?;
+                    path.pop();
+                }
+                Ok(())
+            }
+            _ => {
+                let mut fields: Vec<(Step, &Pattern)> = Vec::new();
+                if let Pattern::Struct(_, fs, _) = pattern {
+                    fields = fs.iter().map(|(f, p)| (f.as_ref().map_or(Step::Any, |f| Step::Key(format!("#{f}"))), p)).collect();
+                } else if let Pattern::Tuple(ps, _) = pattern {
+                    fields = ps.iter().enumerate().map(|(i, p)| (element(i), p)).collect();
+                } else {
+                    fields.extend(pattern.children().into_iter().map(|p| (Step::Any, p)));
+                }
+                for (step, p) in fields {
+                    path.push(step);
+                    self.pattern_keys(p, path, known, value, scopes)?;
+                    path.pop();
+                }
+                Ok(())
+            }
+        }
     }
 
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
             Stmt::Let { name, ty, value, constant, span } => {
                 let let_span = *span;
+                let keys = scopes.known_keys(value);
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 if vt == Type::Void || *ty == Some(Type::Void) {
                     return Err(CompileError::new(
@@ -3509,6 +3755,8 @@ impl FnCtx<'_> {
                 let given = given_type(value);
                 scopes.declare(name, vt, kind, let_span)?;
                 self.assigned(name, given, scopes);
+                let place = Place { level: scopes.stack.len() - 1, name: name.clone(), steps: Vec::new() };
+                scopes.learn_keys(place, keys);
                 Ok(false)
             }
             Stmt::IfLet { .. } => {
@@ -3590,6 +3838,7 @@ impl FnCtx<'_> {
                     }
                 };
                 let want = scopes.stack[level][name.as_str()].clone();
+                let known = scopes.known_keys(if *path { assigned_part(name, value).2 } else { value });
                 let vt = self.value_expr(value, scopes, Mode::Value(Some(want.clone())))?;
                 coerce(&want, value, &vt).map_err(|e| {
                     let mut lits = Vec::new();
@@ -3608,10 +3857,22 @@ impl FnCtx<'_> {
                 if *path {
                     let (keys, read, part) = assigned_part(name, value);
                     scopes.forget(name, &keys);
+                    // The keys on the way were read, the last one is set.
+                    let mut at = &read;
+                    while let ExprKind::Field(t, _) | ExprKind::Index(t, _) = &at.kind {
+                        scopes.learn_key(at);
+                        at = t;
+                    }
                     self.assigned_part(&read, given_type(part), scopes);
+                    if let Some(place) = scopes.place(&read) {
+                        scopes.learn_keys(place, known);
+                    }
                 } else {
                     scopes.forget(name, &[]);
                     self.assigned(name, given_type(value), scopes);
+                    // (A key that is the variable itself was another value.)
+                    let known = known.into_iter().filter(|p| !p.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name))).collect();
+                    scopes.learn_keys(Place { level, name: name.clone(), steps: Vec::new() }, known);
                 }
                 Ok(false)
             }
@@ -3759,7 +4020,11 @@ impl FnCtx<'_> {
                         scopes.before_loop(&[body]);
                     }
                 }
+                let expr_as_written = has_unchecked(expr).then(|| expr.clone());
                 self.expr(expr, scopes)?;
+                if let Some(e) = expr_as_written {
+                    scopes.learn_reads(&e);
+                }
                 Ok(false)
             }
         }
@@ -3815,6 +4080,17 @@ impl FnCtx<'_> {
     /// with an atom, on a variable, field or key of a union type.
     #[inline(never)]
     fn assume(&self, c: &Expr, truth: bool, scopes: &mut Scopes) {
+        if !matches!(c.kind, ExprKind::Unary(UnOp::Not, _) | ExprKind::Binary(BinOp::And | BinOp::Or, ..)) {
+            scopes.learn_reads(c);
+        }
+        if let Some((m, k)) = key_asked(c).filter(|_| truth) {
+            // (Not a function of the program's own.)
+            let lib = self.others.get("Map").and_then(|i| i.get("has_key")).is_some_and(|s| s.lib);
+            let own = matches!(c.kind, ExprKind::Call(..)) && (scopes.level("has_key").is_some() || self.sigs.contains_key("has_key"));
+            if lib && !own {
+                scopes.learn_key(&Expr::new(ExprKind::Index(Box::new(m.clone()), Box::new(k.clone())), c.span));
+            }
+        }
         match &c.kind {
             ExprKind::Unary(UnOp::Not, x) => self.assume(x, !truth, scopes),
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) if compares_atom(c) => {
@@ -3881,6 +4157,15 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
+        let written = has_unchecked(e).then(|| e.clone());
+        let t = self.value_expr_here(e, scopes, mode)?;
+        if let Some(e) = written {
+            scopes.learn_reads(&e);
+        }
+        Ok(t)
+    }
+
+    fn value_expr_here(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
         if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
@@ -3896,7 +4181,7 @@ impl FnCtx<'_> {
     }
 
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
-        if scopes.facts.places.is_empty() || matches!(e.kind, ExprKind::Match(..) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_)) {
+        if scopes.facts.places.is_empty() || matches!(e.kind, ExprKind::Match(..) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unchecked(..) | ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_)) {
             return self.expr_here(e, scopes);
         }
         self.expr_narrowed(e, scopes)
@@ -3964,6 +4249,7 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) | ExprKind::Cond(..) | ExprKind::Default(..) => unreachable!(),
+            ExprKind::Unchecked(..) => return self.unchecked_read(e, scopes),
             // An argument of a pattern used as a value (see `crate::patterns`):
             // checked against its parameter's type, then the value itself.
             ExprKind::Typed(..) => {
@@ -4533,6 +4819,8 @@ impl FnCtx<'_> {
                 }
             }
             ExprKind::Field(target, field) => {
+                let unchecked = self.unchecked.get().0;
+                self.unchecked_target(target);
                 if let ExprKind::Var(name) = &target.kind {
                     // `App.cache`: a supervisor's child, by its registered name.
                     if scopes.lookup(name).is_none() && self.is_supervisor(name) {
@@ -4561,6 +4849,10 @@ impl FnCtx<'_> {
                 let want = self.want.borrow_mut().take();
                 let tt = self.expr(target, scopes)?;
                 *self.want.borrow_mut() = want;
+                if matches!(&tt, Type::Map(kt, _) if **kt == Type::Atom || list_widens(&Type::Atom, kt)) {
+                    let key = Expr::new(ExprKind::Atom(field.clone()), span);
+                    self.key_there(unchecked, target, &key, &format!(".{field}"), scopes, span)?;
+                }
                 match &tt {
                     Type::Struct(s, args) => {
                         let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, span))?;
@@ -4657,6 +4949,9 @@ impl FnCtx<'_> {
                 if list_widens(&at, &bt) { at } else { bt }
             }
             ExprKind::Index(target, key) => {
+                let unchecked = self.unchecked.get().0;
+                self.unchecked_target(target);
+                let written = (**key).clone();
                 let tt = self.expr(target, scopes)?;
                 let Type::Map(kt, vt) = &tt else {
                     let hint = if matches!(tt, Type::List(_)) {
@@ -4671,6 +4966,8 @@ impl FnCtx<'_> {
                 }
                 let t = self.expr(key, scopes)?;
                 coerce(kt, key, &t)?;
+                let shown = format!("[{}]", written.written().unwrap_or_else(|| "...".into()));
+                self.key_there(unchecked, target, &written, &shown, scopes, span)?;
                 (**vt).clone()
             }
             ExprKind::AsConst(name) => {
@@ -5135,6 +5432,63 @@ impl FnCtx<'_> {
         };
         self.try_ok.set(before);
         Ok((lt, rt?))
+    }
+
+    /// `unchecked m[key]`: the read, which may find no key.
+    #[inline(never)]
+    fn unchecked_read(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let ExprKind::Unchecked(inner, strict) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        let span = e.span;
+        *e = *inner;
+        // `unchecked m[key].total()` calls a function of the value read.
+        if matches!(e.kind, ExprKind::MethodCall(..) | ExprKind::TypeArgs(..)) && mark_receiver(e) {
+            return self.expr(e, scopes);
+        }
+        let read = matches!(e.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::FnRef(..));
+        self.unchecked.set((read, false));
+        let t = self.expr(e, scopes);
+        let (_, map) = self.unchecked.replace((false, false));
+        let t = t?;
+        if strict && (!read || !map) {
+            return Err(CompileError::new(
+                "`unchecked` goes before a map read, `unchecked m[key]`, whose key is then not known to be there (or a `sql\"...\"` query, or an extern function)",
+                span,
+            ));
+        }
+        Ok(t)
+    }
+
+    /// `unchecked` is for the whole path of a read, `unchecked m[a][b]`, and
+    /// for nothing else in it.
+    fn unchecked_target(&self, target: &Expr) {
+        let (on, map) = self.unchecked.get();
+        self.unchecked.set((on && matches!(target.kind, ExprKind::Field(..) | ExprKind::Index(..)), map));
+    }
+
+    /// Reads key `key` of map `target`: it must be known to be there, or
+    /// marked `unchecked`. `shown`: the key as read, `[key]` or `.tea`.
+    #[inline(never)]
+    fn key_there(&self, unchecked: bool, target: &Expr, key: &Expr, shown: &str, scopes: &Scopes, span: Span) -> Result<()> {
+        if unchecked {
+            self.unchecked.set((false, true));
+            return Ok(());
+        }
+        let step = scopes.step(key);
+        let known = step != Step::Any
+            && (scopes.place(target).is_some_and(|mut p| {
+                p.steps.push(step.clone());
+                scopes.facts.keys.contains(&p)
+            }) || scopes.known_keys(target).contains(&vec![step]));
+        if known {
+            return Ok(());
+        }
+        let m = target.written().filter(|m| !m.contains('@')).unwrap_or_else(|| "m".into());
+        let k = key.written().filter(|k| !k.contains('@')).unwrap_or_else(|| "key".into());
+        let shown = if shown.contains('@') { "[...]" } else { shown };
+        Err(CompileError::new(
+            format!("{UNKNOWN_KEY}, and `{m}{shown}` raises `badkey` without it: check with `Map.has_key({m}, {k})`, use a default, `Map.get({m}, {k}) ?? ...`, or write `unchecked {m}{shown}` if you are sure"),
+            span,
+        ))
     }
 
     /// The type of `e`, a field or key read of declared type `ty`, here.
@@ -7326,7 +7680,14 @@ impl FnCtx<'_> {
             ExprKind::Field(m, k) => Some((m.clone(), Some(format!("#{k}")))),
             _ => None,
         };
-        let mut t = self.expr(&mut a, scopes)?;
+        let mut t = self.expr(&mut a, scopes).map_err(|err| match &read {
+            Some((m, key)) if err.message.starts_with(UNKNOWN_KEY) => {
+                let (map, key) = (m.written().unwrap_or_else(|| "m".into()), key.clone().unwrap_or_else(|| "key".into()));
+                let or = b.written().unwrap_or_else(|| "...".into());
+                CompileError::new(format!("a missing key raises `badkey`, also on the left of `??`: write `Map.get({map}, {key}) ?? {or}`"), a.span)
+            }
+            _ => err,
+        })?;
         let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
         let none = Type::AtomLit("none".into());
         // A variable known to have a value here, or none: `??` goes by the
@@ -7464,8 +7825,11 @@ impl FnCtx<'_> {
                 let name = std::mem::replace(&mut arm.pattern, Pattern::Skip);
                 arm.pattern = Pattern::Typed(Box::new(name), rest.clone(), arm.span);
             }
-            if let (Some(place), Some(t)) = (&place, takes) {
-                scopes.learn(place.clone(), t, &vt);
+            if let Some(place) = &place {
+                if let Some(t) = takes {
+                    scopes.learn(place.clone(), t, &vt);
+                }
+                scopes.learn_pattern(place, &arm.pattern);
             }
             for (name, s) in arm.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
@@ -8388,6 +8752,7 @@ impl FnCtx<'_> {
             pure: self.pure,
             portable: self.portable,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: None,
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -8483,6 +8848,7 @@ impl FnCtx<'_> {
             pure: false,
             portable: false,
             try_ok: std::cell::Cell::new(true),
+            unchecked: Default::default(),
             receives: receives.clone(),
             server_self: None,
             spawning: std::cell::Cell::new(false),
@@ -11626,14 +11992,14 @@ mod tests {
         err("export function f(): int { let a = 1; let b = 2; let (x, y) = {a, b}; return x; }", "for a tuple write `(a, b)`");
         ok("export function f(): int { let m = {tea: 1, cake: 2}; let {tea} = m; let {cake: c, tea: t} = m; return tea + c + t; }");
         ok("export function f(): float { let m: map<float, (int, float)> = {1: (2, 3)}; let {1: (a, b)} = m; return b + a; }");
-        ok("export function f(k: string): int { let m = {\"x\": {y: 1}}; let {[k]: {y}} = m; return y; }");
+        ok("export function f(k: string): int { let m = {\"x\": {y: 1}}; let {[k]: {y}} = unchecked m; return y; }");
         ok("export function f(): int { let ((a, {b}), _) = ((1, {b: 2}), 3); return a + b; }");
         err("export function f(): int { let {a, b} = (1, 2); return a; }", "write `let (a, b) = ...;`");
         ok("export function f(xs: list<int>): int { if (xs == []) { return 0; } let [first, ...rest] = xs; return first + f(rest); }");
         ok("export function f(xs: list<float>): list<float> { return [0, ...xs]; }");
         err("export function f(xs: list<int>): list<float> { return [0.5, ...xs]; }", "expected `list<float>`, found `list<int>`");
         ok("export function f(xs: list<int64>): list<int> { return [...xs, 4, ...[5]]; }");
-        ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
+        ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = unchecked [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
         err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
         err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "type mismatch: expected `int`, found `string`");
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
@@ -11695,7 +12061,7 @@ mod tests {
         err("function f(x: int): int { let y = match (x) { 0 -> [1], _ -> [\"a\"] }; return 1; }", "cannot be told apart");
         // Guards and block arms.
         err("function g(): bool { return true; } function f(x: int): int { return match (x) { n if g() -> n, _ -> 0 }; }", "a guard can only call the built-in functions");
-        ok("function f(m: map<atom, int>): int { return match (m) { _ if m.tea > 1 -> 1, _ -> 0 }; }");
+        ok("function f(m: map<atom, int>): int { return match (m) { _ if unchecked m.tea > 1 -> 1, _ -> 0 }; }");
         err("function f(x: int): int { return 1 + match (x) { 0 -> { return 0; }, _ -> 1 }; }", "only allowed when the `match` is a statement");
         err("function f(x: int): int { let y = match (x) { 0 -> { let z = 1; }, _ -> 1 }; return y; }", "this arm gives no value");
         ok("function f(x: int): int { match (x) { 0 -> { return 1; } _ -> { return 2; } } }");

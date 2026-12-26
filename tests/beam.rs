@@ -2893,9 +2893,9 @@ module Checked {
     export function too_long(): (atom, atom) { return erlang.make_tuple(3, #x); }
     export function good_map(): map<atom, int> { return maps.put(#b, 2, {a: 1}); }
     export function bad_values(): map<atom, float> { return maps.from_list([(#a, 1)]); }
-    export function missing_in_pattern(): int { let {nope} = good_map(); return nope; }
+    export function missing_in_pattern(): int { let {nope} = unchecked good_map(); return nope; }
     export function spreads(xs: list<int>): list<int> { return [0, ...xs, 9, ...xs]; }
-    export function computed_key(k: atom): int { let {[k]: v} = good_map(); return v; }
+    export function computed_key(k: atom): int { let {[k]: v} = unchecked good_map(); return v; }
 }
 "#;
     build_source("Checked", src, &dir);
@@ -2978,7 +2978,7 @@ module Checked {
     }
     export function by_key(m: map<string, int>, k: string): int {
         return match (m) {
-            {[k]: v} if v > m["min"] -> v,
+            {[k]: v} if v > unchecked m["min"] -> v,
             _ -> 0,
         };
     }
@@ -3029,7 +3029,7 @@ module Corners {
     type R = (#ok, int) | (#error, string);
     function g(x: int): int { return x * 10; }
     export function rest(m: map<atom, int>): (int, map<atom, int>) {
-        let {tea, ...others} = m;
+        let {tea, ...others} = unchecked m;
         return (tea, others);
     }
     export function nested(x: int): int {
@@ -6651,7 +6651,7 @@ module Arms {
         let h = (x: int) => { return {...t.items, ["z"]: x}; };
         let none = () => {};
         none();
-        return (t, a, b, {only: g(1).module}, h(5));
+        return (t, a, b, {only: unchecked g(1).module}, h(5));
     }
 }"#;
     let dir = out_dir("map_arms");
@@ -11230,12 +11230,12 @@ fn field_and_key_assignment() {
         export function once(): (map<string, int>, int) {\n\
             erlang.put(#ticks, 0);\n\
             let m = {\"a\": 1};\n\
-            m[tick(\"a\")] += 10;\n\
+            unchecked m[tick(\"a\")] += 10;\n\
             m[tick(\"b\")] = 5;\n\
             return (m, erlang.get(#ticks));\n\
         }\n\
-        export function missing(): map<string, int> { let m = {\"a\": 1}; m[\"b\"] += 1; return m; }\n\
-        export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"a\"][\"b\"] = 1; return m; }\n\
+        export function missing(): map<string, int> { let m = {\"a\": 1}; unchecked m[\"b\"] += 1; return m; }\n\
+        export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; unchecked m[\"a\"][\"b\"] = 1; return m; }\n\
         export function deep(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"x\"][\"z\"] = 2; m[\"x\"][\"y\"]--; return m; }\n\
         export function step(): int {\n\
             let n = 0;\n\
@@ -11245,7 +11245,7 @@ fn field_and_key_assignment() {
         export function ops(): P {\n\
             let p = P(n: 10, m: {\"k\": 2});\n\
             p.n -= 4; p.n *= 3; p.n /= 2; p.n++; p.n--;\n\
-            p.m[\"k\"] *= 5;\n\
+            unchecked p.m[\"k\"] *= 5;\n\
             return p;\n\
         }\n\
     }\n";
@@ -13035,7 +13035,7 @@ fn atoms_example() {
 fn atom_spelling() {
     // `#ok`; written as atoms were before, `:ok`, it says how.
     let src = "module M {\n  export function f(m: map<atom, int>): (list<atom>, int, int | #none, map<atom, int>) {\n    \
-               return ([#ok, #\"two words\", #module, #true, #valid?], m[#tea] + m.tea, #none, {#tea: 1, coffee: 2});\n  }\n}\n";
+               return ([#ok, #\"two words\", #module, #true, #valid?], unchecked m[#tea] + unchecked m.tea, #none, {#tea: 1, coffee: 2});\n  }\n}\n";
     potion::compile_sources(vec![(PathBuf::from("M.potion"), src.to_string())], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
     let err = |body: &str| {
         let src = format!("module Bad {{\n  struct User(email: atom) {{}}\n  export function f(c: bool, m: map<atom, int>): atom {{\n    {body}\n  }}\n}}\n");
@@ -16043,14 +16043,14 @@ fn narrowing() {
     let ordinary = "struct Order(note: string | #none, count: int | #none = #none);\n\
     module NarO {\n\
         export function read(m: map<string, int | #none>, key: string): int {\n\
-            if (m[\"tea\"] == #none || m[key] == #none) { return 0; }\n\
+            if (unchecked m[\"tea\"] == #none || unchecked m[key] == #none) { return 0; }\n\
             m[\"milk\"] = #none;\n\
             return m[\"tea\"] + Map.size(m);\n\
         }\n\
         function key(): string { IO.println(\"key\"); return \"x\"; }\n\
         export function fills(n: int | #none): map<string, int | #none> {\n\
             let m: map<string, int | #none> = {\"x\": n};\n\
-            m[key()] ??= 5;\n\
+            unchecked m[key()] ??= 5;\n\
             m[\"x\"] ??= 6;\n\
             m[\"x\"] += 1;\n\
             return m;\n\
@@ -16124,6 +16124,99 @@ fn narrowing() {
     }
 }
 
+/// A map read needs its key to be known, or `unchecked`.
+#[test]
+fn map_keys() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/map_key_cases.potion").unwrap();
+    let dir = out_dir("map_keys");
+    build_files(&[("Keys.potion", &cases)], &potion::Options::default(), &dir);
+    let example = read_example("MapKeys.potion");
+    let example_dir = out_dir("map_keys_example");
+    build_files(&[("MapKeys.potion", &example)], &potion::Options::default(), &example_dir);
+    assert_erlang(&example_dir, &["'Potion.MapKeys':demo() =:= [25, 0, 3, 30, 26, 19, 0, 60, -1]"]);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Keys':literal() =:= 20",
+            "'Potion.Keys':checked(#{<<\"a\">> => 3}, <<\"a\">>) =:= 3",
+            "'Potion.Keys':checked(#{}, <<\"a\">>) =:= 0",
+            "'Potion.Keys':sides(#{<<\"tea\">> => 3, <<\"milk\">> => 4}, <<\"milk\">>) =:= 4",
+            "'Potion.Keys':assigned(#{}, <<\"x\">>) =:= 8",
+            "'Potion.Keys':field(<<\"k\">>) =:= 8",
+            "'Potion.Keys':sure(#{<<\"tea\">> => 3}) =:= 7",
+            "'Potion.Keys':bump(#{<<\"tea\">> => 3}, <<\"tea\">>) =:= 4",
+            "try 'Potion.Keys':bump(#{}, <<\"tea\">>) of _ -> false catch error:{badkey, <<\"tea\">>} -> true end",
+            "'Potion.Keys':deep(#{<<\"a\">> => #{<<\"k\">> => 1}, <<\"b\">> => #{<<\"k\">> => 2}}, <<\"k\">>) =:= 4",
+            "'Potion.Keys':apart(#{tea => 1, milk => 2}) =:= 5",
+            "'Potion.Keys':apart(#{tea => 1}) =:= 1",
+            "'Potion.Keys':loop(#{<<\"tea\">> => 3}, [<<\"tea\">>, <<\"x\">>]) =:= 3",
+            "'Potion.Keys':comp(#{<<\"tea\">> => 3}, [<<\"tea\">>, <<\"x\">>]) =:= [3]",
+            "'Potion.Keys':computed(#{<<\"tea\">> => 3}) =:= 3",
+            "'Potion.Keys':arm(#{milk => 2}) =:= 4",
+            "'Potion.Keys':piped(#{<<\"tea\">> => 3}) =:= <<\"3\">>",
+            "'Potion.Keys':lambda(#{<<\"tea\">> => 3}, [<<\"tea\">>]) =:= [6]",
+            "'Potion.Keys':methods() =:= {3, 3, 3, #{tea => 3}, 5}",
+            "'Potion.Keys':guard(#{<<\"tea\">> => 3}, <<\"tea\">>) =:= 3",
+        ],
+    );
+}
+
+#[test]
+fn map_key_errors() {
+    let module = |body: &str| {
+        format!(
+            "struct U(n: int); module M {{ function next(): string -> \"a\";\n\
+             export function f(m: map<string, int>, a: map<atom, int>, k: string, j: string): int {{\n{body}\n}} export function g(): string -> next(); }}"
+        )
+    };
+    let read = |r: &str| format!("nothing here says that the map has this key, and `{r}` raises `badkey` without it: check with `Map.has_key(");
+    let apart = "nothing here says that the map has this key, and this pattern raises `badkey` without it: ".to_string();
+    let nothing = "`unchecked` goes before a map read, `unchecked m[key]`".to_string();
+    let mut wrong = Vec::new();
+    for (body, want) in [
+        ("return m[k];", read("m[k]") + "m, k)`, use a default, `Map.get(m, k) ?? ...`, or write `unchecked m[k]` if you are sure"),
+        ("return a.tea;", read("a.tea") + "a, #tea)`"),
+        ("return m[next()];", read("m[next()]")),
+        ("m[k] += 1; return 1;", read("m[k]")),
+        ("m[k] ??= 1; return 1;", read("m[k]")),
+        ("const {tea} = a; return tea;", apart.clone() + "write `let {tea} = unchecked a;` if you are sure, or add `else { ... }`"),
+        ("const {tea} = {milk: 1}; return tea;", apart.clone()),
+        ("const [{tea}, ..._] = [a]; return tea;", apart.clone()),
+        // What was known ends when the map or the key is assigned.
+        ("if (Map.has_key(m, k)) { m = {}; return m[k]; } return 0;", read("m[k]")),
+        ("let i = k; if (Map.has_key(m, i)) { i = j; return m[i]; } return 0;", read("m[i]")),
+        ("let s = 0; m[k] = 1; for (const x in [1]) { s += m[k] + x; m = {}; } return s;", read("m[k]")),
+        // Only what the condition says.
+        ("if (Map.has_key(m, k)) { return m[j]; } return 0;", read("m[j]")),
+        ("if (Map.has_key(m, k) || j == \"x\") { return m[k]; } return 0;", read("m[k]")),
+        ("if (Map.has_key(m, k)) { m[k] = 1; } return m[k];", read("m[k]")),
+        ("return match (k) { x if m[x] > 1 -> 1, _ -> 0 };", read("m[x]")),
+        // Reads that may not run tell nothing.
+        ("const b = Map.has_key(m, k) && unchecked m[j] > 1; return b ? 0 : m[j];", read("m[j]")),
+        ("const f = () => unchecked m[j]; return f() + m[j];", read("m[j]")),
+        // `unchecked` is for a read.
+        ("return unchecked (m[\"a\"] + 1);", read("m[\"a\"]")),
+        ("const s = unchecked k; return 1;", nothing.clone()),
+        ("const c = unchecked m; return 1;", nothing.clone()),
+        ("const s = unchecked next(); return 1;", nothing),
+        ("unchecked m[k] = 1; return 1;", "this assignment reads no key, it sets one: leave out `unchecked`".to_string()),
+        ("let u = U(1); unchecked u.n += 1; return u.n;", "`unchecked` goes before a map read, `unchecked m[key]`".to_string()),
+        ("const {tea} = unchecked a else { return 0; }; return tea;", "this pattern may fail to match, as when a key is missing: leave out `unchecked`".to_string()),
+    ] {
+        let message = compile_error(&[("M.potion", &module(body))], &potion::Options::default());
+        if !message.contains(&want) {
+            wrong.push(format!("{body}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let message = compile_error(&[("M.potion", "module M { export function f({tea}: map<atom, int>): int { return tea; } }")], &potion::Options::default());
+    assert!(message.contains(&(apart + "take it apart in the body")), "{message}");
+}
+
 #[test]
 fn narrowing_errors() {
     let module = |body: &str| {
@@ -16137,8 +16230,8 @@ fn narrowing_errors() {
     let mut wrong = Vec::new();
     for (body, want) in [
         // What was known ends where it may change.
-        ("if (m[key] == #none) { return; } m[\"tea\"] = #none; const x = m[key] + 1;", wide),
-        ("let k = key; if (m[k] == #none) { return; } k = \"b\"; const x = m[k] + 1;", wide),
+        ("if (unchecked m[key] == #none) { return; } m[\"tea\"] = #none; const x = m[key] + 1;", wide),
+        ("let k = key; if (unchecked m[k] == #none) { return; } k = \"b\"; const x = unchecked m[k] + 1;", wide),
         ("if (u.n == #none) { return; } u = User(\"a\"); const x = u.n + 1;", wide),
         ("if (p == #none) { return; } p = next(); const x = p + 1;", wide),
         ("let x: int | #none = 1; while (yes()) { const y = x + 1; x = #none; }", wide),

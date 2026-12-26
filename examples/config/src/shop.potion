@@ -16,7 +16,7 @@ module Shop {
 
     // `(currency, db_url, pool_size, logger level)`.
     export function settings(): (string | int | atom, string | int | atom, string | int | atom, atom) {
-        return (setting(#currency), setting(#db_url), setting(#pool_size), logger.get_primary_config()[#level]);
+        return (setting(#currency), setting(#db_url), setting(#pool_size), unchecked logger.get_primary_config()[#level]);
     }
 }
 

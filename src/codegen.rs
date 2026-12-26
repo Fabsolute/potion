@@ -5039,6 +5039,7 @@ impl FnGen {
         let l = e.span.line;
         match &e.kind {
             ExprKind::TypeArgs(inner, _) => self.expr(inner, env),
+            ExprKind::Unchecked(inner, _) => self.expr(inner, env),
             // case Value of Tmp -> case <Tmp is a T> of true -> {ok, Tmp};
             //   false -> {error, <<"...">>} end end
             ExprKind::IsType(inner, ty) => {

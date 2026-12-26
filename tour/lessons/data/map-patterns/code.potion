@@ -1,5 +1,8 @@
 module Main {
-    function total({tea, coffee}: map<atom, int>): int {
+    function total(menu: map<atom, int>): int {
+        const {tea, coffee} = menu else {
+            return 0;
+        };
         return tea + coffee;
     }
 

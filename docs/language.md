@@ -296,17 +296,25 @@ module Maps {
     }
 
     export function read(): int {
-        const s = stock();
+        const s = {tea: 12, coffee: 7};
         return s.tea + s[#coffee];            // `s.tea` is `s[#tea]`
     }
 
     export function price(name: string): float {
-        return prices()[name];                // raises {badkey, Name} if missing
+        const all = prices();
+        if (!Map.has_key(all, name)) {
+            return 0;
+        }
+        return all[name];                     // the key is known to be there
+    }
+
+    export function sure(name: string): float {
+        return unchecked prices()[name];      // raises {badkey, Name} if missing
     }
 
     export function restock(item: atom, amount: int): map<atom, int> {
         const s = stock();
-        return {...s, [item]: s[item] + amount, cake: 1};   // add or replace keys
+        return {...s, [item]: unchecked s[item] + amount, cake: 1};   // add or replace keys
     }
 
     export function merged(): map<atom, int> {
@@ -314,7 +322,7 @@ module Maps {
     }
 
     export function take_apart(): int {
-        const {tea, coffee: c} = stock();       // other keys may exist
+        const {tea, coffee: c} = unchecked stock();   // other keys may exist
         return tea + c;
     }
 
@@ -344,8 +352,8 @@ module Maps {
   `let m: map<string, int> = {};`.
 - Reading: `m[key]` for any key type, `m.tea` as short for `m[#tea]`
   (only on maps with atom keys). Reads chain: `shop.minimum.tea`,
-  `m["a"]["b"]`. A missing key raises `{badkey, Key}`, like Erlang's
-  `maps:get/2`.
+  `m["a"]["b"]`. The key must be known to be there, or the read is marked
+  `unchecked`: see [Keys that are there](#keys-that-are-there).
 - `m[key] = value;` (also `m.tea = 1;`, `m[key] += 1;`) puts into `m` a
   copy with that key added or replaced, as `m = {...m, [key]: value};`
   does; other holders of the old map keep it. See
@@ -358,12 +366,73 @@ module Maps {
   value of `#tea`, `coffee: c` binds `c`. Keys are written as in literals
   (`{"tea": t}`, `{[key]: v}`), values can be further patterns
   (`{minimum: {tea}}`, `{pair: (a, b)}`), and the map may have other keys.
-  A missing key raises `{badkey, Key}`.
+  It reads the keys, so they must be known to be there, too; `= unchecked
+  m;` skips that check, and `else { ... }` says what happens without them.
 - Numbers convert to `float` where a `float` is expected, also for keys:
   in a `map<float, V>`, `{1: x}` and `m[1]` use the key `1.0`. Erlang maps
   tell `1` and `1.0` apart, and so do Potion's types.
 - Other map operations (size, keys, removing a key, iterating) go through
   Erlang's or Elixir's map functions with [extern](interop.md).
+
+### Keys that are there
+
+`m[key]` compiles only where the key is known to be in the map:
+
+```potion
+module Keys {
+    export function price(m: map<string, int>, name: string): int {
+        if (!Map.has_key(m, name)) {
+            return 0;
+        }
+        return m[name];
+    }
+
+    export function add(m: map<string, int>, name: string): map<string, int> {
+        m["total"] = 0;
+        m["total"] += 1;                      // just assigned
+        unchecked m[name] += 1;               // raises badkey if missing
+        return m;
+    }
+
+    export function other(m: map<string, int>): int {
+        const n = unchecked m["tea"] + 1;     // (unchecked m["tea"]) + 1
+        return n + m["tea"] + (Map.get(m, "milk") ?? 0);
+    }
+}
+```
+
+- What makes a key known: `Map.has_key(m, key)` in a condition, wherever a
+  check [narrows](#narrowing) a type (`if`, `c ? a : b`, `&&`, `||`,
+  `while`, a guard, the `if` of a comprehension); `m[key] = value;`; a map
+  written out with the key, `const m = {"tea": 3};` (also `{...m, milk: 1}`
+  and a copy of such a map); a pattern with the key; and an earlier
+  statement's `unchecked m[key]`, which would have raised.
+- It ends when `m` or `key` is assigned. `m[other] = 3;` ends nothing, as an
+  assignment takes no key away. In a loop that assigns `m` or `key`, a round
+  starts without it.
+- The map is a variable, a field or a key (`order.lines["tea"]`), and the key
+  a literal or a variable. What a call gives is read with `unchecked`, or put
+  into a variable first.
+- `m.tea`, `m[key] += 1;`, `m[key] ??= 1;` and `let {tea} = m;` read keys and
+  follow the same rule. A pattern that may fail does not: in a `match`, in
+  `let ... else` or in the head of a `for`, a map without the key does not
+  fit. A parameter of a function without clauses cannot be a map pattern:
+  take the map apart in the body.
+- `unchecked m[key]` reads without the check, and raises `{badkey, Key}` if
+  the key is missing, like Erlang's `maps:get/2`. It covers the path of keys
+  and fields after it (`unchecked shop["a"].stock[k]`) and nothing else:
+  `unchecked m[key] + 1` is `(unchecked m[key]) + 1`. Before an assignment it
+  is about the keys that are read: `unchecked m[key] += 1;`.
+- `Map.get(m, key) ?? 0` gives a default instead.
+
+```potion
+// error: nothing here says that the map has this key
+module Wrong {
+    export function price(m: map<string, int>, name: string): int {
+        return m[name];
+    }
+}
+```
 
 ## Union types
 
@@ -706,7 +775,7 @@ module Matching {
   with a guard does not count as covering its pattern. Numbers, strings and
   maps need a `_` (or a name) to be covered. An arm that can never run
   (earlier arms match everything it matches) is an error too.
-- Guards may compare, compute and read map keys (`if m.tea > 1`). The BEAM
+- Guards may compare, compute and read map keys (`if unchecked m.tea > 1`). The BEAM
   runs guards without side effects, so the only functions they can call are
   these lib functions, which become the matching BEAM guard functions with
   the same result: `List.length`, `Map.size`, `Map.has_key`, `Int.abs`,
@@ -838,6 +907,9 @@ module Wrong {
     }
 }
 ```
+
+A check with `Map.has_key` tells in the same places that a key is there: see
+[Keys that are there](#keys-that-are-there).
 
 Example: [examples/Narrowing.potion](../examples/Narrowing.potion).
 
@@ -2531,8 +2603,9 @@ module Statements {
   and a lambda reading the variable needs `user as const`. It must start
   at a variable: `find(1).age = 5;` is an error.
 - On a map, `=` adds or replaces the key; `+=`, `++` and the others read it
-  first, so a missing key raises `{badkey, Key}`, and so does a missing key
-  in the middle of a path (`m["a"]["b"] = 1;` when `m` has no `"a"`).
+  first, so the key must be [known to be there](#keys-that-are-there), and
+  so must the keys in the middle of a path (`"a"` in `m["a"]["b"] = 1;`);
+  `unchecked m[key] += 1;` raises `{badkey, Key}` if it is missing.
 - Keys and the right side are computed once, left to right:
   `m[next()] += cost();` calls `next` once.
 - A warning when the changed copy is certainly lost, because nothing reads
@@ -2888,8 +2961,8 @@ module Settings {
   | `int \| #none` | `5` as it is | `#none` |
 
 - `false`, `0`, `""` and `[]` are values. When `b` could never run, it is a
-  compile error. So is `m["tea"] ?? 0`: a missing key raises `badkey`, and
-  `Map.get(m, "tea") ?? 0` is what to write.
+  compile error. So is `m["tea"] ?? 0` for a key that may be missing:
+  write `Map.get(m, "tea") ?? 0`.
 - `b` may be `raise "..."`: `find_user(id) ?? raise "no such user"`. It
   cannot be a `return` (use `let ... else`), and a `?` that unwraps cannot
   be in it, only in `a`.

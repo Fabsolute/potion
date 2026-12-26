@@ -17,9 +17,11 @@ module Inventory {
     }
 
     // `{...m, key: value}` adds a key or replaces its value; later entries win.
+    // Nothing here says that `item` is a key of the map, so the read says
+    // `unchecked`: it raises `badkey` for an item we do not sell.
     export function restock(item: atom, amount: int): map<atom, int> {
         const current = stock();
-        return {...current, [item]: current[item] + amount};
+        return {...current, [item]: unchecked current[item] + amount};
     }
 
     // `{...a, ...b}` merges two maps.
@@ -28,32 +30,34 @@ module Inventory {
     }
 
     // Maps are taken apart like tuples: `{tea}` binds `tea` to the value of
-    // `#tea`, `coffee: c` binds it to `c`. Other keys may exist.
+    // `#tea`, `coffee: c` binds it to `c`. Other keys may exist. (`unchecked`:
+    // the type of `stock()` does not say which keys it has.)
     export function counts(): (int, int) {
-        const {tea, coffee: c} = stock();
+        const {tea, coffee: c} = unchecked stock();
         return (tea, c);
     }
 
     export function minimum_for_tea(): int {
-        const {minimum: {tea}} = shop();
+        const {minimum: {tea}} = unchecked shop();
         return tea;
     }
 
     // Three ways to read: `m.tea` and `m[#tea]` for atom keys, `m[key]` for any key.
+    // The keys must be known to be there, as those of this literal are.
     export function tea_and_coffee(): int {
-        const s = stock();
+        const s = {tea: 12, coffee: 7, cake: 0};
         return s.tea + s[#coffee];
     }
 
     export function price(name: string): float {
-        return prices()[name];
+        return unchecked prices()[name];
     }
 
     // A tuple, taken apart with `let (...) = ...;` (`_` skips an element).
     // On the BEAM it is an ordinary tuple: `{tea, 2, 6.0}`.
     export function order(item: atom, count: int): (atom, int, float) {
         const p = prices();
-        if (item == #tea) {
+        if (item == #tea && Map.has_key(p, "tea")) {
             return (#tea, count, p["tea"] * count);
         }
         return (item, count, 0);
@@ -73,7 +77,7 @@ module Inventory {
     }
 
     export function tea_minimum(): int {
-        return shop().minimum.tea;
+        return unchecked shop().minimum.tea;
     }
 
     // Maps and tuples compare by value.
@@ -81,9 +85,9 @@ module Inventory {
         return order(#tea, 2) == (#tea, 2, 6.0) && stock() != {};
     }
 
-    // A missing key raises `{badkey, Key}`, like Erlang's maps:get/2.
+    // A missing key raises `{badkey, Key}` in an `unchecked` read, like Erlang's maps:get/2.
     export function missing(): int {
-        return stock()[#milk];
+        return unchecked stock()[#milk];
     }
 
     // Erlang's own map functions through `extern`; results are checked.
@@ -102,8 +106,8 @@ module Inventory {
     }
 
     export function stock_total(): int {
-        const s = stock();
-        return total([s.tea, s.coffee, ...[s.cake]]);
+        const {tea, coffee, cake} = unchecked stock();
+        return total([tea, coffee, ...[cake]]);
     }
 
     // `let [a, b] = xs;` needs exactly two elements; any other length raises
