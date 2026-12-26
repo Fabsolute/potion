@@ -7268,3 +7268,56 @@ module K {
               (match_arm
                 (identifier)
                 (integer)))))))))
+
+================================================================================
+Interface defaults and tagged structs
+================================================================================
+
+interface Tagged<Tag, Key = #type> for T {}
+
+struct Say(text: string): Json.Tagged<#say>;
+struct Leaf(n: int): Json.Tagged<#leaf, #kind>;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (type_parameters
+      (identifier)
+      (default_type_parameter
+        (identifier)
+        (type
+          (atom))))
+    (identifier)
+    (interface_body))
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (type
+      (generic_type
+        (qualified_type
+          (identifier)
+          (identifier))
+        (type
+          (atom)))))
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (type
+      (generic_type
+        (qualified_type
+          (identifier)
+          (identifier))
+        (type
+          (atom))
+        (type
+          (atom))))))
