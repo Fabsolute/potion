@@ -9,9 +9,10 @@ extern elixir module ThousandIsland {
 }
 
 extern elixir module Plug.Conn as PlugConn {
-    struct Conn(method: string, path_info: list<string>, query_string: string, req_headers: list<(string, string)>);
+    struct Conn(method: string, path_info: list<string>, query_string: string, host: string, port: int, req_headers: list<(string, string)>);
     unchecked function read_body(conn: Conn, options: [length: int]): (#ok, string, Conn) | (#more, string, Conn) | (#error, unknown);
     unchecked function merge_resp_headers(conn: Conn, headers: map<string, string>): Conn;
+    unchecked function prepend_resp_headers(conn: Conn, headers: list<(string, string)>): Conn;
     unchecked function send_resp(conn: Conn, status: int, body: string): Conn;
 }
 
@@ -24,13 +25,21 @@ extern elixir module URI {
 /// (`WebServer(port: 4000, handler: Api.handler()) as Web;`), or on its
 /// own, `WebServer.start(port: 4000, handler: ...)`.
 ///
+/// A request that may change something (not `GET`, `HEAD` or `OPTIONS`) and
+/// that a page of another site sent, with the visitor's cookies or as a
+/// form, is a 403, which the handler does not see. `origins` are other
+/// sites that may send them: `["https://pay.example"]`.
+///
+/// `secure_cookies: false` lets browsers keep the cookies over plain HTTP,
+/// for trying a site without HTTPS; never set it for a site in use.
+///
 /// A body over 8 MB is a 413, and a `raise` in the handler a 500, which
 /// Bandit logs.
-extern server WebServer(port: int = 4000, handler: Http.Handler) {
+extern server WebServer(port: int = 4000, handler: Http.Handler, origins: list<string> = [], secure_cookies: bool = true) {
     function start(state: WebServer, name: atom): Result<pid<void>, unknown> {
-        const handler = state.handler;
+        const web = state;
         return Bandit.start_link([
-            plug: (conn: Conn, options: unknown): Conn => call(handler, conn),
+            plug: (conn: Conn, options: unknown): Conn => call(web, conn),
             port: state.port,
             display_plug: #"Elixir.Web",
             startup_log: #info,
@@ -47,15 +56,15 @@ extern server WebServer(port: int = 4000, handler: Http.Handler) {
     }
 
     // Each request: its body read, then the handler's reply sent.
-    function call(handler: Http.Handler, conn: Conn): Conn {
+    function call(web: WebServer, conn: Conn): Conn {
         return match (PlugConn.read_body(conn, [length: 8_000_000])) {
-            (#ok, body, read) -> answer(handler, read, body),
-            (#more, _, read) -> send(read, Http.response(Http.error(413, "the body is larger than 8 MB"))),
+            (#ok, body, read) -> answer(web, read, body),
+            (#more, _, read) -> send(web, read, Http.response(Http.error(413, "the body is larger than 8 MB"))),
             (#error, _) -> raise "the body could not be read",
         };
     }
 
-    function answer(handler: Http.Handler, conn: Conn, body: string): Conn {
+    function answer(web: WebServer, conn: Conn, body: string): Conn {
         const req = Request(
             method: conn.method,
             path: conn.path_info,
@@ -63,26 +72,69 @@ extern server WebServer(port: int = 4000, handler: Http.Handler) {
             headers: headers(conn.req_headers, {}),
             body: body
         );
-        return send(conn, Http.response(handler(req)));
+        if (from_another_site(web, conn, req)) {
+            return send(web, conn, Http.response(Http.error(403, "this request came from another site")));
+        }
+        const handler = web.handler;
+        return send(web, conn, Http.response(handler(req)));
     }
 
-    // Plug gives header names in lower case; a name given twice has its
-    // values joined.
-    function headers(pairs: list<(string, string)>, acc: map<string, string>): map<string, string> {
-        return match (pairs) {
-            [] -> acc,
-            [(name, value), ...rest] -> headers(rest, {...acc, [name]: joined(Map.get(acc, name), value)}),
+    // Whether a page of another origin sent this request, which may change
+    // something, with the visitor's cookies or as a form.
+    function from_another_site(web: WebServer, conn: Conn, req: Request): bool {
+        if (List.contains(["GET", "HEAD", "OPTIONS"], req.method)) {
+            return false;
+        }
+        const type = String.lower(Http.header(req, "content-type") ?? "");
+        const kind = String.trim(List.first(String.split(type, ";")) ?? "");
+        // What a form can send: a script needs `cors` for any other type.
+        const form = List.contains(["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"], kind);
+        if (!form && Http.header(req, "cookie") == #none) {
+            return false;
+        }
+        const Ok(origin) = Http.header(req, "origin") else {
+            const site = Http.header(req, "sec-fetch-site") ?? "none";
+            return site != "same-origin" && site != "none";
+        };
+        if (List.contains(web.origins, origin)) {
+            return false;
+        }
+        return match (Http.header(req, "sec-fetch-site")) {
+            Ok("same-origin") | Ok("none") -> false,
+            Ok(_) -> true,
+            #none -> {
+                // (HTTP/2 has no `host` header.)
+                const port = conn.port == 80 || conn.port == 443 ? "" : ":${conn.port}";
+                const host = Http.header(req, "host") ?? "${conn.host}${port}";
+                return origin != "http://${host}" && origin != "https://${host}";
+            },
         };
     }
 
-    function joined(before: Option<string>, value: string): string {
+    // Plug gives header names in lower case; a name given twice has its
+    // values joined (cookies with `; `, as in one header).
+    function headers(pairs: list<(string, string)>, acc: map<string, string>): map<string, string> {
+        return match (pairs) {
+            [] -> acc,
+            [(name, value), ...rest] -> headers(rest, {...acc, [name]: joined(Map.get(acc, name), name == "cookie" ? "; " : ", ", value)}),
+        };
+    }
+
+    function joined(before: Option<string>, between: string, value: string): string {
         return match (before) {
-            Ok(text) -> "${text}, ${value}",
+            Ok(text) -> "${text}${between}${value}",
             #none -> value,
         };
     }
 
-    function send(conn: Conn, r: Response): Conn {
-        return PlugConn.send_resp(PlugConn.merge_resp_headers(conn, r.headers), r.status, r.body);
+    // A browser takes `same_site: #none` only with `secure`.
+    function plain(c: Cookie): Cookie {
+        return {...c, secure: false, same_site: c.same_site == #none ? #lax : c.same_site};
+    }
+
+    function send(web: WebServer, conn: Conn, r: Response): Conn {
+        const cookies = [c in r.cookies -> ("set-cookie", (web.secure_cookies ? c : plain(c)).header())];
+        const marked = PlugConn.prepend_resp_headers(PlugConn.merge_resp_headers(conn, r.headers), cookies);
+        return PlugConn.send_resp(marked, r.status, r.body);
     }
 }

@@ -12,12 +12,25 @@ extern module erlang {
 /// path's segments (`/orders/12` is `["orders", "12"]`), the query string's
 /// values by name (the last of a name given twice), the headers by their
 /// names in lower case (a header given twice has its values joined with
-/// `", "`), and the body.
+/// `", "`, `cookie` with `"; "`), and the body.
 struct Request(method: string, path: list<string>, query: map<string, string>, headers: map<string, string>, body: string);
 
-/// What the server sends back: the status, the body and the headers (names
-/// in lower case).
-struct Response(status: int, body: string, headers: map<string, string>);
+/// What the server sends back: the status, the body, the headers (names in
+/// lower case) and the cookies to set. Middleware that changes one of them
+/// keeps the others: `{...r, headers: {...r.headers, "x-robot": "no"}}`.
+struct Response(status: int, body: string, headers: map<string, string>, cookies: list<Cookie> = []) {
+    /// The response, which also sets a cookie (instead of an earlier one of
+    /// that name, path and domain).
+    export function with_cookie(r: Response, cookie: Cookie): Response {
+        const others = [c in r.cookies if (c.name, c.path, c.domain) != (cookie.name, cookie.path, cookie.domain) -> c];
+        return {...r, cookies: [...others, cookie]};
+    }
+
+    /// The response, which also removes a cookie from the browser.
+    export function without_cookie(r: Response, name: string, path: string = "/", domain: Option<string> = #none): Response {
+        return r.with_cookie(Cookie(name, "", max_age: Ok(Duration()), path: path, domain: domain));
+    }
+}
 
 /// A request that cannot be answered as it should: sent as its status, with
 /// `{"error": message}` as the body.
@@ -155,6 +168,9 @@ module Http {
         return Map.get(req.headers, String.lower(name));
     }
 
+    /// A cookie the request brings, by its name.
+    export function cookie(req: Request, name: string): Option<string> -> Cookie.find(header(req, "cookie") ?? "", name);
+
     /// The response a reply makes: an error is `{"error": message}`.
     export function response(reply: Reply): Response {
         return match (reply) {
@@ -190,7 +206,7 @@ module Http {
                 return Response(204, "", allow);
             }
             const r = response(handler(req));
-            return Response(r.status, r.body, {...r.headers, ...allow});
+            return {...r, headers: {...r.headers, ...allow}};
         };
     }
 }

@@ -18,6 +18,10 @@ module SiteTest {
         assert has(send(get(["orders"])), "No orders yet.");
         const made = send(post(["orders"], "item=%3Ctea%3E+%26+cake&quantity=2&size=large&gift=on&note="));
         assert (made.status, made.headers) == (303, {"location": "/orders/1"});
+        const [cookie] = made.cookies;
+        assert (cookie.name, cookie.value) == ("size", "large");
+        const next = send({...get(["orders", "new"]), headers: {"cookie": "size=large"}});
+        assert has(next, "<option value=\"large\" selected>large</option>");
         const page = send(get(["orders", "1"]));
         assert page.headers == {"content-type": "text/html; charset=utf-8"};
         assert has(page, "<p>2 × &lt;tea&gt; &amp; cake, large, a gift</p>");

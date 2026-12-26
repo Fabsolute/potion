@@ -6,4 +6,4 @@ When something does not fit, the `Error` holds a `Form`: the texts as they were 
 
 What a type cannot say, you check yourself and add with `with_error`.
 
-Two things are not there yet: uploaded files are not read, and nothing checks that a form came from your own site. So do not rely on a login cookie alone for forms that change something.
+The web server refuses a form that a page of another site sent, with a 403. Uploaded files are not read yet.

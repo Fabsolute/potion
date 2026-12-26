@@ -107,7 +107,7 @@ a route is exported; the compiler checks that it fits the route: its
   name (`map<string, string>`, the last of a repeated name), the headers by
   their names in lower case (repeated ones joined with `", "`), and the body,
   read whole before the handler.
-- `Response(status, body, headers)`.
+- `Response(status, body, headers, cookies: [])`: see [cookies](#cookies).
 - `Form(fields, errors)`: see [pages and forms](#pages-and-forms).
 - `HttpError(status, message)`: sent as its status with `{"error":
   message}`.
@@ -127,6 +127,7 @@ a route is exported; the compiler checks that it fits the route: its
 - `Http.not_found("no order 12")`, `Http.error(409, "closed")`: errors, as a
   reply or as a `Result`'s error.
 - `Http.header(req, "Authorization")`: a header by its name in any case.
+- `Http.cookie(req, "theme")`: a [cookie](#cookies) the browser sent.
 - `Http.response(reply)`: the response a reply makes.
 
 ## Middleware
@@ -137,6 +138,9 @@ Middleware takes a handler and gives one, so it is piped on:
 - `Http.logged(handler)` logs each request's method, path, status and time.
 - `Http.cors(handler, origin)` puts the `access-control-allow-*` headers on
   every reply and answers a browser's `OPTIONS` with a 204.
+
+Your own middleware changes a response with `{...r, headers: {...r.headers,
+"x-robots-tag": "noindex"}}`, which keeps the rest of it, cookies included.
 
 Who sends a request comes from a function the program calls, such as
 `Auth.user(req)?` in the example: a `Result<User, HttpError>` with a 401.
@@ -210,12 +214,77 @@ HttpError): Html` makes, and any other client the JSON. Put it before
 `Http.logged()`. It does not see a `raise` or the 413 of a body that is too
 large.
 
+## Cookies
+
+```potion
+use Web;
+
+struct Cart(items: list<int> = []);
+
+module Shop {
+    function cart(): SealedCookie<Cart> -> SealedCookie<Cart>("cart", [Env.require("COOKIE_SECRET")]);
+
+    export function add(req: Request, item: int): Http.Reply {
+        const old = cart().read(req) ?? Cart();
+        const theme = Http.cookie(req, "theme") ?? "light";
+        return Http.redirect("/cart?theme=${theme}")
+            .with_cookie(cart().cookie({...old, items: [item, ...old.items]}))
+            .with_cookie(Cookie("seen", "yes", max_age: Ok(Duration(days: 365))));
+    }
+
+    export function clear(req: Request): Http.Reply -> Http.redirect("/cart").without_cookie("cart");
+}
+```
+
+- `Http.cookie(req, name)` is an `Option<string>`. Any text can be a value: it
+  is percent-encoded in the header. Whoever uses the browser can read and
+  change it, so do not trust it.
+- `Cookie(name, value, max_age, path: "/", domain, http_only: true, secure:
+  true, same_site: #lax)`: without `max_age` the browser forgets it when it is
+  closed. `http_only` hides it from the page's scripts, `secure` sends it over
+  HTTPS only, `same_site` (`#lax`, `#strict`, `#none`) says whether it goes
+  along from other sites. A cookie that a browser would drop without a word
+  raises: a name with a space, more than 4096 bytes, `#none` without `secure`.
+- `without_cookie(name)` removes one; give it the `path` and `domain` it was
+  set with, if any.
+- `SealedCookie<T>(name, secrets, max_age: Duration(days: 14))` keeps a value
+  that nobody can read or change in the browser (AES-256-GCM). `.read(req)` is
+  `#none` for a cookie that is missing, changed, too old or not a `T`. Make a
+  secret with `openssl rand -base64 32`. To change it, put the new one in front
+  of the old one in the list, and take the old one out after `max_age`.
+- A sealed cookie cannot be taken back before it is too old, even if the
+  visitor sends a copy of an older one: do not keep there what may be used
+  only once.
+- Browsers keep `secure` cookies of `http://localhost`, except Safari: use
+  `WebServer(..., secure_cookies: false)` to try a site there, and on any
+  other address without HTTPS. Never in production.
+
+## Requests from other sites
+
+A page of another site can have a visitor's browser send a form to yours. The
+server answers it with a 403 before the handler runs: any request but `GET`,
+`HEAD` and `OPTIONS` that brings cookies or is of a type that forms send, and
+whose `Sec-Fetch-Site` or `Origin` header names another site. There is nothing
+to add to the forms.
+
+- `GET` is let through, so a `GET` must not change anything.
+- Another subdomain is another site.
+- `WebServer(..., origins: ["https://pay.example"])` lets a site send them.
+- A request without these headers passes: it is from a program, not from a
+  page in a browser.
+- JSON without cookies, as with a token in `authorization`, is not refused;
+  what scripts of other sites may read is for `Http.cors`.
+- `error_pages` and `cors` do not see this 403.
+
+## The example site
+
 The whole site, with its tests, is in [site](site): `cd site && potion
 start`, then open `http://localhost:4000/orders`.
 
 ## The server
 
-`WebServer(port: int = 4000, handler: Http.Handler)` is an extern server:
+`WebServer(port: int = 4000, handler: Http.Handler, origins: list<string> =
+[], secure_cookies: bool = true)` is an extern server:
 Bandit's process is the supervisor's child, registered under its path
 (`App.Web`), and started again on its port when it ends. On its own,
 `WebServer.start(port: 0, handler: h)` starts one linked to the caller,
@@ -224,9 +293,7 @@ system chose for port `0`.
 
 - A body over 8 MB (8,000,000 bytes) is a 413.
 - A `raise` in a handler is a 500, which Bandit logs.
-- Not yet: WebSockets, cookies and sessions, static files, a check that a
-  form was sent from the site itself (another site's page can send one too),
-  streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
+- Not yet: WebSockets, login sessions, static files, streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
   `cors` does not mark it.
 
 ## Tests

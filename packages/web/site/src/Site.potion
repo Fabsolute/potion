@@ -10,7 +10,11 @@ struct Orders(store: server<Store>) {
     export function index(c: Orders, req: Request): Http.Reply -> Http.html(Pages.orders(c.store.all()));
 
     @Http.get("/orders/new")
-    export function form(c: Orders, req: Request): Http.Reply -> Http.html(Pages.new_order());
+    export function form(c: Orders, req: Request): Http.Reply {
+        // The size chosen last time, from a cookie.
+        const size = Http.cookie(req, "size") ?? "small";
+        return Http.html(Pages.new_order(Form({"size": [size]})));
+    }
 
     @Http.post("/orders")
     export function create(c: Orders, req: Request): Http.Reply {
@@ -18,7 +22,8 @@ struct Orders(store: server<Store>) {
             Ok(input) if input.quantity < 1 -> wrong(Form.of(req).with_error("quantity", "must be at least 1")),
             Ok(input) -> {
                 const order = c.store.add(input);
-                return Http.redirect("/orders/${order.id}");
+                return Http.redirect("/orders/${order.id}")
+                    .with_cookie(Cookie("size", Atom.to_string(input.size), max_age: Ok(Duration(days: 365))));
             },
             Error(form) -> wrong(form),
         };
@@ -55,5 +60,7 @@ module Site {
 
 supervisor App {
     Store();
-    WebServer(port: Site.port(), handler: Site.handler(Store)) as Web;
+    // `INSECURE_COOKIES=1` is for Safari, which keeps no `secure` cookie of
+    // http://localhost.
+    WebServer(port: Site.port(), handler: Site.handler(Store), secure_cookies: Env.get("INSECURE_COOKIES") == #none) as Web;
 }

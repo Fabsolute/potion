@@ -1,0 +1,73 @@
+namespace Web;
+
+extern module uri_string {
+    unchecked function quote(text: string): string;
+    unchecked function percent_decode(text: string): string | (#error, atom, unknown);
+}
+
+/// A cookie to set in the browser: `Cookie("theme", "dark")`. Its value may
+/// be any text (it is sent percent-encoded, and `Http.cookie` decodes it).
+/// Without a `max_age` the browser keeps it until it is closed.
+///
+/// Scripts of the page do not see it (`http_only`), it is sent over HTTPS
+/// only (`secure`), and not with another site's forms (`same_site: #lax`),
+/// unless said otherwise.
+struct Cookie(
+    name: string,
+    value: string,
+    max_age: Option<Duration> = #none,
+    path: string = "/",
+    domain: Option<string> = #none,
+    http_only: bool = true,
+    secure: bool = true,
+    same_site: #lax | #strict | #none = #lax
+) {
+    /// The `Set-Cookie` header's text. Raises for a cookie that a browser
+    /// would ignore without a word.
+    export function header(c: Cookie): string {
+        const value = uri_string.quote(c.value);
+        if (!Regex.matches(c.name, r"\A[A-Za-z0-9!#$%&'*+.^_`|~-]+\z")) {
+            raise "`${c.name}` cannot be the name of a cookie";
+        }
+        if (String.length(c.name) + String.length(value) > 4096) {
+            raise "the cookie `${c.name}` is larger than 4096 bytes, which browsers do not keep";
+        }
+        if (!Regex.matches(c.path, r"\A/[ -:<-~]*\z") || !Regex.matches(c.domain ?? "", r"\A[A-Za-z0-9.-]*\z")) {
+            raise "the cookie `${c.name}` has a path or domain that is not one";
+        }
+        if (c.same_site == #none && !c.secure) {
+            raise "the cookie `${c.name}` has `same_site: #none`, which needs `secure`";
+        }
+        const age = match (c.max_age) {
+            Ok(d) -> "; Max-Age=${d.to_ms() / 1000}",
+            #none -> "",
+        };
+        const domain = match (c.domain) {
+            Ok(d) -> "; Domain=${d}",
+            #none -> "",
+        };
+        const site = match (c.same_site) {
+            #lax -> "Lax",
+            #strict -> "Strict",
+            #none -> "None",
+        };
+        return "${c.name}=${value}; Path=${c.path}${domain}${age}${c.secure ? "; Secure" : ""}${c.http_only ? "; HttpOnly" : ""}; SameSite=${site}";
+    }
+
+    /// The cookie `name` in the text of a `cookie` header, the first one.
+    export function find(header: string, name: string): Option<string> {
+        for (const pair in String.split(header, ";")) {
+            const [key, ...rest] = String.split(String.trim(pair), "=") else {
+                continue;
+            };
+            if (key == name && rest != []) {
+                const text = String.join(rest, "=");
+                return match (try uri_string.percent_decode(text)) {
+                    Ok((s: string)) -> Ok(s),
+                    _ -> Ok(text),
+                };
+            }
+        }
+        return #none;
+    }
+}
