@@ -8,3 +8,9 @@ licenses = ["Apache-2.0"]
 
 [dependencies]
 bandit = "~> 1.16"
+
+# The table of `SqlSessions`, which its queries are checked against. A
+# program that uses it adds the same table to its own migrations.
+[sql]
+dialect = "postgres"
+schema = "sessions.sql"

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// The package that a program with `use Web;` gets.
 const WEB: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
+/// The package's own schema: the table of `SqlSessions`.
+const WEB_SCHEMA: &str = include_str!("../../packages/web/sessions.sql");
 
 /// The compiler's answer.
 #[derive(Serialize, Deserialize, Default)]
@@ -171,12 +173,18 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
 /// compiler looks for the parts of a declaration on disk.
 fn compile(version: &Version, home: &Path, job: Job) -> Result<Vec<potion::CompileOutput>, potion::FileError> {
     let is = |f: &Path, ending: &str| f.to_string_lossy().ends_with(ending);
-    let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
-    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use Web").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
-        sources.extend(WEB.iter().map(|(f, text)| (PathBuf::from(f), text.to_string())));
-    }
     let mut schema: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".sql")).cloned().collect();
     schema.sort();
+    let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
+    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use Web").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
+        // Compiled as files of the program, the package's queries need its
+        // table in the program's schema: only where `SqlSessions` is used.
+        let sessions = sources.iter().any(|(_, text)| text.contains("SqlSessions"));
+        sources.extend(WEB.iter().filter(|(f, _)| sessions || *f != "Web/SqlSessions.potion").map(|(f, text)| (PathBuf::from(f), text.to_string())));
+        if sessions && !schema.iter().any(|(_, text)| text.contains("create table sessions")) {
+            schema.push((PathBuf::from("Web/sessions.sql"), WEB_SCHEMA.to_string()));
+        }
+    }
     let tests = match job {
         Job::Run if sources.iter().any(|(f, _)| potion::partial::is_test_file(f)) => potion::Tests::Run,
         Job::Run => potion::Tests::Check,

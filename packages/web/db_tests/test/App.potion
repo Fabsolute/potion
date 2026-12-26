@@ -1,0 +1,5 @@
+struct Visit(user_id: int, name: string = "");
+
+supervisor App {
+    Postgres(url: Env.require("DATABASE_URL"), pool_size: 3) as Db;
+}

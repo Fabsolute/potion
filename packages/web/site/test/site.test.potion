@@ -13,12 +13,12 @@ module SiteTest {
     function has(r: Response, part: string): bool -> List.length(String.split(r.body, part)) > 1;
 
     test "an order is made with the form and shown" {
-        const site = Site.handler(Store.start());
+        const site = Site.handler(Store.start(), MemorySessions.start());
         const send = (req: Request): Response -> Http.response(site(req));
         assert has(send(get(["orders"])), "No orders yet.");
         const made = send(post(["orders"], "item=%3Ctea%3E+%26+cake&quantity=2&size=large&gift=on&note="));
         assert (made.status, made.headers) == (303, {"location": "/orders/1"});
-        const [cookie] = made.cookies;
+        const [session, cookie] = made.cookies;
         assert (cookie.name, cookie.value) == ("size", "large");
         const next = send({...get(["orders", "new"]), headers: {"cookie": "size=large"}});
         assert has(next, "<option value=\"large\" selected>large</option>");
@@ -31,8 +31,26 @@ module SiteTest {
         assert has(send(get(["orders"])), "No orders yet.");
     }
 
+    test "a visitor's own orders are marked, until they are forgotten" {
+        const site = Site.handler(Store.start(), MemorySessions.start());
+        const send = (req: Request): Response -> Http.response(site(req));
+        const first = send(post(["orders"], "item=tea&quantity=1"));
+        const [session, _] = first.cookies;
+        const as_visitor = (req: Request): Request -> {...req, headers: {...req.headers, "cookie": "${session.name}=${session.value}"}};
+        // The second goes into the same session: no new cookie of it.
+        const second = send(as_visitor(post(["orders"], "item=cake&quantity=2")));
+        const names = [c in second.cookies -> c.name];
+        assert names == ["size"];
+        const page = send(as_visitor(get(["orders"])));
+        assert has(page, "1 × tea</a> (yours)") && has(page, "2 × cake</a> (yours)") && has(page, "Forget me");
+        assert !has(send(get(["orders"])), "(yours)");
+        const [gone] = send(as_visitor(post(["forget"], ""))).cookies;
+        assert gone.header() == "session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax";
+        assert !has(send(as_visitor(get(["orders"]))), "(yours)");
+    }
+
     test "a form with mistakes is shown again as it was typed" {
-        const site = Site.handler(Store.start());
+        const site = Site.handler(Store.start(), MemorySessions.start());
         const again = Http.response(site(post(["orders"], "item=\"tea\"&quantity=two&size=large&gift=on")));
         assert again.status == 422;
         assert has(again, "value=\"&quot;tea&quot;\"");
@@ -43,7 +61,7 @@ module SiteTest {
     }
 
     test "errors are pages for a browser and JSON for others" {
-        const site = Site.handler(Store.start());
+        const site = Site.handler(Store.start(), MemorySessions.start());
         const page = Http.response(site(get(["orders", "7"])));
         assert page.status == 404 && has(page, "<h1>Error 404</h1>") && has(page, "There is no order 7.");
         const other = Http.response(site(Request("GET", ["orders", "7"], {}, {"accept": "*/*"}, "")));

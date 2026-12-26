@@ -1,0 +1,99 @@
+use Web;
+
+module SessionTest {
+    function with(cookie: string): Request -> Request("GET", [], {}, {"cookie": cookie}, "");
+
+    // The request the browser sends once it has the cookie.
+    function next(c: Cookie): Request -> with("a=1; ${c.name}=${c.value}");
+
+    function memory(max_age: Duration = Duration(days: 14)): Sessions<Visit> -> Sessions<Visit>(MemorySessions.start(), max_age: max_age);
+
+    test "a session starts, changes and ends" {
+        const s = memory();
+        const nobody = with("a=1");
+        assert s.read(nobody) == #none;
+        assert !s.save(nobody, Visit(1));
+        const cookie = s.start(nobody, Visit(7));
+        assert cookie.header() == "session=${cookie.value}; Path=/; Max-Age=1209600; Secure; HttpOnly; SameSite=Lax";
+        assert String.length(cookie.value) == 43;
+        const req = next(cookie);
+        assert s.read(req) == Ok(Visit(7));
+        assert s.save(req, Visit(7, ["tea"]));
+        assert s.read(req) == Ok(Visit(7, ["tea"]));
+        assert s.stop(req).header() == "session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax";
+        assert s.read(req) == #none;
+        assert !s.save(req, Visit(7));
+        assert s.stop(nobody).value == "";
+    }
+
+    test "a new start has a new cookie, and the old one is worth nothing" {
+        const s = memory();
+        const before = s.start(with(""), Visit(0));
+        const after = s.start(next(before), Visit(7));
+        assert before.value != after.value;
+        assert s.read(next(before)) == #none;
+        assert s.read(next(after)) == Ok(Visit(7));
+        // A cookie somebody made up starts nothing.
+        const planted = with("session=planted");
+        assert s.read(planted) == #none;
+        assert s.start(planted, Visit(7)).value != "planted";
+        assert s.read(planted) == #none;
+    }
+
+    test "stop_where ends the sessions it is true for" {
+        const s = memory();
+        const all = [n in [7, 7, 8] -> next(s.start(with(""), Visit(n)))];
+        assert s.stop_where(v -> v.user_id == 7) == 2;
+        const left = [req in all -> s.read(req)];
+        assert left == [#none, #none, Ok(Visit(8))];
+        assert s.stop_where(v -> v.user_id == 7) == 0;
+    }
+
+    test "a session ends after max_age, and is not lengthened by use" {
+        const s = memory(max_age: Duration(ms: 80));
+        const req = next(s.start(with(""), Visit(7)));
+        assert s.read(req) == Ok(Visit(7));
+        sleep(50);
+        assert s.save(req, Visit(8));
+        sleep(50);
+        assert s.read(req) == #none;
+        assert !s.save(req, Visit(9));
+        assert s.stop_where(_ -> true) == 0;
+    }
+
+    test "the store has no cookie, and a value of another type is no session" {
+        const store = MemorySessions.start();
+        const s = Sessions<Visit>(store, cookie: "id");
+        const cookie = s.start(with(""), Visit(7));
+        assert cookie.name == "id";
+        const [(key, value)] = store.all();
+        assert value == "{\"user_id\":7,\"cart\":[]}";
+        assert key != cookie.value;
+        assert s.read(with("id=${key}")) == #none;
+        assert Sessions<list<int>>(store, cookie: "id").read(next(cookie)) == #none;
+    }
+
+    test "sessions in a database" {
+        const s = Sessions<Visit>(SqlSessions(Asked.start()));
+        const cookie = s.start(with(""), Visit(7));
+        const [(insert: string, [_, value, _]), (clean: string, []), ..._] = Asking.asked() else {
+            raise "asked something else";
+        };
+        assert insert == "insert into sessions (key, value, ends) values ($1, $2, $3)";
+        assert clean == "delete from sessions where ends <= now()";
+        assert value == "{\"user_id\":7,\"cart\":[]}";
+        assert s.read(next(cookie)) == Ok(Visit(7));
+        assert s.stop_where(v -> v.user_id == 7) == 1;
+        const failed = match (try s.save(next(cookie), Visit(8))) {
+            Ok(_) -> "saved",
+            Error((_, why)) -> why,
+        };
+        assert failed == "a query on the table `sessions` failed: check too_long";
+    }
+
+    test "a store of the program's own" {
+        const s = Sessions<Visit>(Full());
+        assert s.read(with("session=x")) == #none;
+        assert Result.unwrap_or(try s.start(with(""), Visit(1)).value, "raised") == "raised";
+    }
+}

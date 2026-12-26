@@ -1,0 +1,48 @@
+// What the tests of sessions keep them in: a stand-in for a database, and a
+// store of the program's own.
+use Web;
+
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+}
+
+extern module erlang {
+    unchecked function put(key: atom, value: unknown): unknown;
+    unchecked function get(key: atom): unknown;
+}
+
+struct Visit(user_id: int, cart: list<string> = []);
+
+/// Stands in for a database: it keeps what it was asked in the process, and
+/// has one session.
+extern server Asked(): SqlDatabase {
+    function start(state: Asked, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        erlang.put(#asked, [(text, params), ...Asking.asked()]);
+        return match (text) {
+            "select key" + _ -> Ok(SqlRows(["key", "value"], [["k", "{\"user_id\":7,\"cart\":[]}"]], 1)),
+            "select" + _ -> Ok(SqlRows(["value"], [["{\"user_id\":7,\"cart\":[]}"]], 1)),
+            "update" + _ -> Error((#check, "too_long")),
+            _ -> Ok(SqlRows([], [], 1)),
+        };
+    }
+
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);
+}
+
+module Asking {
+    export function asked(): list<unknown> -> match (erlang.get(#asked)) {
+        (xs: list<unknown>) -> xs,
+        _ -> [],
+    };
+}
+
+/// A store of the program's own: one that takes nothing.
+struct Full(): SessionStore {
+    export function add(s: Full, key: string, value: string, ends: DateTime): bool -> false;
+    export function get(s: Full, key: string): Option<string> -> #none;
+    export function change(s: Full, key: string, value: string): bool -> false;
+    export function remove(s: Full, key: string): bool -> false;
+    export function all(s: Full): list<(string, string)> -> [];
+}

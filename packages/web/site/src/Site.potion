@@ -1,13 +1,24 @@
 use Web;
 
+/// What the server remembers of a visitor: the orders they made.
+struct Visitor(orders: list<int> = []);
+
 /// The pages of `/orders`. A browser's forms send only `GET` and `POST`, so
 /// removing an order is a `POST` of its own.
-struct Orders(store: server<Store>) {
+struct Orders(store: server<Store>, sessions: Sessions<Visitor>) {
     @Http.get("/")
     export function home(c: Orders, req: Request): Http.Reply -> Http.redirect("/orders");
 
     @Http.get("/orders")
-    export function index(c: Orders, req: Request): Http.Reply -> Http.html(Pages.orders(c.store.all()));
+    export function index(c: Orders, req: Request): Http.Reply {
+        const visitor = c.sessions.read(req) ?? Visitor();
+        return Http.html(Pages.orders(c.store.all(), visitor.orders));
+    }
+
+    /// Ends the visitor's session.
+    @Http.post("/forget")
+    export function forget(c: Orders, req: Request): Http.Reply ->
+        Http.redirect("/orders").with_cookie(c.sessions.stop(req));
 
     @Http.get("/orders/new")
     export function form(c: Orders, req: Request): Http.Reply {
@@ -22,7 +33,7 @@ struct Orders(store: server<Store>) {
             Ok(input) if input.quantity < 1 -> wrong(Form.of(req).with_error("quantity", "must be at least 1")),
             Ok(input) -> {
                 const order = c.store.add(input);
-                return Http.redirect("/orders/${order.id}")
+                return remember(c, req, order.id, Http.redirect("/orders/${order.id}"))
                     .with_cookie(Cookie("size", Atom.to_string(input.size), max_age: Ok(Duration(days: 365))));
             },
             Error(form) -> wrong(form),
@@ -43,13 +54,24 @@ struct Orders(store: server<Store>) {
         return Http.redirect("/orders");
     }
 
+    // Puts the order in the visitor's session, which starts with the first.
+    function remember(c: Orders, req: Request, id: int, reply: Response): Response {
+        return match (c.sessions.read(req)) {
+            Ok(v) -> {
+                c.sessions.save(req, {...v, orders: [id, ...v.orders]});
+                return reply;
+            },
+            #none -> reply.with_cookie(c.sessions.start(req, Visitor([id]))),
+        };
+    }
+
     // The form again, with what was typed and what is wrong.
     function wrong(form: Form): Http.Reply -> Http.html(Pages.new_order(form), status: 422);
 }
 
 module Site {
-    export function handler(store: server<Store>): Http.Handler {
-        return Router.of([Orders(store)])
+    export function handler(store: server<Store>, sessions: SessionStore): Http.Handler {
+        return Router.of([Orders(store, Sessions<Visitor>(sessions))])
             |> Http.error_pages(Pages.error)
             |> Http.logged();
     }
@@ -60,7 +82,8 @@ module Site {
 
 supervisor App {
     Store();
+    MemorySessions();
     // `INSECURE_COOKIES=1` is for Safari, which keeps no `secure` cookie of
     // http://localhost.
-    WebServer(port: Site.port(), handler: Site.handler(Store), secure_cookies: Env.get("INSECURE_COOKIES") == #none) as Web;
+    WebServer(port: Site.port(), handler: Site.handler(Store, MemorySessions), secure_cookies: Env.get("INSECURE_COOKIES") == #none) as Web;
 }

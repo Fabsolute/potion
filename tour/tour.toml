@@ -206,6 +206,7 @@ lessons = [
     "forms",
     "cookies",
     "sealed-cookies",
+    "sessions",
 ]
 
 [[chapter]]

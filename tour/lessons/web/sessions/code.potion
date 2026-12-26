@@ -1,0 +1,34 @@
+use Web;
+
+struct Session(user: string, cart: list<string> = []);
+
+supervisor App {
+    MemorySessions();
+}
+
+module Main {
+    function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    // The request that a browser sends with this cookie.
+    function request(c: Cookie): Request -> Request("GET", [], {}, {"cookie": "${c.name}=${c.value}"}, "");
+
+    function show(req: Request): string -> match (sessions().read(req)) {
+        Ok(Session(user, cart)) -> "${user} has ${String.join(cart, ", ")}",
+        #none -> "please log in",
+    };
+
+    export function main() {
+        App.start();
+        const stranger = Request("GET", [], {}, {}, "");
+        IO.println("before: ${show(stranger)}");
+
+        const laptop = request(sessions().start(stranger, Session("ada")));
+        const phone = request(sessions().start(stranger, Session("ada", ["milk"])));
+        sessions().save(laptop, Session("ada", ["tea", "cake"]));
+        IO.println("laptop: ${show(laptop)}");
+        IO.println("phone: ${show(phone)}");
+
+        const ended = sessions().stop_where(s -> s.user == "ada");
+        IO.println("${ended} ended, laptop: ${show(laptop)}");
+    }
+}

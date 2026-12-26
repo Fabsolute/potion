@@ -1,0 +1,15 @@
+# The tests of `SqlSessions` against a real Postgres:
+#   cd packages/web/db_tests && ./run.sh postgres://postgres:secret@localhost:5432/potion_test
+# The database's table `sessions` is dropped and made again.
+
+[project]
+name = "web_db_tests"
+version = "0.1.0"
+
+[dependencies]
+potion_web = { path = ".." }
+potion_postgres = { path = "../../postgres" }
+
+[sql]
+dialect = "postgres"
+schema = "../sessions.sql"

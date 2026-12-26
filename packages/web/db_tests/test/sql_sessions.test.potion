@@ -1,0 +1,65 @@
+use Web;
+
+module SqlSessionsTest {
+    function with(c: Option<Cookie>): Request -> Request("GET", [], {}, {"cookie": match (c) {
+        Ok(c) -> "${c.name}=${c.value}",
+        #none -> "a=1"
+    }}, "");
+
+    function sessions(max_age: Duration = Duration(days: 14)): Sessions<Visit> -> Sessions<Visit>(SqlSessions(App.Db), max_age: max_age);
+
+    function rows(): int -> match (App.Db.one<int>(sql"select count(*) from sessions")) {
+        Ok(Ok(n)) -> n,
+        _ -> -1,
+    };
+
+    test "sessions are kept in the table" {
+        App.start();
+        App.Db.run(sql"delete from sessions");
+        const s = sessions();
+        const first = with(Ok(s.start(with(#none), Visit(7, "Åsa 'x' ☕"))));
+        assert s.read(first) == Ok(Visit(7, "Åsa 'x' ☕"));
+        assert s.save(first, Visit(7, "Bo"));
+        assert s.read(first) == Ok(Visit(7, "Bo"));
+        const second = with(Ok(s.start(with(#none), Visit(7))));
+        const third = with(Ok(s.start(with(#none), Visit(8))));
+        assert rows() == 3;
+        assert s.stop_where(v -> v.user_id == 7) == 2;
+        const left = [r in [first, second, third] -> s.read(r)];
+        assert left == [#none, #none, Ok(Visit(8))];
+        const again = with(Ok(s.start(third, Visit(9))));
+        assert s.read(third) == #none;
+        assert s.read(again) == Ok(Visit(9));
+        s.stop(again).header();
+        assert s.read(again) == #none;
+        assert !s.save(again, Visit(9));
+        assert rows() == 0;
+    }
+
+    test "a session ends, and its row goes with the next start" {
+        App.start();
+        App.Db.run(sql"delete from sessions");
+        const s = sessions(max_age: Duration(ms: 200));
+        const req = with(Ok(s.start(with(#none), Visit(7))));
+        assert s.read(req) == Ok(Visit(7));
+        sleep(300);
+        assert s.read(req) == #none;
+        assert !s.save(req, Visit(7));
+        assert s.stop_where(_ -> true) == 0;
+        assert rows() == 1;
+        s.start(with(#none), Visit(8)).header();
+        assert rows() == 1;
+    }
+
+    test "a session started in a transaction goes with it" {
+        App.start();
+        App.Db.run(sql"delete from sessions");
+        const s = sessions();
+        const failed = App.Db.transaction((tx): Result<int, string> -> {
+            s.start(with(#none), Visit(7)).header();
+            return Error("no");
+        });
+        assert failed == Error("no");
+        assert rows() == 0;
+    }
+}

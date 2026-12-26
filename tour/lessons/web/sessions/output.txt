@@ -1,0 +1,4 @@
+before: please log in
+laptop: ada has tea, cake
+phone: ada has milk
+2 ended, laptop: please log in

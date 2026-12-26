@@ -1,0 +1,84 @@
+namespace Web;
+
+extern module crypto {
+    unchecked function strong_rand_bytes(n: int): bytes;
+    unchecked function hash(kind: #sha256, data: string): bytes;
+}
+
+extern module base64 {
+    unchecked function encode(data: bytes, options: map<atom, unknown>): string;
+}
+
+/// What the server remembers of each visitor, a `T` of the program's own:
+///
+///     struct Session(user_id: int, cart: list<int> = []);
+///
+///     module Auth {
+///         export function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+///     }
+///
+/// The browser has only a random text, in the cookie named `cookie`, and
+/// `store` keeps no more of that than a hash. A session ends `max_age` after
+/// its start, however much it is used.
+struct Sessions<T>(store: SessionStore, max_age: Duration = Duration(days: 14), cookie: string = "session") {
+    /// The session of the visitor who sent the request, or `#none`: no
+    /// cookie, a session that ended, or one that is not a `T`.
+    export function read<T: json>(s: Sessions<T>, req: Request): Option<T> {
+        const id = Http.cookie(req, s.cookie)?;
+        const text = s.store.get(key(id))?;
+        return match (Json.decode<T>(text)) {
+            Ok(value) -> Ok(value),
+            Error(_) -> #none,
+        };
+    }
+
+    /// Starts a session and gives its cookie, for
+    /// `response.with_cookie(...)`. One the visitor had ends, so a login
+    /// never goes on with a cookie from before it.
+    export function start<T: json>(s: Sessions<T>, req: Request, value: T): Cookie {
+        forget(s, req);
+        const id = text(crypto.strong_rand_bytes(32));
+        if (!s.store.add(key(id), Json.encode(value), DateTime.now().add(s.max_age))) {
+            raise "the session could not be kept";
+        }
+        return Cookie(s.cookie, id, max_age: Ok(s.max_age));
+    }
+
+    /// Changes the visitor's session, or gives `false` when there is none.
+    /// Of two requests that save at once, the last one counts.
+    export function save<T: json>(s: Sessions<T>, req: Request, value: T): bool -> match (Http.cookie(req, s.cookie)) {
+        Ok(id) -> s.store.change(key(id), Json.encode(value)),
+        #none -> false,
+    };
+
+    /// Ends the visitor's session, and gives the cookie that takes it out of
+    /// the browser. A copy of the old cookie is worth nothing after it.
+    export function stop<T>(s: Sessions<T>, req: Request): Cookie {
+        forget(s, req);
+        return Cookie(s.cookie, "", max_age: Ok(Duration()));
+    }
+
+    /// Ends every session that `which` is true for, and gives how many: all
+    /// of a user's, after a new password. It reads every session.
+    export function stop_where<T: json>(s: Sessions<T>, which: Fn<T, bool>): int {
+        let n = 0;
+        for (const (key, text) in s.store.all()) {
+            if (const Ok(value) = Json.decode<T>(text)) {
+                if (which(value) && s.store.remove(key)) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    function forget<T>(s: Sessions<T>, req: Request) {
+        if (const Ok(id) = Http.cookie(req, s.cookie)) {
+            s.store.remove(key(id));
+        }
+    }
+
+    function key(id: string): string -> text(crypto.hash(#sha256, id));
+
+    function text(data: bytes): string -> base64.encode(data, {mode: #urlsafe, padding: false});
+}

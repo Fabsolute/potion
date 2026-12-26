@@ -1,0 +1,22 @@
+namespace Web;
+
+/// Where `Sessions` keeps what it remembers: `MemorySessions`, `SqlSessions`
+/// or a struct or server of your own. `key` is made from the visitor's
+/// cookie, which cannot be found from it, and `value` is JSON.
+interface SessionStore for S {
+    /// Keeps a new session until `ends`.
+    function add(store: S, key: string, value: string, ends: DateTime): bool;
+
+    /// The value of a session that has not ended.
+    function get(store: S, key: string): Option<string>;
+
+    /// Changes the value of a session that has not ended, and says whether
+    /// there was one. It ends when it did before.
+    function change(store: S, key: string, value: string): bool;
+
+    /// Ends a session, and says whether there was one.
+    function remove(store: S, key: string): bool;
+
+    /// The key and value of each session that has not ended.
+    function all(store: S): list<(string, string)>;
+}

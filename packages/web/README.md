@@ -259,6 +259,80 @@ module Shop {
   `WebServer(..., secure_cookies: false)` to try a site there, and on any
   other address without HTTPS. Never in production.
 
+## Sessions
+
+What the server remembers of a visitor, in a struct of your own. The browser
+gets only a random text in a cookie, so nothing about the visitor leaves the
+server, and a session can be ended there.
+
+```potion
+use Web;
+
+struct Session(user_id: int, cart: list<int> = []);
+
+supervisor App {
+    MemorySessions();
+}
+
+module Shop {
+    function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    export function login(req: Request, user_id: int): Http.Reply ->
+        Http.redirect("/cart").with_cookie(sessions().start(req, Session(user_id)));
+
+    export function add(req: Request, item: int): Http.Reply {
+        const Ok(session) = sessions().read(req) else {
+            return Http.error(401, "log in first");
+        };
+        sessions().save(req, {...session, cart: [item, ...session.cart]});
+        return Http.redirect("/cart");
+    }
+
+    export function logout(req: Request): Http.Reply ->
+        Http.redirect("/").with_cookie(sessions().stop(req));
+
+    /// After a new password: logged out on every device.
+    export function everywhere(user_id: int): int -> sessions().stop_where(s -> s.user_id == user_id);
+}
+```
+
+- `Sessions<T>(store, max_age: Duration(days: 14), cookie: "session")`: write
+  the type, `Sessions<Session>(...)`. `T` is kept as JSON.
+- `read(req)` is `#none` without a session, and for one that ended or whose
+  JSON is no longer a `T`: a field added to `T` later needs a default, or the
+  sessions from before it are over.
+- `start(req, value)` gives a cookie with a new text each time and ends the
+  session the visitor had, so call it at a login even if there is one.
+- `save(req, value)` changes a session that is there, and gives `false` when
+  there is none. The whole value is written: of two requests that save at
+  once, the last one counts.
+- `stop(req)` ends it, also for whoever has a copy of the cookie, and gives
+  the cookie that takes it out of the browser.
+- `stop_where(which)` reads every session, so it is for rare moments.
+- A session ends `max_age` after its start; using it does not make it longer.
+
+Where they are kept:
+
+- **`MemorySessions()`** is an entry of the supervisor. The sessions are lost
+  when the program restarts, and each node has its own.
+- **`SqlSessions(App.Db)`** keeps them in a database, for all nodes. Add its
+  table to your migrations, as in [sessions.sql](sessions.sql):
+
+  ```sql
+  create table sessions (
+      key text primary key,
+      value text not null,
+      ends timestamptz not null
+  );
+  create index on sessions (ends);
+  ```
+
+  Each `start` deletes the rows that ended. In a transaction of `App.Db`, a
+  session is part of it.
+- **Your own**: a struct or a server that implements `SessionStore` (`add`,
+  `get`, `change`, `remove`, `all`). It is given a hash of the cookie's text,
+  not the text, so whoever reads the store cannot use a session.
+
 ## Requests from other sites
 
 A page of another site can have a visitor's browser send a form to yours. The
@@ -279,7 +353,8 @@ to add to the forms.
 ## The example site
 
 The whole site, with its tests, is in [site](site): `cd site && potion
-start`, then open `http://localhost:4000/orders`.
+start`, then open `http://localhost:4000/orders`. It marks a visitor's own
+orders, which it remembers in a session.
 
 ## The server
 
@@ -293,10 +368,12 @@ system chose for port `0`.
 
 - A body over 8 MB (8,000,000 bytes) is a 413.
 - A `raise` in a handler is a 500, which Bandit logs.
-- Not yet: WebSockets, login sessions, static files, streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
+- Not yet: WebSockets, passwords, static files, streaming bodies, an `Allow` header on a 405. The 413 is sent before the handler runs, so middleware such as
   `cors` does not mark it.
 
 ## Tests
 
 `potion test` here starts servers on port 0 and sends real HTTP requests
-with OTP's `httpc` (`test/`).
+with OTP's `httpc` (`test/`). [db_tests](db_tests) tries `SqlSessions` on a
+real Postgres: `db_tests/run.sh postgres://postgres:secret@localhost:5432/potion_test`
+(it drops and makes again the table `sessions` there).

@@ -18,13 +18,15 @@ module Pages {
         </html>
         """;
 
-    export function orders(orders: list<Order>): Html -> layout("Orders", html"""
+    /// All orders; those in `own` are the visitor's.
+    export function orders(orders: list<Order>, own: list<int>): Html -> layout("Orders", html"""
         ${orders == [] ? html"<p>No orders yet.</p>" : #none}
-        <ul>${[o in orders -> row(o)]}</ul>
+        <ul>${[o in orders -> row(o, List.contains(own, o.id))]}</ul>
         <p><a href="/orders/new">New order</a></p>
+        ${own == [] ? #none : html"""<form method="post" action="/forget"><button>Forget me</button></form>"""}
         """);
 
-    function row(o: Order): Html -> html"""<li><a href="/orders/${o.id}">${o.quantity} × ${o.item}</a></li>""";
+    function row(o: Order, own: bool): Html -> html"""<li><a href="/orders/${o.id}">${o.quantity} × ${o.item}</a>${own ? " (yours)" : #none}</li>""";
 
     export function order(o: Order): Html -> layout("Order ${o.id}", html"""
         <p>${o.quantity} × ${o.item}, ${o.size}${o.gift ? ", a gift" : #none}</p>

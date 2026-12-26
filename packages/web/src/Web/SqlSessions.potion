@@ -1,0 +1,31 @@
+namespace Web;
+
+/// Sessions in the table `sessions` of the program's database, which its
+/// migrations make (see the README): `SqlSessions(App.Db)`. They outlive a
+/// restart, and every node sees them.
+struct SqlSessions(db: SqlDatabase): SessionStore {
+    export function add(s: SqlSessions, key: string, value: string, ends: DateTime): bool {
+        done(s.db.run(sql"delete from sessions where ends <= now()"));
+        return done(s.db.run(sql"insert into sessions (key, value, ends) values (${key}, ${value}, ${ends})")) == 1;
+    }
+
+    export function get(s: SqlSessions, key: string): Option<string> ->
+        done(s.db.one<string>(sql"select value from sessions where key = ${key} and ends > now()"));
+
+    export function change(s: SqlSessions, key: string, value: string): bool ->
+        done(s.db.run(sql"update sessions set value = ${value} where key = ${key} and ends > now()")) == 1;
+
+    export function remove(s: SqlSessions, key: string): bool ->
+        done(s.db.run(sql"delete from sessions where key = ${key}")) == 1;
+
+    export function all(s: SqlSessions): list<(string, string)> ->
+        [row in done(s.db.all<SessionRow>(sql"select key, value from sessions where ends > now()")) -> (row.key, row.value)];
+
+    function done<T>(result: Result<T, SqlError>): T -> match (result) {
+        Ok(value) -> value,
+        Error((kind, why)) -> raise "a query on the table `sessions` failed: ${kind} ${why}",
+    };
+}
+
+/// A row of `SqlSessions`' table.
+struct SessionRow(key: string, value: string);

@@ -1,0 +1,43 @@
+namespace Web;
+
+/// Sessions in the memory of a server, an entry of the supervisor. They are
+/// lost when the program restarts, and other nodes do not see them.
+///
+///     supervisor App {
+///         MemorySessions();
+///     }
+server MemorySessions(sessions: map<string, (string, DateTime)> = {}): SessionStore {
+    function init(state: MemorySessions): MemorySessions {
+        send_after(self(), #clean, 60_000);
+        return state;
+    }
+
+    export call add(state: MemorySessions, key: string, value: string, ends: DateTime): (bool, MemorySessions) ->
+        (true, {...state, sessions: {...state.sessions, [key]: (value, ends)}});
+
+    export call get(state: MemorySessions, key: string): Option<string> -> match (Map.get(state.sessions, key)) {
+        Ok((value, ends)) -> open(ends) ? Ok(value) : #none,
+        #none -> #none,
+    };
+
+    export call change(state: MemorySessions, key: string, value: string): (bool, MemorySessions) {
+        return match (Map.get(state.sessions, key)) {
+            Ok((_, ends)) -> open(ends) ? (true, {...state, sessions: {...state.sessions, [key]: (value, ends)}}) : (false, state),
+            #none -> (false, state),
+        };
+    }
+
+    export call remove(state: MemorySessions, key: string): (bool, MemorySessions) ->
+        (Map.has_key(state.sessions, key), {...state, sessions: Map.remove(state.sessions, key)});
+
+    export call all(state: MemorySessions): list<(string, string)> ->
+        [(key, (value, ends)) in state.sessions if open(ends) -> (key, value)];
+
+    // Those that ended are thrown away once a minute.
+    receive(state: MemorySessions, message: #clean): MemorySessions {
+        send_after(self(), #clean, 60_000);
+        return {...state, sessions: {(key, (value, ends)) in state.sessions if open(ends) -> [key]: (value, ends)}};
+    }
+
+    function open(ends: DateTime): bool -> ends.unix_ms > DateTime.now().unix_ms;
+}
