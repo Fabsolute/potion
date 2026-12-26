@@ -782,6 +782,10 @@ pub struct TestBlock {
     pub span: crate::error::Span,
 }
 
+/// The lib's interface that gives a struct its tag in JSON (`struct
+/// Say(text: string): Json.Tagged<#say>;`).
+pub const JSON_TAGGED: &str = "Json.Tagged";
+
 /// What an `interface` declares besides its functions.
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {

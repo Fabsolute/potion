@@ -119,7 +119,7 @@ module Impure {
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
-  and the keys `@Json.name("...")` gives fields.
+  the keys `@Json.name("...")` gives fields, and the tags of `Json.Tagged`.
   What they leave to the BEAM copy, which computes again: a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256

@@ -1524,6 +1524,9 @@ module Drawing {
   the interface, so an implementation writes the same one.
 - Generic interfaces: `interface Bag<Item> for T { function items(b: T):
   list<Item>; }`, implemented as `struct Page<A>(rows: list<A>): Bag<A>`.
+  Type parameters may have defaults, the last ones, as in a `type`:
+  `interface Tagged<Tag, Key = #type> for T {}` is written `Tagged<#say>`
+  or `Tagged<#say, #kind>`.
 - Default bodies and implementations may be written as
   [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
   default body, `T.empty()` is the implementing struct's own function.
@@ -4405,7 +4408,8 @@ module Api {
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:
-  `Cat | Dog` (two objects) and `#open | string` (two strings) are errors.
+  `#open | string` (two strings) is an error. Several structs (all objects)
+  need tags, see [below](#several-structs-in-json).
 - No JSON form, an error at the call: `atom` (reading would create atoms;
   use atom literals), `bytes`, tuples (use a struct), `Option<Option<T>>`,
   `Duration`, maps with keys that are not strings, functions, `pid`,
@@ -4422,6 +4426,39 @@ module Api {
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
   types without maps, `Json`, `Date` and `DateTime`.
+
+#### Several structs in JSON
+
+```potion
+struct Say(text: string): Json.Tagged<#say>;
+struct Quit(): Json.Tagged<#quit>;
+
+module Chat {
+    export type Msg = Say | Quit;
+
+    export function read(text: string): Result<Msg, string> -> Json.decode<Msg>(text);
+
+    export function hello(): string -> Json.encode(Say("hi"));    // {"type":"say","text":"hi"}
+}
+```
+
+- `Json.Tagged<#say>`, listed like any [interface](#interfaces), gives a
+  struct a tag. The tag is written before the fields, always, also when
+  the struct is alone, in a list or in a field: `{"type":"quit"}`.
+- Reading such a struct needs its tag, also for `Json.decode<Say>`. It may
+  stand anywhere in the object. A union of structs is read by it, with or
+  without a name (`Json.decode<Say | Quit>(text)`). Other members of the
+  union follow the usual rule: `Say | Quit | int | #null` is fine.
+- The key is `type`, or the second argument: `Json.Tagged<#say, #kind>`
+  writes `{"kind":"say",...}`.
+- A missing or another tag is an error at its place: `message.type:
+  expected "quit" or "say", found "Sya"`.
+- Errors when compiling: a tag or a key that is not one atom literal
+  (`Json.Tagged<atom>`), a field whose JSON key is the tag's, and, where a
+  union is read or written, a struct without a tag, two with the same tag,
+  and tags under different keys.
+- The tag is not a field: `say.type` does not exist, and
+  `Json.decode_texts<Say>` neither needs nor checks it.
 
 ### Streams
 

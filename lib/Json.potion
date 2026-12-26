@@ -108,7 +108,11 @@ module Json {
 //   {struct, Module, [{Key, Field, D, required | {default, Value}}]}
 //                                         all the fields, in the order of
 //                                         the definition; a value is a
-//                                         record of Module
+//                                         record of Module. The first is
+//                                         {Key, {tag, Atom}, D, required}
+//                                         for a `Json.Tagged<...>` struct
+//   {tagged, Key, [{Text, D}]}            several structs, told apart by the
+//                                         text at Key
 //   {union, [D]}                          members of different JSON kinds
 //   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
 //
@@ -169,6 +173,8 @@ module "Potion.json@" {
 
     function struct_from_texts(fields: list<unknown>, texts: map<string, list<string>>, struct_module: unknown, acc: list<unknown>, errors: map<string, unknown>): unknown {
         return match (fields) {
+            // (A form does not say which struct it is for.)
+            [(_, (#tag, _), _, _), ...rest] -> struct_from_texts(rest, texts, struct_module, acc, errors),
             [] -> errors == {} ? (#ok, erlang.apply(struct_module, #"$potion_new", lists.reverse(acc))) : (#error, errors),
             [((key: string), _, d, default), ...rest] -> {
                 if (!takes_text(d)) {
@@ -356,6 +362,7 @@ module "Potion.json@" {
             (#list, _) -> "array",
             (#map, _) -> "object",
             (#struct, _, _) -> "object",
+            (#tagged, _, _) -> "object",
             (#option, inner) -> [expected(inner, env), " or null"],
             (#atoms, pairs: list<unknown>) -> lists.join(" or ", texts(pairs)),
             (#union, ds: list<unknown>) -> lists.join(" or ", expecteds(ds, env)),
@@ -411,10 +418,24 @@ module "Potion.json@" {
                 _ -> (#error, path, expected(d, {}), ["\"", s, "\""]),
             },
             (object: map<unknown, unknown>, (#struct, struct_module, fields: list<unknown>)) -> read_fields(fields, object, env, path, struct_module, []),
+            (object: map<unknown, unknown>, (#tagged, key, members: list<unknown>)) -> read_tagged(object, key, members, env, path),
             (_, (#union, _)) -> read_union(v, looked_up(d, env), env, path),
             (_, (#rec, id, inner)) -> read(v, inner, maps.put(id, inner, env), path),
             (_, (#ref, id)) -> read(v, maps.get(id, env), env, path),
             _ -> fail(v, d, env, path),
+        };
+    }
+
+    // Several structs: the text at the key (`type`) says which one it is.
+    function read_tagged(object: map<unknown, unknown>, key: unknown, members: list<unknown>, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        const wrong = (found: unknown) => (#error, [key, ...path], lists.join(" or ", texts(members)), found);
+        return match (maps.find(key, object)) {
+            (#ok, (tag: string)) -> match (lists.keyfind(tag, 1, members)) {
+                (_, d) -> read(object, d, env, path),
+                _ -> wrong(["\"", tag, "\""]),
+            },
+            (#ok, v) -> wrong(found(v)),
+            _ -> wrong("nothing (the field is missing)"),
         };
     }
 
@@ -465,6 +486,10 @@ module "Potion.json@" {
     function read_fields(fields: list<unknown>, object: map<unknown, unknown>, env: map<unknown, unknown>, path: list<unknown>, struct_module: unknown, acc: list<unknown>): unknown {
         return match (fields) {
             [] -> (#ok, erlang.apply(struct_module, #"$potion_new", lists.reverse(acc))),
+            [(key, (#tag, _), d, default), ...rest] -> match (field(key, d, default, object, env, path)) {
+                (#ok, _) -> read_fields(rest, object, env, path, struct_module, acc),
+                failed -> failed,
+            },
             [(key, _, d, default), ...rest] -> match (field(key, d, default, object, env, path)) {
                 (#ok, y) -> read_fields(rest, object, env, path, struct_module, [y, ...acc]),
                 failed -> failed,
@@ -569,6 +594,7 @@ module "Potion.json@" {
             (#list, _) -> [#array],
             (#map, _) -> [#object],
             (#struct, _, _) -> [#object],
+            (#tagged, _, _) -> [#object],
             (#option, inner) -> lists.append(kinds(inner), [#null]),
             (#union, ds: list<unknown>) -> all_kinds(ds),
             (#rec, _, inner) -> kinds(inner),
@@ -656,6 +682,7 @@ module "Potion.json@" {
             ((#ok, x), (#option, inner)) -> write(x, inner, env),
             (_, (#atoms, _)) -> erlang.atom_to_binary(v),
             (_, (#struct, _, fields: list<unknown>)) -> (#"$object", write_fields(fields, v, env)),
+            (_, (#tagged, _, members: list<unknown>)) -> write(v, (#union, [(_, d) in members -> d]), env),
             (_, (#union, ds: list<unknown>)) -> match (first_is(v, ds, env)) {
                 (#ok, member) -> write(v, member, env),
                 _ -> erlang.error((#badmatch, [])),
@@ -676,6 +703,7 @@ module "Potion.json@" {
     function write_fields(fields: list<unknown>, v: unknown, env: map<unknown, unknown>): list<unknown> {
         return match (fields) {
             [] -> [],
+            [(key, (#tag, tag), d, _), ...rest] -> [(key, write(tag, d, env)), ...write_fields(rest, v, env)],
             [(key, name, d, _), ...rest] -> [(key, write(records.get(name, v), d, env)), ...write_fields(rest, v, env)],
             _ -> raise "not a JSON description",
         };
@@ -706,6 +734,7 @@ module "Potion.json@" {
             (#none, (#option, _)) -> true,
             ((#ok, _), (#option, _)) -> true,
             (name: atom, (#atoms, pairs: list<unknown>)) -> lists.keymember(name, 2, pairs),
+            (_, (#tagged, _, members: list<unknown>)) -> any_is(v, [(_, d) in members -> d], env),
             (_, (#union, ds: list<unknown>)) -> any_is(v, ds, env),
             (_, (#rec, id, inner)) -> is(v, inner, maps.put(id, inner, env)),
             (_, (#ref, id)) -> is(v, maps.get(id, env), env),

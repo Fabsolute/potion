@@ -11678,10 +11678,141 @@ module M {
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
     }
-    // Two structs look alike in JSON (both objects).
+    // Two structs look alike in JSON, without tags.
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
-    assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+    assert!(message.contains("its structs look alike in JSON, and `Cat` has no tag: give each one its own, as in `struct Cat(...): Json.Tagged<#cat>`"), "{message}");
+}
+
+#[test]
+fn json_tagged_structs() {
+    // `Json.Tagged<#say>`: a union of structs is read by its tag, the same
+    // in Rust and on the BEAM.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("json_tagged");
+    let outs = build_bodies(&[("JsonTagged.potion", &read_example("JsonTagged.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[r##"'Potion.JsonTagged':demo() =:= [<<"[{\"type\":\"say\",\"text\":\"hi\",\"to\":null},{\"type\":\"typing\",\"on\":true},{\"type\":\"quit\"}]">>, <<"to Bo: hello">>, <<"not typing">>, <<"bye">>, <<"type: expected \"quit\" or \"say\" or \"typing\", found \"Sya\"">>, <<"type: expected \"quit\" or \"say\" or \"typing\", found nothing (the field is missing)">>, <<"{\"kind\":\"fork\",\"left\":{\"kind\":\"leaf\",\"n\":1},\"right\":{\"kind\":\"fork\",\"left\":{\"kind\":\"leaf\",\"n\":2},\"right\":{\"kind\":\"leaf\",\"n\":3}}}">>, <<"6">>]"##],
+    );
+    // Each reader twice, and the text it gives back (or its error).
+    let readers = [
+        ("room", "Room"),
+        ("move", "Move"),
+        ("quit", "Quit"),
+        ("mixed", "list<Say | Quit | int | #idle | #null>"),
+        ("wrap", "Wrap<int> | Say"),
+    ];
+    let mut src = String::from(
+        r#"struct Say(text: string, to: Option<string> = #none): Json.Tagged<#say>;
+struct Quit(): Json.Tagged<#quit>;
+struct Move(@Json.name("x_at") x: int, y: float = 0.5): Json.Tagged<#move>;
+struct Wrap<T>(item: T): Json.Tagged<#wrap, #type>;
+struct Room(message: Say | Quit, log: list<Say | Quit | int | #idle> = []);
+struct Node(v: int, next: Node | #null): Json.Tagged<#node>;
+module M {
+    export function again<T: json>(x: T): Result<T, string> -> Json.decode<T>(Json.encode(x));
+    export function generic(): bool -> again(Say("a")) == (#ok, Say("a")) && again([Quit()]) == (#ok, [Quit()]);
+    export function form(): bool -> Json.decode_texts<Say>({"text": ["a"], "type": ["b"]}) == (#ok, Say("a"));
+    export function node(t: string): string -> match (Json.decode<Node>(t)) { (#ok, x) -> Json.encode(x), (#error, e) -> e };
+"#,
+    );
+    for (name, t) in readers {
+        for (kind, prefix) in [("pure function", "p"), ("function", "b")] {
+            src.push_str(&format!("    export {kind} {prefix}_{name}(t: string): string -> match (Json.decode<{t}>(t)) {{ (#ok, x) -> Json.encode(x), (#error, e) -> e }};\n"));
+        }
+    }
+    src.push_str("}\n");
+    let dir2 = out_dir("json_tagged_more");
+    build_bodies(&[("M.potion", &src)], &potion::Options::default(), &dir2);
+    let missing = "found nothing (the field is missing)";
+    let cases = [
+        ("room", r#"{"message":{"text":"hi","type":"say"}}"#, r#"{"message":{"type":"say","text":"hi","to":null},"log":[]}"#.to_string()),
+        ("room", r#"{"message":{"type":"Sya"}}"#, r#"message.type: expected "quit" or "say", found "Sya""#.into()),
+        ("room", r#"{"message":{"type":3}}"#, r#"message.type: expected "quit" or "say", found int"#.into()),
+        ("room", r#"{"message":{}}"#, format!(r#"message.type: expected "quit" or "say", {missing}"#)),
+        ("room", r#"{"message":[]}"#, "message: expected object, found array".into()),
+        ("room", r#"{"message":{"type":"say","text":1}}"#, "message.text: expected string, found int".into()),
+        (
+            "room",
+            r#"{"message":{"type":"quit"},"log":[1,"idle",{"type":"quit","more":1},{"type":"say","text":"a","to":"b"}]}"#,
+            r#"{"message":{"type":"quit"},"log":[1,"idle",{"type":"quit"},{"type":"say","text":"a","to":"b"}]}"#.into(),
+        ),
+        ("room", r#"{"message":{"type":"quit"},"log":[true]}"#, r#"log[0]: expected "idle" or int or object, found bool"#.into()),
+        ("move", r#"{"x_at":1}"#, format!(r#"type: expected "move", {missing}"#)),
+        ("move", r#"{"x_at":1,"type":"move"}"#, r#"{"type":"move","x_at":1,"y":0.5}"#.into()),
+        ("move", r#"{"type":"say"}"#, r#"type: expected "move", found "say""#.into()),
+        ("quit", r#"{"type":"quit"}"#, r#"{"type":"quit"}"#.into()),
+        ("quit", "3", "expected object, found int".into()),
+        ("mixed", r#"[null,2,"idle",{"type":"quit"}]"#, r#"[null,2,"idle",{"type":"quit"}]"#.into()),
+        ("mixed", "[{}]", format!(r#"[0].type: expected "quit" or "say", {missing}"#)),
+        ("wrap", r#"{"item":4,"type":"wrap"}"#, r#"{"type":"wrap","item":4}"#.into()),
+    ];
+    let quoted = |s: &str| format!("<<\"{}\">>", s.replace('"', "\\\""));
+    let mut checks = vec!["'Potion.M':generic()".to_string(), "'Potion.M':form()".to_string()];
+    for (name, text, expected) in &cases {
+        for prefix in ["p", "b"] {
+            checks.push(format!("'Potion.M':{prefix}_{name}({}) =:= {}", quoted(text), quoted(expected)));
+        }
+    }
+    checks.push(format!(
+        "'Potion.M':node({}) =:= {}",
+        quoted(r#"{"type":"node","v":1,"next":{"v":2,"next":null}}"#),
+        quoted(&format!(r#"next.type: expected "node", {missing}"#))
+    ));
+    assert_erlang(&dir2, &checks.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let union = "module Q { export function f(x: A | B): string -> Json.encode(x); }";
+    let errors = [
+        (format!("struct A(n: int); struct B(): Json.Tagged<#b>; {union}"), "`A` has no tag"),
+        (format!("struct A(): Json.Tagged<#b>; struct B(): Json.Tagged<#b>; {union}"), "`A` and `B` have the same tag, `#b`"),
+        (format!("struct A(): Json.Tagged<#a, #kind>; struct B(): Json.Tagged<#b>; {union}"), "the tag of `A` has the key `kind`, and that of `B` the key `type`"),
+        ("struct A(type_name: int, @Json.name(\"type\") n: int): Json.Tagged<#a>;".into(), "field `n` has the JSON key `type`, and so has the tag"),
+        ("struct A(kind: int): Json.Tagged<#a, #kind>;".into(), "field `kind` has the JSON key `kind`"),
+        ("struct A(): Json.Tagged<atom>;".into(), "the tag in `Json.Tagged` is one atom literal, as in `Json.Tagged<#a>`, not `atom`"),
+        ("struct A(): Json.Tagged<#a | #b>;".into(), "the tag in `Json.Tagged` is one atom literal"),
+        ("struct A(): Json.Tagged<#a, string>;".into(), "the key in `Json.Tagged` is one atom literal"),
+        ("struct A(): Json.Tagged;".into(), "takes 1 to 2 type argument(s): `Json.Tagged<Tag, Key = #type>`"),
+        ("server A(): Json.Tagged<#a> { }".into(), "a server cannot implement `Json.Tagged`"),
+        ("interface I<A = int, B> for T {}".into(), "type parameter `B` needs a default"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}
+
+#[test]
+fn default_type_arguments_of_interfaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interface_type_defaults");
+    let src = r#"interface Source<Item, Key = Item> for T {
+    function item(s: T): Item;
+    function key(s: T): Key;
+}
+struct One(n: int): Source<int> {
+    export function item(s: One): int -> s.n;
+    export function key(s: One): int -> s.n + 1;
+}
+struct Two(n: int): Source<int, string> {
+    export function item(s: Two): int -> s.n;
+    export function key(s: Two): string -> "k${s.n}";
+}
+module M {
+    function same(s: Source<int>): int -> s.item() + s.key();
+    function named(s: Source<int, string>): string -> s.key();
+    export function all(): (int, string) -> (same(One(1)), named(Two(2)));
+}
+"#;
+    build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.M':all() =:= {3, <<\"k2\">>}"]);
 }
 
 #[test]

@@ -1516,7 +1516,7 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(CompileError::new(format!("an interface name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
         }
-        let type_params = self.type_params()?;
+        let (type_params, type_defaults) = self.type_params_with_defaults()?;
         if *self.peek() != Tok::For {
             return Err(self.unexpected(&format!("`for` and the name of the implementing type, as in `interface {name} for T {{ ... }}`")));
         }
@@ -1591,6 +1591,7 @@ impl Parser {
         let mut m = self.bodyless_struct(name, span, None, type_params)?;
         m.functions = functions;
         m.natives = natives;
+        m.type_defaults = type_defaults;
         m.interface = Some(InterfaceDecl { target, server });
         Ok(m)
     }
@@ -2926,7 +2927,7 @@ impl Parser {
         let bounds = std::mem::take(&mut self.bounds);
         if defaults.iter().any(Option::is_some) {
             return Err(CompileError::new(
-                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                "only the type parameters of a `type`, a `struct` or an `interface` have defaults; a function's are inferred from its arguments",
                 self.tokens[at].span,
             ));
         }
@@ -3335,7 +3336,7 @@ impl Parser {
         if defaults.iter().any(Option::is_some) {
             let span = self.tokens[at].span;
             return Err(CompileError::new(
-                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                "only the type parameters of a `type`, a `struct` or an `interface` have defaults; a function's are inferred from its arguments",
                 span,
             ));
         }

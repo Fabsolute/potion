@@ -257,6 +257,42 @@ fn json_keys(module: &Module) -> Vec<(String, String)> {
     out
 }
 
+/// `Json.Tagged<#say>`, `Json.Tagged<#say, #kind>` among the interfaces a
+/// struct implements: the tag and its key.
+fn json_tag(implements: &[(Type, Span)]) -> Option<(&str, &str)> {
+    implements.iter().find_map(|(t, _)| match t {
+        Type::Interface(n, args) if n == crate::ast::JSON_TAGGED => match args.as_slice() {
+            [Type::AtomLit(tag), Type::AtomLit(key)] => Some((tag.as_str(), key.as_str())),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// A struct's `Json.Tagged<...>`, written at `span`: a tag and a key that
+/// are atom literals, and no field with that key.
+fn check_json_tag(module: &Module, args: &[Type], span: Span) -> Result<()> {
+    let mine = module.name.rsplit('.').next().unwrap_or(&module.name);
+    if module.server {
+        return Err(CompileError::new(format!("a server cannot implement `Json.Tagged`: it has no JSON form, and `{mine}`'s state is in its process"), span));
+    }
+    for (i, what) in [(0, "tag"), (1, "key")] {
+        if !matches!(&args[i], Type::AtomLit(_)) {
+            let example = if i == 0 { format!("Json.Tagged<#{}>", mine.to_lowercase()) } else { format!("Json.Tagged<#{}, #kind>", mine.to_lowercase()) };
+            return Err(CompileError::new(format!("the {what} in `Json.Tagged` is one atom literal, as in `{example}`, not `{}`", args[i]), span));
+        }
+    }
+    let Type::AtomLit(key) = &args[1] else { unreachable!() };
+    let keys = json_keys(module);
+    if let Some(f) = module.fields.iter().flatten().find(|f| keys.iter().find(|(n, _)| *n == f.name).map_or(&f.name, |(_, k)| k) == key) {
+        return Err(CompileError::new(
+            format!("field `{}` has the JSON key `{key}`, and so has the tag of `Json.Tagged`: give the field another with `@Json.name(...)`, or the tag, as in `Json.Tagged<{}, #kind>`", f.name, args[0]),
+            f.span,
+        ));
+    }
+    Ok(())
+}
+
 fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotation> {
     module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
 }
@@ -1068,6 +1104,9 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                 format!("a server cannot implement `Iterable`: a `for` goes over a value, and `{mine}`'s state is in its process. Give it a `call` that gives what to go over"),
                 span,
             ));
+        }
+        if iname == crate::ast::JSON_TAGGED && head.lib {
+            check_json_tag(module, args, span)?;
         }
         if iname == crate::ast::SQL_DATABASE && !module.extern_server {
             return Err(CompileError::new(
@@ -8961,6 +9000,11 @@ impl FnCtx<'_> {
                 }
                 stack.push(id.clone());
                 let mut fields = Vec::new();
+                // The tag comes first, under a name that no field has.
+                if let Some((tag, key)) = sig.iface.as_ref().and_then(|i| json_tag(&i.implements)) {
+                    let d = tuple(vec![atom("atoms"), list(vec![tuple(vec![text(tag), atom(tag)])])]);
+                    fields.push(tuple(vec![text(key), tuple(vec![atom("tag"), atom(tag)]), d, atom("required")]));
+                }
                 let bind = |ft: &Type| ft.subst(&|v| sig.type_params.iter().position(|p| p == v).map(|i| args[i].clone())).map_err(|m| CompileError::new(m, span));
                 for f in sig.fields.as_deref().unwrap_or_default() {
                     let ft = bind(&f.ty)?;
@@ -9020,10 +9064,39 @@ impl FnCtx<'_> {
                         m => others.push(m.clone()),
                     }
                 }
+                // Several structs: their tags tell them apart.
+                let is_object = |m: &Type| matches!(m, Type::Struct(n, _) if n != "Date" && n != "DateTime" && n != "Duration");
+                let structs: Vec<Type> = others.iter().filter(|m| is_object(m)).cloned().collect();
+                let mut tagged: Option<(String, Vec<(String, Type)>)> = None;
+                if structs.len() > 1 {
+                    others.retain(|m| !is_object(m));
+                    for m in structs {
+                        let Type::Struct(name, _) = &m else { unreachable!() };
+                        let sig = self.struct_sig(name).ok_or_else(|| unknown_struct(name, span))?;
+                        let Some((tag, key)) = sig.iface.as_ref().and_then(|i| json_tag(&i.implements)) else {
+                            let short = name.rsplit('.').next().unwrap_or(name);
+                            return none(&format!(
+                                "its structs look alike in JSON, and `{m}` has no tag: give each one its own, as in `struct {short}(...): Json.Tagged<#{}>`",
+                                short.to_lowercase()
+                            ));
+                        };
+                        let (the_key, taken) = tagged.get_or_insert_with(|| (key.to_string(), Vec::new()));
+                        if the_key != key {
+                            return none(&format!("the tag of `{}` has the key `{the_key}`, and that of `{m}` the key `{key}`: give them one key", taken[0].1));
+                        }
+                        if let Some((_, other)) = taken.iter().find(|(t, _)| t == tag) {
+                            return none(&format!("`{other}` and `{m}` have the same tag, `#{tag}`"));
+                        }
+                        taken.push((tag.to_string(), m));
+                    }
+                }
                 // Members of the same JSON kind could not be told apart.
                 let mut seen: Vec<(&str, String)> = Vec::new();
                 if !atoms.is_empty() {
                     seen.push(("string", "atom literals".to_string()));
+                }
+                if let Some((_, structs)) = &tagged {
+                    seen.push(("object", format!("`{}`", structs[0].1)));
                 }
                 for m in &others {
                     for k in json_kinds(m) {
@@ -9041,6 +9114,13 @@ impl FnCtx<'_> {
                 }
                 for m in &others {
                     specs.push(self.json_spec(m, stack, what, span)?);
+                }
+                if let Some((key, structs)) = tagged {
+                    let mut members = Vec::new();
+                    for (tag, m) in structs {
+                        members.push(tuple(vec![text(&tag), self.json_spec(&m, stack, what, span)?]));
+                    }
+                    specs.push(tuple(vec![atom("tagged"), text(&key), list(members)]));
                 }
                 if specs.len() == 1 {
                     specs.pop().unwrap()
