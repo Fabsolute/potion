@@ -113,6 +113,7 @@ lessons = [
     "making-streams",
     "json",
     "json-names",
+    "json-tagged",
     "json-constraint",
     "json-any-shape",
     "decode-texts",
