@@ -16003,3 +16003,27 @@ module T {
     let message = error("pure function f(m: map<string, list<string>>): bool { const x = Json.decode_texts<Bad>(m); return true; }");
     assert!(message.contains("pure"), "{message}");
 }
+
+/// Checking one file, as an editor does: the defaults of another module's
+/// parameters and fields mean what that module's `use` lines say.
+#[test]
+fn check_file_defaults_elsewhere() {
+    let dir = out_dir("defaults_elsewhere");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("Lib")).unwrap();
+    std::fs::write(dir.join("potion.toml"), "[project]\nname = \"boxes\"\nversion = \"0.1.0\"\n").unwrap();
+    let files = [
+        ("Lib/Box.potion", "namespace Lib;\nstruct Box(n: int = Sizes.SMALL);\nmodule Sizes { export const SMALL = 1; export function big(): int -> 9; }"),
+        ("Pages.potion", "use Lib;\nstruct Page(box: Box = Box(2), n: int = 3);\nmodule Pages {\n    export function show(b: Box = Box(), n: int = Sizes.SMALL): int -> b.n + n;\n}"),
+        ("Renamed.potion", "use Lib as L;\nmodule Renamed { export function show(b: L.Box = L.Box()): int -> b.n; }"),
+        ("Main.potion", "module Main {\n    export function main(): int -> Pages.show() + Page().box.n + Renamed.show();\n}"),
+    ];
+    for (name, text) in files {
+        std::fs::write(src.join(name), text).unwrap();
+    }
+    for (name, text) in files {
+        if let Err(e) = potion::check_file(&src.join(name), text, &[]) {
+            panic!("{}", e.render(name, text));
+        }
+    }
+}

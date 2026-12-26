@@ -1746,11 +1746,17 @@ fn check_declaration(
     };
     let modules = |name: &str| -> Option<ast::Module> {
         let mut m = load(name)?;
-        // An interface's default bodies are checked in the struct being
-        // checked: their calls by full name, as written in the interface's
-        // namespace and `use` lines (`Router` is `Web.Router`).
-        if m.interface.is_some() {
+        // What is checked in the declaration being checked, by full name, as
+        // written in the module's namespace and `use` lines (`Router` is
+        // `Web.Router`): an interface's default bodies, and the defaults of
+        // parameters and fields. (The other bodies stay as they are, and
+        // so does the lib, which sees only itself.)
+        if m.interface.is_some() || lib_module(name).is_none() {
             let externs: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
+            let aside: Vec<Vec<ast::Stmt>> = match m.interface {
+                Some(_) => Vec::new(),
+                None => m.functions.iter_mut().map(|f| std::mem::take(&mut f.body)).collect(),
+            };
             let _ = resolve::resolve(
                 &mut m,
                 &|c| load(c).is_some(),
@@ -1758,6 +1764,9 @@ fn check_declaration(
                 &|n| externs.iter().any(|e| e == n) || shared.modules.contains_key(n),
                 None,
             );
+            for (f, body) in m.functions.iter_mut().zip(aside) {
+                f.body = body;
+            }
         }
         let _ = resolve::qualified_types(&mut m, &load);
         Some(m)
