@@ -1,16 +1,5 @@
 module Main {
-    function price(prices: map<string, int>, name: string): int {
-        if (!Map.has_key(prices, name)) {
-            return 0;
-        }
-        return prices[name];
-    }
-
-    function sure(prices: map<string, int>): int {
-        return unchecked prices["tea"];
-    }
-
-    export function main(): (int, int, int, int, Option<int>, int, list<string>, string) {
+    export function main(): (int, int, Option<int>, int, list<string>, string) {
         const name = "cake";
         const prices = {"tea": 25, "coffee": 35, [name]: 45};
         const board = {[(0, 0)]: "X", [(1, 2)]: "O"};
@@ -18,8 +7,6 @@ module Main {
         return (
             prices["tea"],
             prices[name],
-            price(prices, "juice"),
-            sure(prices),
             Map.get(prices, "juice"),
             Map.get_or(prices, "juice", 0),
             Map.keys(prices),

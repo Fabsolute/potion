@@ -1,1 +1,1 @@
-=> (25, 45, 0, 25, #none, 0, ["cake", "coffee", "tea"], "O")
+=> (25, 45, #none, 0, ["cake", "coffee", "tea"], "O")
