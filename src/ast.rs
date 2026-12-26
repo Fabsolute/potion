@@ -1518,6 +1518,25 @@ pub enum SqlPiece {
     Value { value: Expr, at: Span, merge: bool, conv: Option<crate::sql::Conv> },
 }
 
+/// `html"<b>${name}</b>"` (see [`crate::html`]).
+#[derive(Debug, Clone)]
+pub struct HtmlLit {
+    pub pieces: Vec<HtmlPiece>,
+    /// Set by [`crate::html::check`]: then a text comes before, between and
+    /// after the values, maybe an empty one.
+    pub checked: bool,
+}
+
+/// A part of a [`HtmlLit`].
+#[derive(Debug, Clone)]
+pub enum HtmlPiece {
+    /// Text, and where each of its characters is in the source.
+    Text(String, Vec<Span>),
+    /// `${value}`, `at` the `${`. `place` is set by [`crate::html::check`];
+    /// the type checker makes `value` a call that writes it there.
+    Value { value: Expr, at: Span, place: Option<crate::html::Place> },
+}
+
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
 #[derive(Debug, Clone)]
 pub struct Segment<T> {
@@ -1844,6 +1863,8 @@ pub enum ExprKind {
     Regex(String, String),
     /// `sql"..."`: a value of type `Sql`.
     Sql(SqlLit),
+    /// `html"..."`: a value of type `Html`.
+    Html(HtmlLit),
     /// `[a, b, c]`
     List(Vec<Expr>),
     /// `[a, b, ...tail]`: cons cells in front of `tail`, which is not copied.
@@ -2226,6 +2247,14 @@ impl Expr {
                     SqlPiece::Text(..) => None,
                 })
                 .collect(),
+            ExprKind::Html(lit) => lit
+                .pieces
+                .iter()
+                .filter_map(|p| match p {
+                    HtmlPiece::Value { value, .. } => Some(value),
+                    HtmlPiece::Text(..) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter()
                 .flat_map(|s| std::iter::once(&s.value).chain(match &s.kind {
@@ -2348,6 +2377,14 @@ impl Expr {
                 .filter_map(|p| match p {
                     SqlPiece::Value { value, .. } => Some(value),
                     SqlPiece::Text(..) => None,
+                })
+                .collect(),
+            ExprKind::Html(lit) => lit
+                .pieces
+                .iter_mut()
+                .filter_map(|p| match p {
+                    HtmlPiece::Value { value, .. } => Some(value),
+                    HtmlPiece::Text(..) => None,
                 })
                 .collect(),
             ExprKind::Bytes(segs) => segs

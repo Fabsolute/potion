@@ -11,6 +11,7 @@ pub mod dotenv;
 pub mod error;
 pub mod externs;
 pub mod foreign;
+pub mod html;
 pub mod inline;
 pub mod lexer;
 pub mod lock;

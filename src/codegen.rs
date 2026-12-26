@@ -470,7 +470,7 @@ fn spec(f: &Function, name: &str) -> String {
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" || n == "node" => format!("{{type,{l},atom,[]}}"),
-        Type::Native(n, _) if n == "regex" || n == "Sql" => format!("{{type,{l},tuple,any}}"),
+        Type::Native(n, _) if n == "regex" || n == "Sql" || n == "Html" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
@@ -938,6 +938,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
+        Type::Native(n, _) if n == "Html" => html_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
@@ -1020,6 +1021,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, v),
+        Type::Native(n, _) if n == "Html" => html_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
@@ -2472,6 +2474,18 @@ fn sql_test(l: usize, v: &str) -> String {
     let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
     let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},2}}"));
     let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(SQL_TAG)));
+    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
+}
+
+/// The atom a `Html` value is tagged with at run time: `{'$potion_html',
+/// Texts, Values}` (see [`crate::html`]).
+pub const HTML_TAG: &str = "$potion_html";
+
+/// A guard: `V` is a `Html` value.
+fn html_test(l: usize, v: &str) -> String {
+    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},3}}"));
+    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(HTML_TAG)));
     op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
 }
 
@@ -5106,6 +5120,19 @@ impl FnGen {
                 } else {
                     format!("{{block,{l},[{}]}}", body.join(","))
                 }
+            }
+            // {'$potion_html', [<<"<b>">>, <<"</b>">>], [<value>]}: Erlang
+            // runs the values once each, left to right.
+            ExprKind::Html(lit) => {
+                assert!(lit.checked, "a `html` literal the type checker has not seen");
+                let (mut texts, mut values) = (Vec::new(), Vec::new());
+                for piece in &lit.pieces {
+                    match piece {
+                        HtmlPiece::Text(text, _) => texts.push(binary_lit(l, text)),
+                        HtmlPiece::Value { value, .. } => values.push(self.expr(value, env)),
+                    }
+                }
+                format!("{{tuple,{l},[{{atom,{l},{}}},{},{}]}}", atom(HTML_TAG), list_of(l, &texts), list_of(l, &values))
             }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
             ExprKind::SpawnBlock(_, lam, linked) => {

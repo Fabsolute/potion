@@ -85,7 +85,8 @@ module Users {
 }
 ```
 
-- `sql"..."` is a value of type `Sql`. It may span lines.
+- `sql"..."` is a value of type `Sql`. It may span lines, also as
+  `sql"""..."""`, with `"` in it (see [text of several lines](language.md#text-of-several-lines)).
 - `${value}` is a parameter: the value is sent apart from the text and is
   never part of it, so text that came from a user cannot change the query.
   `${...}` holds any expression, as in a string: `${page * 20}`.

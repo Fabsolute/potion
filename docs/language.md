@@ -81,7 +81,8 @@ module Greet {
 
 - Any expression goes between `${` and `}`: calls, `|>`, `?`, `try`,
   strings with their own `${...}`. They run left to right, once each.
-  `${` and its `}` stay on one line, like the string, and `"${}"` is an
+  `${` and its `}` stay on one line, like the string (not in a `"""`, see
+  [below](#text-of-several-lines)), and `"${}"` is an
   error.
 - A `string` goes in as it is; `int` and `int64` as `Int.to_string` writes
   them, `float` as `Float.to_string`, `bool` as `true`/`false`, an atom as
@@ -96,6 +97,46 @@ module Greet {
 - Not in patterns (`"user:" + id` matches a prefix) and guards (in pure
   functions only of numbers, strings, `bool` and atom literal types), nor in atom names (`#"a ${x}"`), quoted map keys (write
   `{["a ${x}"]: 1}`) or strings in `bytes[...]`.
+
+### Text of several lines
+
+`"""` starts and ends a string that may span lines and have `"` in it:
+
+```potion
+module Letters {
+    export function reminder(name: string, items: list<string>): string {
+        return """
+            Dear ${name},
+
+            your "tea box" is waiting:
+              ${match (items) {
+                [] -> "(nothing yet)",
+                [first, ...rest] -> "${first} and ${List.length(rest)} more",
+              }}
+            """;
+    }
+
+    export function quoted(): string {
+        return """She said "hi".""";
+    }
+}
+```
+
+- The text starts on the line after the `"""`, and the closing `"""` is on
+  a line of its own. Neither of the two line breaks next to the quotes is
+  part of the text: `reminder` ends in `more`. For a line break at the end,
+  leave an empty line there.
+- The closing line's indentation is taken off every line, so the text can
+  be indented like the code around it; `  (nothing yet)` above keeps two
+  spaces. A line that is indented less is an error (an empty one is not),
+  and so are tabs where the closing line has spaces.
+- A `"""` text on one line stays as it is, spaces too: `"""She said
+  "hi"."""`. A `"` may also be the last character (`"""say "hi""""`); three
+  in a row are written `\"""`.
+- Escapes and `${...}` are those of other strings, but here a `${...}` may
+  span lines. The value goes in as it is: its own lines are not indented.
+- It is a `string` like any other, also as a pattern or a constant. `sql`
+  and `html` take it as well: `sql"""..."""`.
 
 ## Tuples
 
@@ -3931,6 +3972,7 @@ module LibTour {
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
+| `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped (see [HTML](html.md)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
 | `Option` | `unwrap_or(o, default)` (as a function value; otherwise `o ?? default`), `map(o, f)` |
@@ -4307,6 +4349,14 @@ is a query that is not checked against that schema. An `extern sql { ...
 files do not make, such as an extension's: `function similarity(a:
 string, b: string): float;`, `type geometry;`.
 
+### HTML
+
+`html"<b>${name}</b>"` is a page or a part of one, a value of type `Html`:
+`html` is a sigil as well. Its tags are checked when the program is built,
+and each `${...}` is escaped for the place it is in (text, an attribute, a
+URL). `html"""..."""` may have `"` in it. `Html.to_string(page)` gives the
+text. See [HTML](html.md).
+
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so
 that they have a place in the source (go to definition lands there).
@@ -4316,9 +4366,10 @@ pid<T>, message: T): void;` and `export native function self<T>(): pid<T>
 receives T;`. They are called by their bare names, and a module's own
 function of the same name replaces them in that module. The built-in
 sigils are declared there too, with the types of their literals: `export
-native sigil r: regex;` and `export native sigil sql: Sql;`. It is only a
+native sigil r: regex;`, `export native sigil sql: Sql;` and `export
+native sigil html: Html;`. It is only a
 place for the documentation that hover shows and for go to definition: how
-`r"..."` and `sql"..."` are written, checked and compiled stays the
+these literals are written, checked and compiled stays the
 compiler's. There are only the built-in sigils: `sigil` is a word only
 after `native`, so it stays usable as a name, and a declaration with it
 anywhere but in `Core` is an error.

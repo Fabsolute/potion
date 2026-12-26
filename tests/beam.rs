@@ -15820,3 +15820,145 @@ fn generic_pure_functions_errors() {
         export pure function f(): int -> List.length(wrap(wrap(wrap(1)))) + turn(1, \"a\", 2.0, 5); }";
     potion::compile_sources_with(vec![(PathBuf::from("M.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.error.message));
 }
+
+/// `"""..."""` and `html"..."`: the examples, and values by their places.
+#[test]
+fn html_pages() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = r####"
+struct Box(content: Html, note: string) {}
+module M {
+    function show(h: Html): string -> Html.to_string(h);
+    function maybe(n: int): Option<int> -> n > 0 ? Ok(n) : #none;
+    export function text(s: string, x: float, a: atom, u: string | int | #none): string -> show(html"<p>${s}|${x}|${a}|${u}|${5}|${true}</p>");
+    export function parts(xs: list<int>): string {
+        return show(html"<ul>${[x in xs -> x > 1 ? html"<li>${x}</li>" : #none]}</ul>${[]}${xs == [] ? "none" : [html"<b>1</b>", html"<i></i>"]}");
+    }
+    export function attributes(b: bool, n: int, s: string): string {
+        return show(html"""<input class="a ${s} ${b ? #on : #none}" DISABLED=${b} max = ${maybe(n) ?? #none} value=${s} aria-busy=${b} draggable=${b}/><p title='${s}'></p>""");
+    }
+    export function urls(u: string, s: string): list<string> {
+        return [show(html"<a href=${u}></a>"), show(html"""<a href="${u}/${s}"></a>"""), show(html"""<a href=" ${u}"></a>"""),
+            show(html"""<a href="/a/${s}?q=${s}#${1}"></a>"""), show(html"""<a href="https://x.y/${s}"></a>"""),
+            show(html"""<a href="mailto:${s}?subject=${s}"></a>"""), show(html"""<img src="data:image/png;base64,AA==" alt="${s}">""")];
+    }
+    export function only_text(s: string): string -> show(html"<title>a <b ${s}</title><textarea>${s}</textarea>");
+    export function keeps(): string {
+        return show(html"<!-- a \"b\" <c> --><!DOCTYPE html><br><br/><svg><path d=\"M0 0\"/><title/></svg><my-list>&nbsp;\d \${x} > </my-list><script>if (a < b) { f(\"</b>\"); }</script><P></p><input checked value=a/b>");
+    }
+    export function in_order(log: pid<int>): string -> show(html"<a href=${step(log, 1)} class=\"${step(log, 2)}\">${step(log, 3)}</a>");
+    function step(log: pid<int>, n: int): int { send(log, n); return n; }
+    export function kept(b: Box): string -> show(b.content);
+    export function boxed(s: string): string -> kept(Box(html"<b>${s}</b>", "x"));
+    export function which(v: Html | string): string -> match (v) { s: string -> s, h: Html -> show(h) };
+    export function both(): (string, string) -> (which("<"), which(html"${"<"}"));
+}
+"####;
+    let dir = out_dir("html_pages");
+    build_files(&[("TextBlocks.potion", &read_example("TextBlocks.potion")), ("Pages.potion", &read_example("Pages.potion")), ("M.potion", cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r##"'Potion.TextBlocks':reminder(<<"Ada">>, [<<"a">>, <<"b">>]) =:= <<"Dear Ada,\n\nyour \"tea box\" is waiting:\n  a and 1 more">>"##,
+            r##"'Potion.TextBlocks':answer() =:= <<"She said \"yes\".">>"##,
+            r##"'Potion.TextBlocks':manual() =:= <<"\"Hello ${name}\" puts a value into a string.\n\"\"\" starts a text of several lines.">>"##,
+            r##"'Potion.Pages':link(<<"JavaScript:alert(1)">>, <<"<">>) =:= <<"<a href=\"about:invalid\">&lt;</a>">>"##,
+            r##"'Potion.Pages':signature() =:= <<"<footer><i>The tea shop</i></footer>">>"##,
+            r##"nomatch =/= binary:match('Potion.Html':to_string('Potion.Pages':shop([], none)), <<"<title>Tea &amp; more</title>">>)"##,
+            r##"'Potion.M':text(<<"<a b=\"c\">'&">>, 1.5, '<x>', none) =:= <<"<p>&lt;a b=&quot;c&quot;&gt;&#39;&amp;|1.5|&lt;x&gt;||5|true</p>">>"##,
+            r##"'Potion.M':parts([1, 2, 3]) =:= <<"<ul><li>2</li><li>3</li></ul><b>1</b><i></i>">>"##,
+            r##"'Potion.M':parts([]) =:= <<"<ul></ul>none">>"##,
+            r##"'Potion.M':attributes(true, 3, <<"\"'">>) =:= <<"<input class=\"a &quot;&#39; on\" DISABLED max=\"3\" value=\"&quot;&#39;\" aria-busy=\"true\" draggable=\"true\"/><p title='&quot;&#39;'></p>">>"##,
+            r##"'Potion.M':attributes(false, 0, <<>>) =:= <<"<input class=\"a  \" value=\"\" aria-busy=\"false\" draggable=\"false\"/><p title=''></p>">>"##,
+            r##"'Potion.M':urls(<<"/x?a=1&b">>, <<"a/b@+ ">>) =:= [<<"<a href=\"/x?a=1&amp;b\"></a>">>, <<"<a href=\"/x?a=1&amp;b/a%2Fb%40%2B%20\"></a>">>, <<"<a href=\" /x?a=1&amp;b\"></a>">>, <<"<a href=\"/a/a%2Fb%40%2B%20?q=a%2Fb%40%2B%20#1\"></a>">>, <<"<a href=\"https://x.y/a%2Fb%40%2B%20\"></a>">>, <<"<a href=\"mailto:a%2Fb@+%20?subject=a%2Fb%40%2B%20\"></a>">>, <<"<img src=\"data:image/png;base64,AA==\" alt=\"a/b@+ \">">>]"##,
+            r##"[hd('Potion.M':urls(U, <<>>)) || U <- [<<"HTTP://a">>, <<"tel:1">>, <<"#a:b">>, <<"a">>, <<>>]] =:= [<<"<a href=\"HTTP://a\"></a>">>, <<"<a href=\"tel:1\"></a>">>, <<"<a href=\"#a:b\"></a>">>, <<"<a href=\"a\"></a>">>, <<"<a href=\"\"></a>">>]"##,
+            r##"[] =:= [U || U <- [<<"javascript:a">>, <<" javascript:a">>, <<"java\tscript:a">>, <<1, "javascript:a">>, <<"data:text/html,x">>, <<"vbscript:a">>, <<":a">>], hd('Potion.M':urls(U, <<>>)) =/= <<"<a href=\"about:invalid\"></a>">>]"##,
+            r##"'Potion.M':only_text(<<"</title>">>) =:= <<"<title>a <b &lt;/title&gt;</title><textarea>&lt;/title&gt;</textarea>">>"##,
+            r##"'Potion.M':keeps() =:= <<"<!-- a \"b\" <c> --><!DOCTYPE html><br><br/><svg><path d=\"M0 0\"/><title/></svg><my-list>&nbsp;\\d ${x} > </my-list><script>if (a < b) { f(\"</b>\"); }</script><P></p><input checked value=a/b>">>"##,
+            r##"'Potion.M':in_order(self()) =:= <<"<a href=\"1\" class=\"2\">3</a>">> andalso [1, 2, 3] =:= [receive N -> N end || _ <- "abc"]"##,
+            r##"'Potion.M':boxed(<<"<">>) =:= <<"<b>&lt;</b>">>"##,
+            r##"'Potion.M':both() =:= {<<"<">>, <<"&lt;">>}"##,
+        ],
+    );
+}
+
+#[test]
+fn html_errors() {
+    let mut wrong = Vec::new();
+    for (code, want) in [
+        ("<p>a", "`<p>` is not closed: each `html\"...\"` closes the tags it opens (`</p>`)"),
+        ("a</p>", "`</p>` closes nothing: each `html\"...\"` opens the tags it closes"),
+        ("<b><i></b></i>", "`</b>` comes before the `</i>` of the `<i>` inside it"),
+        ("<b></i></b>", "`</i>` closes nothing here: the open tag is `<b>`"),
+        ("<br></br>", "`br` has no end tag: write `<br>` alone"),
+        ("<div/>", "`<div/>` does not close a `div` in HTML: write `<div></div>`"),
+        ("<my-tag/>", "write `<my-tag></my-tag>`"),
+        ("a < b", "to write a `<`, use `&lt;`"),
+        ("a <", "to write a `<`, use `&lt;`"),
+        ("</ p>", "a tag's name goes after `</`"),
+        ("<p", "the tag `<p` is not closed with `>`"),
+        ("<p></p", "`</p` is not closed with `>`"),
+        ("<p a=\"1\" A='2'></p>", "the attribute `A` is given twice"),
+        ("<p a=${s} a=${s}></p>", "the attribute `a` is given twice"),
+        ("<p a=\"1></p>", "the value of `a` is not closed with `\"`"),
+        ("<p a=></p>", "`a=` needs a value"),
+        ("<p a=b\"c\"></p>", "unexpected `\"` in the value of `a`"),
+        ("<p \"a\"></p>", "unexpected `\"` in the tag `<p`"),
+        ("<!-- a", "this comment is not closed"),
+        ("<!-- ${s} -->", "cannot be used in an HTML comment"),
+        ("<!doctype ${s}>", "cannot be used in `<!doctype ...>`"),
+        ("<script>${s}</script>", "cannot be used in a `<script>`: put the value in an attribute (`data-id=\"${id}\"`)"),
+        ("<style>${s}</style>", "cannot be used in a `<style>`"),
+        ("<script>a", "`<script>` is not closed"),
+        ("<p onclick=\"f('${s}')\"></p>", "cannot be used in `onclick`, which is a script"),
+        ("<p onClick=${s}></p>", "cannot be used in `onClick`, which is a script"),
+        ("<p style=\"color: ${s}\"></p>", "cannot be used in `style`"),
+        ("<iframe srcdoc=${s}></iframe>", "cannot be used in `srcdoc`"),
+        ("<${s}></p>", "cannot be a tag's name"),
+        ("<p></${s}>", "cannot be a tag's name"),
+        ("<h${s}></h1>", "cannot be a part of a tag's name"),
+        ("<p ${s}></p>", "cannot be an attribute or its name: write the attribute with the value, as in `disabled=${closed}`"),
+        ("<p data-${s}=\"a\"></p>", "cannot be an attribute or its name"),
+        ("<p id=x${s}></p>", "the value of `id` has text and a `${...}`: put it in quotes"),
+        ("<p id=${s}x></p>", "the value of `id` goes on after `${...}`: put it in quotes"),
+        ("<a href=\"javascript:f(${s})\"></a>", "cannot be used in a `javascript:` URL"),
+        ("<a href=\"data:${s}\"></a>", "cannot be used in a `data:` URL"),
+        ("<a href=\"${s}:80\"></a>", "a `:` after the `${...}` at the start of a URL"),
+        ("<a href=\"java${s}:80\"></a>", "a `:` after the `${...}`"),
+        ("${o}", "cannot write a `(#ok, string) | #none` here: take the value out first, as in `${name ?? \"\"}`"),
+        ("${[s]}", "cannot write a `list<string>` here: write each element as `Html`"),
+        ("${b}", "cannot write a `B` here: put in its fields"),
+        ("${(1, 2)}", "it takes `string`, numbers, `bool`, atoms, `Html`, `list<Html>` and `#none`"),
+        ("<p id=\"${h}\"></p>", "cannot write a `Html` here: only text goes in an attribute"),
+        ("<title>${h}</title>", "cannot write a `Html` here: only text goes in"),
+        ("<p id=${o}></p>", "take the value out first"),
+        ("${nope}", "unknown variable `nope`"),
+        ("${}", "needs an expression inside"),
+        ("${s", "`${` is not closed with `}`"),
+    ] {
+        let source = format!("struct B(n: int);\nmodule M {{ export function f(s: string, o: Option<string>, h: Html, b: B): Html {{ return html\"\"\"{code}\"\"\"; }} }}");
+        let message = compile_error(&[("M.potion", &source)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    for (code, want) in [
+        ("function f(h: Html): string -> \"${h}\";", "`Html.to_string` gives its text"),
+        ("function f(h: Html): string -> h;", "Html"),
+        ("function f(): Html -> \"<b></b>\";", "Html"),
+        ("function f(): Html -> A; const A = html\"a\";", "a constant's value is"),
+        ("function f(h: Html): int -> match (h) { html\"a\" -> 1, _ -> 2 };", "`html\"...\"` is not a pattern"),
+        ("pure function f(h: Html): int -> 1;", "cannot use `Html` in a pure function"),
+        ("pure function f(): int { const a = html\"a\"; return 1; }", "cannot use `html\"...\"` in a pure function"),
+        ("function f(): Html -> html\"<a b=\"c\"></a>\";", "to have `\"` inside, write `html\"\"\"...\"\"\"`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("module M {{ export {code} }}"))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

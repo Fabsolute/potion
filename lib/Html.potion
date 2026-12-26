@@ -1,0 +1,135 @@
+extern module "Potion.html@" as Written {
+    unchecked function pieces(html: unknown): list<unknown>;
+    unchecked function made(text: string): Html;
+}
+
+extern module erlang {
+    unchecked function iolist_to_binary(pieces: list<unknown>): string;
+    unchecked function binary_part(text: string, start: int, length: int): string;
+}
+extern module binary {
+    unchecked function match as find(text: string, any: list<string>): (int, int) | #nomatch;
+    unchecked function replace(text: string, old: string, new: string, options: list<atom>): string;
+}
+extern module uri_string {
+    unchecked function quote(text: string): string;
+}
+
+/// Pages and parts of pages made with `html"..."` (see docs/html.md).
+module Html {
+    /// `text` as HTML, as it is: nothing in it is escaped or checked. Only
+    /// for text that is HTML already and that no user wrote, such as what a
+    /// Markdown library gives.
+    export function raw(text: string): Html -> Written.made(text);
+
+    /// The page's text: `Html.to_string(html"<b>${"a < b"}</b>")` is
+    /// `"<b>a &lt; b</b>"`.
+    export function to_string(html: Html): string -> erlang.iolist_to_binary(Written.pieces(html));
+}
+
+// The run-time part of `html"..."`: the compiler calls these with each
+// `${...}`'s value, by the place it is in. A `Html` is `{'$potion_html',
+// Texts, Values}` (see src/html.rs).
+module "Potion.html@" {
+    export function made(text: string): unknown {
+        return (#"$potion_html", [text], []);
+    }
+
+    // The texts and values in order, nested as they are (an iolist).
+    export function pieces(html: unknown): unknown {
+        return match (html) {
+            (#"$potion_html", texts: list<unknown>, values: list<unknown>) -> woven(texts, values),
+            items: list<unknown> -> [item in items -> pieces(item)],
+            #none -> "",
+            text: string -> text,
+            _ -> raise "not a `Html`",
+        };
+    }
+
+    function woven(texts: list<unknown>, values: list<unknown>): list<unknown> {
+        return match ((texts, values)) {
+            ([text, ...more], [value, ...rest]) -> [text, pieces(value), ...woven(more, rest)],
+            _ -> texts,
+        };
+    }
+
+    // Between tags: a `Html` and a list of them stay as they are.
+    export function text(value: unknown): unknown {
+        return match (value) {
+            (_, _, _) -> value,
+            _: list<unknown> -> value,
+            _ -> plain(value),
+        };
+    }
+
+    // In an attribute's quotes, or in an element that holds only text.
+    export function plain(value: unknown): string -> escape(written(value));
+
+    export function escape(text: string): string {
+        if (binary.find(text, ["&", "<", ">", "\"", "'"]) == #nomatch) {
+            return text;
+        }
+        return text
+            |> replace_all("&", "&amp;")
+            |> replace_all("<", "&lt;")
+            |> replace_all(">", "&gt;")
+            |> replace_all("\"", "&quot;")
+            |> replace_all("'", "&#39;");
+    }
+
+    function replace_all(text: string, old: string, new: string): string -> binary.replace(text, old, new, [#global]);
+
+    // `name=${value}`: with the space before it, or nothing.
+    export function attribute(name: string, value: unknown): string {
+        return match (value) {
+            #true -> " ${name}",
+            #false | #none -> "",
+            _ -> " ${name}=\"${plain(value)}\"",
+        };
+    }
+
+    // One whose `false` means something: `aria-expanded="false"`.
+    export function word_attribute(name: string, value: unknown): string {
+        return match (value) {
+            #none -> "",
+            _ -> " ${name}=\"${plain(value)}\"",
+        };
+    }
+
+    export function url_attribute(name: string, value: unknown): string {
+        return match (value) {
+            #true | #false | #none -> attribute(name, value),
+            _ -> " ${name}=\"${url(value)}\"",
+        };
+    }
+
+    // The start of a URL: one without a scheme (a path) or with one that runs
+    // nothing. Whatever stands before the first `:` that no `/`, `?` or `#`
+    // comes before is the scheme.
+    export function url(value: unknown): string {
+        const text = written(value);
+        const safe = match (binary.find(text, [":", "/", "?", "#"])) {
+            #nomatch -> true,
+            (at, _) -> erlang.binary_part(text, at, 1) != ":" || is_open(String.lower(erlang.binary_part(text, 0, at))),
+        };
+        return safe ? escape(text) : "about:invalid";
+    }
+
+    function is_open(scheme: string): bool -> scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel";
+
+    export function url_part(value: unknown): string -> uri_string.quote(written(value));
+
+    // After `mailto:` or `tel:`.
+    export function address_part(value: unknown): string -> url_part(value) |> replace_all("%40", "@") |> replace_all("%2B", "+");
+
+    function written(value: unknown): string {
+        return match (value) {
+            #none -> "",
+            text: string -> text,
+            n: int -> "${n}",
+            x: float -> "${x}",
+            a: atom -> "${a}",
+            _ -> raise "not a value of `html\"...\"`",
+        };
+    }
+}

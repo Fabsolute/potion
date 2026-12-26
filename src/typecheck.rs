@@ -3526,6 +3526,39 @@ impl FnCtx<'_> {
                 lit.checked = true;
                 sql_type()
             }
+            ExprKind::Html(lit) => {
+                if self.pure {
+                    return Err(CompileError::new("cannot use `html\"...\"` in a pure function", span));
+                }
+                crate::html::check(lit, span)?;
+                for piece in lit.pieces.iter_mut() {
+                    if let HtmlPiece::Value { value, place, .. } = piece {
+                        // (A literal may be checked more than once.)
+                        if matches!(&value.kind, ExprKind::ExternCall(c) if c.module == "Potion.html@") {
+                            continue;
+                        }
+                        let place = place.as_ref().expect("checked");
+                        let t = self.expr(value, scopes)?;
+                        crate::html::writable(&t, place, value.span)?;
+                        let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
+                        if *place == crate::html::Place::Text && t.members().iter().all(content) {
+                            continue;
+                        }
+                        // `Potion.html@` writes the rest (in lib/Html.potion).
+                        let text = matches!(place, crate::html::Place::Text | crate::html::Place::Plain) && t == Type::String;
+                        let function = if text { "escape" } else { place.function() };
+                        let mut args = Vec::new();
+                        if let crate::html::Place::Attribute(name, _) = place {
+                            args.push(Expr { ty: Some(Type::String), ..Expr::new(ExprKind::Str(name.clone()), value.span) });
+                        }
+                        let at = value.span;
+                        args.push(std::mem::replace(value, Expr::new(ExprKind::Bool(true), at)));
+                        value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None });
+                        value.ty = Some(Type::unknown());
+                    }
+                }
+                crate::html::html_type()
+            }
             ExprKind::Raise(_) => {
                 return Err(CompileError::new(
                     "`raise` is a statement (`raise \"text\";`) or the value of a `match` arm (`_ -> raise \"text\"`)",
@@ -8946,6 +8979,10 @@ fn printable(t: &Type, span: Span) -> Result<()> {
             format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
             span,
         )),
+        t if *t == crate::html::html_type() => Err(CompileError::new(
+            "`${...}` cannot put a `Html` into a string, only into another `html\"...\"`; `Html.to_string` gives its text",
+            span,
+        )),
         _ => Err(CompileError::new(
             format!("`${{...}}` cannot put a `{t}` into a string: it takes `string`, `int`, `int64`, `float`, `bool` and atoms"),
             span,
@@ -9941,7 +9978,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     };
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
-        Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
+        Type::Native(n, _) if n == "Sql" || n == "Html" => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
         Type::Native(n, _) if n == "node" => not_yet(t),
         Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),

@@ -161,7 +161,7 @@ fn levels(tokens: &[Token], depth: &mut [usize; 4], found: &mut Vec<(Kind, Span)
                     }
                 }
             }
-            Tok::Sql(parts) => {
+            Tok::Sql(parts) | Tok::Html(parts) => {
                 for p in parts {
                     if let SqlPart::Code(code, _) = p {
                         let inner = in_string(code, t.span, depth, found)?;

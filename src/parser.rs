@@ -80,7 +80,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 20] = [
+pub const NATIVE_TYPES: [(&str, usize); 21] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -96,6 +96,7 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("ref", 1),
     ("Topic", 2),
     ("Sql", 0),
+    ("Html", 0),
     ("regex", 0),
     ("unknown", 0),
     ("stream", 1),
@@ -118,7 +119,7 @@ pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
-pub const NATIVE_SIGILS: [(&str, &str); 2] = [("r", "regex"), ("sql", "Sql")];
+pub const NATIVE_SIGILS: [(&str, &str); 3] = [("r", "regex"), ("sql", "Sql"), ("html", "Html")];
 
 /// The error for a sigil declared outside lib/Core.potion.
 const ONLY_BUILT_IN_SIGILS: &str =
@@ -1271,6 +1272,7 @@ impl Parser {
                 | Tok::Str(_)
                 | Tok::Template(_)
                 | Tok::Sql(_)
+                | Tok::Html(_)
                 | Tok::Unchecked
                 | Tok::True
                 | Tok::False
@@ -4213,6 +4215,7 @@ impl Parser {
                 self.span(),
             )),
             Tok::Sql(_) => Err(CompileError::new("a `sql\"...\"` query is not a pattern", self.span())),
+            Tok::Html(_) => Err(CompileError::new("`html\"...\"` is not a pattern", self.span())),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
                 // `Files.READ`, `MIN..MAX`: constants, compared with their
@@ -4561,7 +4564,7 @@ impl Parser {
         // A value right after the `?` cannot follow `value?`: the
         // conditional was meant, and its error is the one to report.
         let meant = match self.peek() {
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Unchecked | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Html(_) | Tok::Unchecked | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
             Tok::Ident(w) => w != "as",
             _ => false,
         };
@@ -5262,6 +5265,27 @@ impl Parser {
         Ok(e)
     }
 
+    /// `html"..."` (kept out of `primary` too).
+    #[inline(never)]
+    fn html(&mut self, parts: Vec<SqlPart>, span: Span) -> Result<Expr> {
+        self.advance();
+        let mut pieces = Vec::new();
+        for part in parts {
+            pieces.push(match part {
+                SqlPart::Text(t, at) => HtmlPiece::Text(t, at),
+                SqlPart::Code(tokens, at) => {
+                    let mut inner = Parser::new(tokens, self.in_server);
+                    let value = inner.expr()?;
+                    if *inner.peek() != Tok::Eof {
+                        return Err(inner.unexpected("`}` to end the value in `${...}`"));
+                    }
+                    HtmlPiece::Value { value, at, place: None }
+                }
+            });
+        }
+        Ok(Expr::new(ExprKind::Html(HtmlLit { pieces, checked: false }), span))
+    }
+
     fn primary(&mut self) -> Result<Expr> {
         let span = self.span();
         if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
@@ -5294,6 +5318,7 @@ impl Parser {
                 Ok(Expr::new(ExprKind::Regex(pattern, flags), span))
             }
             Tok::Unchecked => self.unchecked_sql(span),
+            Tok::Html(parts) => self.html(parts, span),
             Tok::Sql(parts) => {
                 self.advance();
                 let mut pieces = Vec::new();
@@ -5701,6 +5726,7 @@ mod tests {
             ExprKind::Atom(a) => format!("#{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
+            ExprKind::Html(lit) => format!("html({} parts)", lit.pieces.len()),
             ExprKind::Sql(lit) => format!(
                 "{}sql\"{}\"",
                 if lit.unchecked { "unchecked " } else { "" },
