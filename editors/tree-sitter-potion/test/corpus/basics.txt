@@ -7094,3 +7094,61 @@ module H {
             (sql_quoted_name)
             (sql_word)
             (sql_word)))))))
+
+================================================================================
+Assignments with ??=
+================================================================================
+
+module N {
+    function f(p: int | #none, u: User): int {
+        let port = p;
+        port ??= 80;
+        u.visits ??= 0;
+        m["a"] ??= 1;
+        return port;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (atom)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (identifier))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (field_expression
+              (identifier)
+              (field_name))
+            (integer))
+          (assignment_statement
+            (index_expression
+              (identifier)
+              (string
+                (string_content)))
+            (integer))
+          (return_statement
+            (identifier)))))))

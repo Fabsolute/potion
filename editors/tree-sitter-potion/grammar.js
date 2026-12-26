@@ -682,7 +682,7 @@ module.exports = grammar({
       // (`defer = 2;`: a variable named `defer`)
       field('name', choice($.identifier, alias('defer', $.identifier), $.field_expression, $.index_expression)),
       choice(
-        seq(field('operator', choice('=', '+=', '-=', '*=', '/=', '&=', '|=', '^=', '<<=', '>>=')), field('value', $._expression)),
+        seq(field('operator', choice('=', '+=', '-=', '*=', '/=', '&=', '|=', '^=', '<<=', '>>=', '??=')), field('value', $._expression)),
         field('operator', choice('++', '--')),
       ),
     ),

@@ -3699,6 +3699,54 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    let declared = hover_declared(docs, path, text, line0, col);
+    let Some((name, ty, range)) = narrowed_at(path, text, line0, col) else { return declared };
+    // `port: int | #none`, `User.email: string | #none = #none`: as declared
+    let was = declared.as_ref().and_then(|h| match &h.contents {
+        HoverContents::Markup(m) => {
+            let code = m.value.strip_prefix("```potion\n")?.lines().next()?;
+            let (_, ty) = code.split_once(": ")?;
+            Some(ty.split(" = ").next().unwrap_or(ty).to_string())
+        }
+        _ => None,
+    });
+    let ty = ty.to_string();
+    let mut value = format!("```potion\n{name}: {ty}\n```");
+    if let Some(was) = was.filter(|w| *w != ty) {
+        value.push_str(&format!("\n\nNarrower here, after a check or an assignment: declared `{was}`."));
+    }
+    Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: Some(range) })
+}
+
+/// What is read at (0-based line, char column) with a type narrower than
+/// declared there: its text as written (`port`, `user.email`), that type,
+/// and the range of the hovered name.
+fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<(String, potion::ast::Type, Range)> {
+    // (the code in `${...}` too)
+    let r = resolve::resolve(text)?;
+    let toks = &r.tokens;
+    let k = r.token_at(line0, col).filter(|&k| toks[k].kind == potion_fmt::Kind::Word)?;
+    let (_, narrowed) = potion::typecheck::with_narrowed_types(|| check(path, text));
+    if narrowed.is_empty() {
+        return None;
+    }
+    // `port`, then `user.email` from `user` (and `a.b.c` further back).
+    let mut start = k;
+    let mut name = toks[k].text.clone();
+    loop {
+        let (line, col1) = (toks[start].line, toks[start].col + 1);
+        if let Some(b) = narrowed.iter().rev().find(|b| b.name == name && b.span.line == line && b.span.col == col1) {
+            return Some((name, b.ty.clone(), token_range(text, &toks[k])));
+        }
+        if start < 2 || toks[start - 1].text != "." || toks[start - 2].kind != potion_fmt::Kind::Word {
+            return None;
+        }
+        start -= 2;
+        name = format!("{}.{name}", toks[start].text);
+    }
+}
+
+fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
     // In `sql"..."`: what the name is in the schema.
     if let Some(value) = path.filter(|_| sqlnav::in_query(text, line0, col)).and_then(|p| sqlnav::hover(&sql_schema_of(docs, p, text)?, text, line0, col)) {
         return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
@@ -6002,6 +6050,23 @@ mod tests {
         let core = document_symbols(&text);
         let r = core[0].children.as_ref().unwrap().iter().find(|c| c.name == "r").unwrap();
         assert_eq!((r.kind, r.detail.as_deref()), (SymbolKind::KEY, Some("export native: regex")));
+    }
+
+    #[test]
+    fn narrowed_types() {
+        let src = "struct U(email: string | #none = #none);\n\nmodule M {\n    function f(port: int | #none, u: U): string {\n        if (port == #none) {\n            return \"\";\n        }\n        return u.email == #none ? \"${port}\" : \"${port} ${u.email}\";\n    }\n}\n";
+        let at = |line: usize, needle: &str, nth: usize| {
+            let l = src.lines().nth(line).unwrap();
+            let mut c = 0;
+            for _ in 0..=nth {
+                c = l[c..].find(needle).unwrap() + c + 1;
+            }
+            hover_text_full(src, line, c)
+        };
+        assert!(at(7, "port", 0).starts_with("```potion\nport: int\n```\n\nNarrower here"), "{}", at(7, "port", 0));
+        assert!(at(7, "email", 1).starts_with("```potion\nu.email: string\n```"), "{}", at(7, "email", 1));
+        // the check itself reads the declared type
+        assert!(!at(4, "port", 0).contains("Narrower"), "{}", at(4, "port", 0));
     }
 
     #[test]
