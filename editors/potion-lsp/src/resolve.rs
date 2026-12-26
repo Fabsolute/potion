@@ -193,6 +193,11 @@ pub struct Resolved {
     /// takes: name -> (fewest, most, symbol) (`type Page<T>` and `type
     /// Page<T, Cursor>`; defaults count).
     pub type_arities: HashMap<String, Vec<(usize, usize, usize)>>,
+    /// Functions of one name told apart by how many arguments they take
+    /// (`factorial(n)` and `factorial(n, acc)`): the first one's symbol ->
+    /// (fewest, most, symbol) of each, in written order. Each has a
+    /// symbol of its own, and a call refers to the one it takes.
+    pub arity_groups: HashMap<usize, Vec<(usize, usize, usize)>>,
     /// token index -> (module, type) for qualified types (`Shop.Price`):
     /// the type name token. The module token is in `remote` as for calls.
     pub remote_types: HashMap<usize, (String, String)>,
@@ -276,7 +281,8 @@ impl Resolved {
         if let Some(k) = self.remote_at(line0, col) {
             return Some(k.clone());
         }
-        let sym = self.symbol_at(line0, col)?;
+        // (of functions of one name, all are under the first's key)
+        let sym = self.arity_root(self.symbol_at(line0, col)?);
         if let Some((m, _)) = self.extern_modules.iter().find(|(_, s)| **s == sym) {
             return Some((m.clone(), None));
         }
@@ -314,7 +320,7 @@ impl Resolved {
                 None => Some(sd.sym),
                 Some(f) => sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == f).map(|(_, s)| *s),
             };
-            let mut v = local.map(|s| self.occurrences(s)).unwrap_or_default();
+            let mut v: Vec<usize> = local.map(|s| self.arity_symbols(s).into_iter().flat_map(|s| self.occurrences(s)).collect()).unwrap_or_default();
             v.extend(self.remote.iter().filter(|(_, k)| *k == key).map(|(t, _)| *t));
             v.sort_unstable();
             return v;
@@ -326,7 +332,7 @@ impl Resolved {
             (None, None) => self.extern_modules.get(&key.0),
             (Some(f), None) => self.extern_fns.get(&(key.0.clone(), f.clone())),
         };
-        let mut v = local.map(|&s| self.occurrences(s)).unwrap_or_default();
+        let mut v: Vec<usize> = local.map(|&s| self.arity_symbols(s).into_iter().flat_map(|s| self.occurrences(s)).collect()).unwrap_or_default();
         v.extend(self.remote.iter().filter(|(_, k)| *k == key).map(|(t, _)| *t));
         v.sort_unstable();
         v
@@ -1707,10 +1713,14 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let name = tokens[def].text.clone();
             // A clause (`function nth([], _) -> :none;`) or a typed clause
             // after the first: the same function as the one before.
-            if kind == SymKind::Function && current_extern.is_none() {
-                let earlier = match struct_at(&structs, i) {
-                    Some(s) => structs[&s].functions.iter().find(|(n, _)| *n == name).map(|&(_, id)| id),
-                    None => functions.get(&name).copied(),
+            // An extern function of the same name, with other arguments,
+            // too (`integer_to_binary(n)` and `integer_to_binary(n, base)`):
+            // `split_arities` tells them apart.
+            if kind == SymKind::Function {
+                let earlier = match (&current_extern, struct_at(&structs, i)) {
+                    (Some(m), _) => extern_fns.get(&(m.clone(), name.clone())).copied(),
+                    (None, Some(s)) => structs[&s].functions.iter().find(|(n, _)| *n == name).map(|&(_, id)| id),
+                    (None, None) => functions.get(&name).copied(),
                 };
                 if let Some(id) = earlier {
                     refs.insert(def, id);
@@ -2567,7 +2577,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             aliased.insert(j);
         }
     }
-    Some(Resolved {
+    let mut resolved = Resolved {
+        arity_groups: HashMap::new(),
         other_interfaces: HashMap::new(),
         tokens,
         symbols,
@@ -2589,7 +2600,250 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         lib_types,
         lib_calls,
         structs,
-    })
+    };
+    resolved.split_arities();
+    Some(resolved)
+}
+
+/// The tokens' text at `k`, or `""`.
+fn text_at(tokens: &[Token], k: usize) -> &str {
+    tokens.get(k).map_or("", |t| t.text.as_str())
+}
+
+/// The index of the bracket that closes the one at `open` (`(`, `[`, `{`
+/// or `<`), if any.
+fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let angle = text_at(tokens, open) == "<";
+    let mut d = 0i32;
+    for k in open..tokens.len() {
+        match text_at(tokens, k) {
+            "(" | "[" | "{" => d += 1,
+            ")" | "]" | "}" => d -= 1,
+            "<" if angle => d += 1,
+            ">" if angle => d -= 1,
+            ">>" if angle => d -= 2,
+            ";" if angle => return None,
+            _ => {}
+        }
+        if d <= 0 {
+            return (d == 0).then_some(k);
+        }
+    }
+    None
+}
+
+/// The parts of the list in the brackets at `open`, split at its own
+/// commas: each part's first and last token (a trailing comma adds none).
+fn list_parts(tokens: &[Token], open: usize) -> Option<Vec<(usize, usize)>> {
+    let close = closing(tokens, open)?;
+    let mut parts = Vec::new();
+    let mut start = open + 1;
+    let mut k = open + 1;
+    while k < close {
+        match text_at(tokens, k) {
+            "(" | "[" | "{" => k = closing(tokens, k).unwrap_or(close),
+            "<" => {
+                // a type's arguments (not a comparison): `Map<K, V>`
+                if let Some(c) = closing(tokens, k).filter(|&c| c < close) {
+                    if !(k + 1..c).any(|i| matches!(text_at(tokens, i), "&&" | "||" | "==")) {
+                        k = c;
+                    }
+                }
+            }
+            "," => {
+                parts.push((start, k - 1));
+                start = k + 1;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    if start < close {
+        parts.push((start, close - 1));
+    }
+    Some(parts)
+}
+
+/// Whether the name at `k` declares a function (`function f(`, `call
+/// count(`, `cast add(`, `function get as find(`).
+fn declares_function(tokens: &[Token], k: usize) -> bool {
+    let kw = |i: usize| matches!(text_at(tokens, i), "function" | "call" | "cast");
+    k > 0 && matches!(text_at(tokens, k + 1), "(" | "<") && (kw(k - 1) || k >= 3 && text_at(tokens, k - 1) == "as" && kw(k - 3))
+}
+
+/// The fewest and the most arguments of the function declared at `k`
+/// (defaults may be left out).
+fn declared_arguments(tokens: &[Token], k: usize) -> Option<(usize, usize)> {
+    let mut open = k + 1;
+    if text_at(tokens, open) == "<" {
+        open = closing(tokens, open)? + 1;
+    }
+    if text_at(tokens, open) != "(" {
+        return None;
+    }
+    let parts = list_parts(tokens, open)?;
+    let defaults = parts
+        .iter()
+        .filter(|&&(a, b)| {
+            let mut d = 0i32;
+            (a..=b).any(|i| {
+                match text_at(tokens, i) {
+                    "(" | "[" | "{" | "<" => d += 1,
+                    ")" | "]" | "}" | ">" => d -= 1,
+                    _ => {}
+                }
+                d == 0 && text_at(tokens, i) == "="
+            })
+        })
+        .count();
+    Some((parts.len() - defaults, parts.len()))
+}
+
+impl Resolved {
+    /// How many arguments the call of the name at `j` passes, counting the
+    /// value before its dot (`a.plus(b)`) and the one `|>` passes; `None`
+    /// when the name is not called (a function value).
+    pub fn passed_arguments(&self, j: usize) -> Option<usize> {
+        let tokens = &self.tokens;
+        let mut open = j + 1;
+        if text_at(tokens, open) == "<" && called_with_types(tokens, j) {
+            open = closing(tokens, open)? + 1;
+        }
+        if text_at(tokens, open) != "(" {
+            return None;
+        }
+        let mut n = list_parts(tokens, open)?.len();
+        let mut head = j;
+        if j >= 2 && text_at(tokens, j - 1) == "." {
+            let recv = j - 2;
+            let rt = text_at(tokens, recv);
+            let value = matches!(rt, ")" | "]" | "}")
+                || rt.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && !self.extern_modules.contains_key(rt)
+                    && !self.refs.get(&recv).is_some_and(|&s| self.symbols[s].kind == SymKind::Module);
+            if value {
+                n += 1;
+            } else {
+                // `Shop.Money.plus(...)`: the call starts at `Shop`
+                head = recv;
+                while head >= 2 && text_at(tokens, head - 1) == "." && tokens[head - 2].kind == Kind::Word {
+                    head -= 2;
+                }
+            }
+        }
+        if head > 0 && text_at(tokens, head - 1) == "|>" {
+            n += 1;
+        }
+        Some(n)
+    }
+
+    /// The function a group of [`Resolved::arity_groups`] gives for `n`
+    /// arguments: the one that takes exactly as many at most, else one
+    /// that takes them.
+    pub fn arity_pick(groups: &[(usize, usize, usize)], n: usize) -> Option<usize> {
+        groups.iter().find(|g| g.1 == n).or_else(|| groups.iter().find(|g| g.0 <= n && n <= g.1)).map(|g| g.2)
+    }
+
+    /// Gives each function of a name that others share, with another number
+    /// of arguments, a symbol of its own, and each call the symbol of the
+    /// one it takes. (A function value stays with the first: the server
+    /// picks it with the type checker, see `fix_function_values`.)
+    fn split_arities(&mut self) {
+        let mut decls: HashMap<usize, Vec<(usize, (usize, usize))>> = HashMap::new();
+        let mut keys: Vec<usize> = self.refs.keys().copied().filter(|&k| declares_function(&self.tokens, k)).collect();
+        keys.sort_unstable();
+        for k in keys {
+            let s = self.refs[&k];
+            if self.symbols[s].kind != SymKind::Function {
+                continue;
+            }
+            if let Some(range) = declared_arguments(&self.tokens, k) {
+                decls.entry(s).or_default().push((k, range));
+            }
+        }
+        for (sym, ds) in decls {
+            let mut groups: Vec<(usize, usize, usize)> = Vec::new();
+            let mut owner: HashMap<usize, usize> = HashMap::new();
+            for (k, (fewest, most)) in ds {
+                let g = match groups.iter().find(|g| (g.0, g.1) == (fewest, most)) {
+                    Some(g) => g.2,
+                    None => {
+                        let id = if groups.is_empty() {
+                            sym
+                        } else {
+                            self.symbols.push(Symbol { name: self.symbols[sym].name.clone(), kind: SymKind::Function, def: k });
+                            self.symbols.len() - 1
+                        };
+                        groups.push((fewest, most, id));
+                        id
+                    }
+                };
+                owner.insert(k, g);
+            }
+            if groups.len() < 2 {
+                continue;
+            }
+            for (k, g) in owner {
+                self.refs.insert(k, g);
+            }
+            self.arity_groups.insert(sym, groups);
+        }
+        self.reassign_arities();
+    }
+
+    /// Gives each call of a function of [`Resolved::arity_groups`] the
+    /// symbol of the one it takes (again after `link_members` has found
+    /// the calls on values).
+    pub fn reassign_arities(&mut self) {
+        if self.arity_groups.is_empty() {
+            return;
+        }
+        let mut moves = Vec::new();
+        for (&t, &s) in &self.refs {
+            let Some(groups) = self.arity_group_of(s) else { continue };
+            if declares_function(&self.tokens, t) {
+                continue;
+            }
+            if let Some(g) = self.passed_arguments(t).and_then(|n| Self::arity_pick(groups, n)) {
+                if g != s {
+                    moves.push((t, g));
+                }
+            }
+        }
+        for (t, g) in moves {
+            self.refs.insert(t, g);
+        }
+    }
+
+    /// The first of the functions of one name that symbol `s` is one of
+    /// (`s` itself for any other).
+    pub fn arity_root(&self, s: usize) -> usize {
+        self.arity_groups.iter().find(|(_, g)| g.iter().any(|x| x.2 == s)).map_or(s, |(&root, _)| root)
+    }
+
+    /// The symbols of all the functions of the name of first symbol `s`.
+    pub fn arity_symbols(&self, s: usize) -> Vec<usize> {
+        match self.arity_groups.get(&s) {
+            Some(g) => g.iter().map(|x| x.2).collect(),
+            None => vec![s],
+        }
+    }
+
+    /// Of functions of one name taking `ranges` (fewest, most) arguments,
+    /// the most of the one token `t` names: by its symbol here, else by
+    /// the arguments it passes. `None` for a function value of another file.
+    pub fn arity_most(&self, t: usize, ranges: &[(usize, usize)]) -> Option<usize> {
+        if let Some(g) = self.refs.get(&t).and_then(|&s| self.arity_group_of(s).and_then(|g| g.iter().find(|x| x.2 == s))) {
+            return Some(g.1);
+        }
+        let n = self.passed_arguments(t)?;
+        ranges.iter().find(|r| r.1 == n).or_else(|| ranges.iter().find(|r| r.0 <= n && n <= r.1)).map(|r| r.1)
+    }
+
+    /// The groups of [`Resolved::arity_groups`] that symbol `s` is one of.
+    pub fn arity_group_of(&self, s: usize) -> Option<&Vec<(usize, usize, usize)>> {
+        self.arity_groups.values().find(|g| g.iter().any(|x| x.2 == s))
+    }
 }
 
 /// `pattern Name(` or `pattern Name<` at item level (after `{`, `}`, `;` or

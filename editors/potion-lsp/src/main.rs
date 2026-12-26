@@ -484,10 +484,11 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     }
                     items
                 });
-                // Typed clauses are one name: offered once.
+                // Typed clauses are one name: offered once. (Functions of
+                // one name with other numbers of parameters each.)
                 let mut seen = std::collections::HashSet::new();
                 let mut items = items;
-                items.retain(|i| !i.label.contains('@') && seen.insert((i.label.clone(), format!("{:?}", i.kind))));
+                items.retain(|i| !i.label.contains('@') && seen.insert((i.label.clone(), format!("{:?}", i.kind), detail_params(i.detail.as_deref().unwrap_or("")))));
                 serde_json::to_value(CompletionResponse::Array(items)).unwrap()
             })
         }
@@ -576,8 +577,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
             let include_decl = p.context.include_declaration && !on_decl;
             if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
                 let mut locs = Vec::new();
+                let arity = arity_at(docs, &tdp);
                 for (path, text, r, toks) in project_occurrences(docs, &here, &key) {
                     let Some(uri) = path_to_uri(&path) else { continue };
+                    let toks = same_arity(&path, &text, &r, toks, arity.as_ref());
                     for t in toks {
                         let is_decl = r.refs.get(&t).is_some_and(|&s| r.symbols[s].def == t);
                         if include_decl || !is_decl {
@@ -655,9 +658,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 }
                 #[allow(clippy::mutable_key_type)]
                 let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+                let arity = arity_at(docs, &tdp);
                 for (path, text, r, toks) in project_occurrences(docs, &here, &key) {
                     let Some(uri) = path_to_uri(&path) else { continue };
-                    let edits = toks
+                    let edits = same_arity(&path, &text, &r, toks, arity.as_ref())
                         .into_iter()
                         // `use Json.decode as read;`: `read` stays.
                         .filter(|t| !r.aliased.contains(t))
@@ -729,6 +733,7 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     // (`later.year` with `later` an extern struct of another file)
     let shared_structs = || path.is_some_and(|p| !project::shared(p, text).structs.is_empty());
     if r.structs.is_empty() && !capitalized_call && !capitalized_type && !sup_paths && !shared_structs() {
+        fix_function_values(path, text, &mut r);
         return Some(r);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
@@ -764,7 +769,37 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     linked.other_interfaces = other_interfaces(path, &r);
     linked.link_members(&|s| types.get(s).cloned().flatten(), &ret);
     linked.link_bounded_calls();
+    linked.reassign_arities();
+    fix_function_values(path, text, &mut linked);
     Some(linked)
+}
+
+/// A function of [`resolve::Resolved::arity_groups`] used as a value
+/// (`List.map(xs, factorial)`): the one the type checker took, by the
+/// function type expected there.
+fn fix_function_values(path: Option<&Path>, text: &str, r: &mut resolve::Resolved) {
+    if r.arity_groups.is_empty() {
+        return;
+    }
+    let values: Vec<usize> = r
+        .refs
+        .iter()
+        .filter(|&(&t, &s)| r.arity_group_of(s).is_some() && r.passed_arguments(t).is_none() && !matches!(r.tokens.get(t.wrapping_sub(1)).map(|t| t.text.as_str()), Some("function" | "call" | "cast" | "as")))
+        .map(|(&t, _)| t)
+        .collect();
+    if values.is_empty() {
+        return;
+    }
+    let Ok(module) = checked_module(path, text) else { return };
+    let uses = arity_uses(&module);
+    for t in values {
+        let tok = &r.tokens[t];
+        let Some(u) = uses.iter().find(|u| u.file == 0 && (u.line, u.col) == (tok.line, tok.col + 1) && u.name == tok.text) else { continue };
+        let Some(groups) = r.arity_group_of(r.refs[&t]) else { continue };
+        if let Some(&(_, _, g)) = groups.iter().find(|g| g.1 == u.most) {
+            r.refs.insert(t, g);
+        }
+    }
 }
 
 /// The struct a value of type `ty` has: `User`, or the server of a
@@ -882,6 +917,70 @@ fn chosen_clauses(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: u
     let pick = picks.iter().find(|p| (p.span.line, p.span.col) == at(start) || (p.span.line, p.span.col) == at(tok))?;
     let chosen: Vec<usize> = pick.clauses.iter().filter_map(|&i| defs.get(i).copied()).collect();
     (!chosen.is_empty()).then_some(chosen)
+}
+
+/// A use of a function of several of one name (docs/language.md,
+/// "Functions of one name"), as the compiler picked it: where it is, its
+/// name, and the most arguments the one it took has.
+#[derive(Debug, Clone, PartialEq)]
+struct ArityUse {
+    line: usize,
+    col: usize,
+    file: u32,
+    name: String,
+    most: usize,
+}
+
+/// Every [`ArityUse`] in the checked module: the type checker names each
+/// call (and function value) by the function it takes.
+fn arity_uses(module: &potion::ast::Module) -> Vec<ArityUse> {
+    use potion::ast::{Expr, ExprKind, Stmt};
+    fn note(out: &mut Vec<ArityUse>, e: &Expr, name: &str) {
+        if let Some((plain, most)) = name.split_once(potion::arity::MARK) {
+            if let Ok(most) = most.parse() {
+                out.push(ArityUse { line: e.span.line, col: e.span.col, file: e.span.file, name: plain.to_string(), most });
+            }
+        }
+    }
+    fn expr(e: &Expr, out: &mut Vec<ArityUse>) {
+        match &e.kind {
+            ExprKind::Var(n) | ExprKind::Call(n, _) | ExprKind::RemoteCall(_, n, _) | ExprKind::FnRef(_, n) | ExprKind::MethodCall(_, n, _) | ExprKind::ServerCall(_, _, n, _, _) => note(out, e, n),
+            ExprKind::ExternCall(c) => note(out, e, &c.function),
+            _ => {}
+        }
+        for c in e.children() {
+            expr(c, out);
+        }
+    }
+    fn stmts(body: &[Stmt], out: &mut Vec<ArityUse>) {
+        for s in body {
+            for e in s.exprs() {
+                expr(e, out);
+            }
+            // (its own blocks and those of the expressions in it)
+            for b in s.blocks() {
+                stmts(b, out);
+            }
+        }
+    }
+    fn module_uses(m: &potion::ast::Module, out: &mut Vec<ArityUse>) {
+        for f in &m.functions {
+            stmts(&f.body, out);
+            for p in &f.params {
+                if let Some(d) = &p.default {
+                    expr(d, out);
+                }
+            }
+        }
+        for s in &m.structs {
+            module_uses(s, out);
+        }
+    }
+    let mut out = Vec::new();
+    module_uses(module, &mut out);
+    out.sort_by_key(|u| (u.file, u.line, u.col));
+    out.dedup();
+    out
 }
 
 fn binding_type<'a>(
@@ -1165,6 +1264,37 @@ fn locate(docs: &Docs, path: &Path, text: &str, r: &resolve::Resolved, t: usize)
 /// `Module` (Potion, shared extern or lib), `Shop.Price` and built-in types
 /// such as `Option`.
 fn remote_target(
+    docs: &Docs,
+    here: Option<&Path>,
+    text: &str,
+    line0: usize,
+    col: usize,
+) -> Option<(PathBuf, String, resolve::Resolved, usize)> {
+    let (path, target_text, tr, sym) = remote_target_by_name(docs, here, text, line0, col)?;
+    // Of functions of one name, the one the call takes (by its number of
+    // arguments), or as a value the one the type checker took.
+    let Some(groups) = tr.arity_group_of(sym).cloned() else {
+        return Some((path, target_text, tr, sym));
+    };
+    let r = resolve::resolve(text)?;
+    let tok = r.token_at(line0, col)?;
+    let picked = match r.passed_arguments(tok) {
+        Some(n) => resolve::Resolved::arity_pick(&groups, n),
+        None => checked_module(here, text).ok().and_then(|m| {
+            let mut start = tok;
+            while start >= 2 && r.tokens[start - 1].text == "." && r.tokens[start - 2].kind == potion_fmt::Kind::Word {
+                start -= 2;
+            }
+            let at = |k: usize| (r.tokens[k].line, r.tokens[k].col + 1);
+            let u = arity_uses(&m).into_iter().find(|u| u.file == 0 && u.name == r.tokens[tok].text && ((u.line, u.col) == at(tok) || (u.line, u.col) == at(start)))?;
+            groups.iter().find(|g| g.1 == u.most).map(|g| g.2)
+        }),
+    };
+    Some((path, target_text, tr, picked.unwrap_or(sym)))
+}
+
+/// [`remote_target`] by the name alone.
+fn remote_target_by_name(
     docs: &Docs,
     here: Option<&Path>,
     text: &str,
@@ -3482,6 +3612,73 @@ fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey>
     r.project_key_at(line0, col)
 }
 
+/// How many parameters the first list in a completion's detail has
+/// (`export (n: int, acc: int): int` has 2); `None` without one.
+fn detail_params(detail: &str) -> Option<usize> {
+    let open = detail.find('(')?;
+    let (mut d, mut n, mut any) = (0i32, 0usize, false);
+    let mut prev = ' ';
+    for c in detail[open..].chars() {
+        let arrow = c == '>' && prev == '-';
+        prev = c;
+        match c {
+            '(' | '[' | '{' | '<' => d += 1,
+            '>' if arrow => {}
+            ')' | ']' | '}' | '>' => d -= 1,
+            ',' if d == 1 => n += 1,
+            c if d >= 1 && !c.is_whitespace() => any = true,
+            _ => {}
+        }
+        if d == 0 {
+            break;
+        }
+    }
+    Some(if any { n + 1 } else { 0 })
+}
+
+/// Of functions of one name, the one at `tdp`: the (fewest, most)
+/// arguments of each of the name, and the most of that one.
+fn arity_at(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<(Vec<(usize, usize)>, usize)> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let here = uri_to_path(&tdp.text_document.uri);
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    let r = analyze(here.as_deref(), text)?;
+    let group = |r: &resolve::Resolved, sym: usize| {
+        let g = r.arity_group_of(sym)?;
+        Some((g.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), g.iter().find(|x| x.2 == sym)?.1))
+    };
+    match r.symbol_at(line0, col) {
+        Some(sym) => group(&r, sym),
+        None => {
+            let (_, _, tr, sym) = remote_target(docs, here.as_deref(), text, line0, col)?;
+            group(&tr, sym)
+        }
+    }
+}
+
+/// Of `toks` (naming a function of several of one name, see [`arity_at`]),
+/// those that name the same one; all of them for any other `arity`.
+fn same_arity(path: &Path, text: &str, r: &resolve::Resolved, toks: Vec<usize>, arity: Option<&(Vec<(usize, usize)>, usize)>) -> Vec<usize> {
+    let Some((ranges, most)) = arity else { return toks };
+    let uses = std::cell::OnceCell::new();
+    toks.into_iter()
+        .filter(|&t| match r.arity_most(t, ranges) {
+            Some(m) => m == *most,
+            // A function value: the one the type checker took.
+            None => {
+                let uses = uses.get_or_init(|| checked_module(Some(path), text).map(|m| arity_uses(&m)).unwrap_or_default());
+                let mut start = t;
+                while start >= 2 && r.tokens[start - 1].text == "." && r.tokens[start - 2].kind == potion_fmt::Kind::Word {
+                    start -= 2;
+                }
+                let at = |k: usize| (r.tokens[k].line, r.tokens[k].col + 1);
+                uses.iter().any(|u| u.file == 0 && u.name == r.tokens[t].text && u.most == *most && ((u.line, u.col) == at(t) || (u.line, u.col) == at(start)))
+            }
+        })
+        .collect()
+}
+
 /// Every file of the project mentioning `key`, with its text, resolution
 /// and the tokens that name it.
 /// Edits renaming the `use ... as` name at `tdp` (empty when `new_name`
@@ -4966,8 +5163,27 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     let mut pending: Option<DocumentSymbol> = None;
     // The function or handler whose signature (ending in `;`) was last,
     // while its clauses follow.
-    let mut signature: Option<String> = None;
+    // (with its number of parameters: one of another number is another
+    // function of the name)
+    let mut signature: Option<(String, usize)> = None;
     let mut depth = 0usize;
+    // How many parameters the list at `start` (its `(`) has.
+    fn param_count(toks: &[&potion_fmt::Token], start: usize) -> usize {
+        let (mut d, mut n, mut any) = (0i32, 0usize, false);
+        for t in toks.iter().skip(start) {
+            match t.text.as_str() {
+                "(" | "[" | "{" | "<" => d += 1,
+                ")" | "]" | "}" | ">" => d -= 1,
+                "," if d == 1 => n += 1,
+                _ if d >= 1 => any = true,
+                _ => {}
+            }
+            if d == 0 {
+                break;
+            }
+        }
+        if any { n + 1 } else { 0 }
+    }
     fn add(stack: &mut [(DocumentSymbol, usize)], modules: &mut Vec<DocumentSymbol>, sym: DocumentSymbol) {
         match stack.last_mut() {
             Some((m, _)) => m.children.get_or_insert_with(Vec::new).push(sym),
@@ -5225,8 +5441,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 j += 1;
             }
             // A clause of the signature before: the same entry.
-            let clause = signature.as_deref() == Some(name.text.as_str());
-            signature = (toks.get(j).is_some_and(|e| e.text == ";")).then(|| name.text.clone()).or(if clause { signature.clone() } else { None });
+            let params = param_count(&toks, if t == "receive" { i + 1 } else { i + 2 });
+            let clause = signature.as_ref() == Some(&(name.text.clone(), params));
+            signature = (toks.get(j).is_some_and(|e| e.text == ";")).then(|| (name.text.clone(), params)).or(if clause { signature.clone() } else { None });
             let export = toks[i - 1].text == "export";
             let head = match t {
                 "receive" => String::new(),
@@ -5618,8 +5835,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 children: None,
             };
             // A clause of the signature before: the same entry.
-            let clause = signature.as_deref() == Some(name.text.as_str());
-            signature = (toks.get(j).is_some_and(|e| e.text == ";")).then(|| name.text.clone()).or(if clause { signature.clone() } else { None });
+            let params = param_count(&toks, if aliased { i + 4 } else { i + 2 });
+            let clause = signature.as_ref() == Some(&(name.text.clone(), params));
+            signature = (toks.get(j).is_some_and(|e| e.text == ";")).then(|| (name.text.clone(), params)).or(if clause { signature.clone() } else { None });
             if !clause {
                 add(&mut stack, &mut modules, sym);
             }
@@ -6219,6 +6437,49 @@ mod tests {
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, c as u32) };
         let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["all", "one", "run", "transaction"]);
+    }
+
+    #[test]
+    fn functions_of_one_name() {
+        let path = std::fs::canonicalize("../../examples/SameNames.potion").unwrap();
+        let src = std::fs::read_to_string(&path).unwrap();
+        let r = resolve_typed(Some(&path), &src).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        let line_of = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap();
+        // the declaration the name at `needle` (in the line with `s`) refers to
+        let decl = |s: &str, needle: &str| {
+            let l = line_of(s);
+            let c = lines[l].find(needle).unwrap();
+            let k = r.token_at(l, c).unwrap();
+            r.tokens[r.symbols[r.refs[&k]].def].line - 1
+        };
+        let f1 = line_of("export function factorial(n: int)");
+        let f2 = line_of("function factorial(n: int, acc: int)");
+        assert_eq!(decl("-> factorial(n, 1);", "factorial(n, 1)"), f2);
+        assert_eq!(decl("return factorial(n - 1", "factorial(n - 1"), f2);
+        assert_eq!(decl("factorial(5),", "factorial(5)"), f1);
+        // as a value: the one the expected function type fits
+        assert_eq!(decl("List.map([1, 2, 3], factorial)", "factorial)"), f1);
+        // `|>` passes one
+        assert_eq!(decl("\"cups\" |> show(2)", "show(2)"), line_of("function show(name: string, n: int)"));
+        assert_eq!(decl("(area(3), area(3, 4))", "area(3, 4)"), line_of("pure function area(width: float"));
+        // the value before the dot counts
+        assert_eq!(decl(".plus(Money(50), Money(25))", "plus(Money(50)"), line_of("export function plus(a: Money, b: Money, c: Money)"));
+        assert_eq!(decl("shelf.count(\"cup\")", "count(\"cup\")"), line_of("export call count(state: Shelf, name: string)"));
+        assert_eq!(decl("shelf.count(\"cup\")", "count()"), line_of("export call count(state: Shelf): int"));
+        assert_eq!(decl("shelf.add(\"cup\", 4)", "add"), line_of("export cast add(state: Shelf, name: string, n: int)"));
+        assert_eq!(decl("erlang.integer_to_binary(255, 16)", "integer_to_binary(255, 16)"), line_of("function integer_to_binary(n: int, base: int)"));
+        // each in the outline, the extern ones too
+        let outline = document_symbols(&src);
+        assert_eq!(outline[0].children.as_ref().unwrap().len(), 2);
+        // a function value that takes the second of the name
+        let src = "module M {\n    function pair(a: int, b: int): int -> a + b;\n    function pair(a: int): int -> pair(a, a);\n\n    export function main(): list<int> -> List.map([1, 2], pair);\n}\n";
+        let r = resolve_typed(None, src).unwrap();
+        let k = r.tokens.iter().rposition(|t| t.text == "pair").unwrap();
+        assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 3);
+        let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
+        assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
+        assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
     }
 
     #[test]
