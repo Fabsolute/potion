@@ -1,0 +1,29 @@
+use Web;
+
+struct Login(user: string, admin: bool = false);
+
+module Main {
+    function login(secret: string = "only-for-this-lesson-0123456789abcdef"): SealedCookie<Login> {
+        return SealedCookie<Login>("login", [secret]);
+    }
+
+    // The request that a browser sends with this cookie.
+    function request(value: string): Request -> Request("GET", [], {}, {"cookie": "login=${value}"}, "");
+
+    function greet(req: Request): string {
+        return match (login().read(req)) {
+            Ok(Login(user, admin)) -> "hello ${user}, admin: ${admin}",
+            #none -> "please log in",
+        };
+    }
+
+    export function main() {
+        const cookie = login().cookie(Login("ada", admin: true));
+        const forged = login("a-secret-that-somebody-else-made-up").cookie(Login("eve", admin: true));
+
+        IO.println("sealed: ${greet(request(cookie.value))}");
+        IO.println("changed: ${greet(request("${cookie.value}x"))}");
+        IO.println("forged: ${greet(request(forged.value))}");
+        IO.println("no cookie: ${greet(Request("GET", [], {}, {}, ""))}");
+    }
+}

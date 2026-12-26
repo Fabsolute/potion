@@ -201,6 +201,8 @@ lessons = [
     "html-attributes",
     "pages",
     "forms",
+    "cookies",
+    "sealed-cookies",
 ]
 
 [[chapter]]

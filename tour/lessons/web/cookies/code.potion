@@ -1,0 +1,35 @@
+use Web;
+
+module Main {
+    function show(reply: Http.Reply) {
+        const response = Http.response(reply);
+        IO.println("${response.status} ${Map.get(response.headers, "location") ?? response.body}");
+        for (const cookie in response.cookies) {
+            IO.println("  set-cookie: ${cookie.header()}");
+        }
+    }
+
+    export function main() {
+        show(Shop.page(Request("GET", [], {}, {}, "")));
+        show(Shop.choose("dark"));
+        show(Shop.page(Request("GET", [], {}, {"cookie": "theme=dark"}, "")));
+        show(Shop.forget());
+    }
+}
+
+// file: Shop.potion
+use Web;
+
+module Shop {
+    export function page(req: Request): Http.Reply {
+        const theme = Http.cookie(req, "theme") ?? "light";
+        return Http.text("a ${theme} page");
+    }
+
+    export function choose(theme: string): Http.Reply {
+        return Http.redirect("/")
+            .with_cookie(Cookie("theme", theme, max_age: Ok(Duration(days: 365))));
+    }
+
+    export function forget(): Http.Reply -> Http.redirect("/").without_cookie("theme");
+}
