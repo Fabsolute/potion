@@ -1,6 +1,6 @@
 struct Countdown(from: int): Iterable<int> {
     export function iterate(c: Countdown): stream<int> {
-        return Stream.iterate(c.from, (n) -> n - 1) |> Stream.take_while((n) -> n > 0);
+        return Stream.iterate(c.from, n -> n - 1) |> Stream.take_while(n -> n > 0);
     }
 }
 

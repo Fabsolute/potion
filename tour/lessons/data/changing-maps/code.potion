@@ -12,7 +12,7 @@ module Main {
             {...menu, ...specials},
             stock,
             Map.remove(menu, #tea),
-            Map.map(menu, (price) -> price * 2),
+            Map.map(menu, price -> price * 2),
             Map.filter(menu, (_, price) -> price > 30),
         ];
     }

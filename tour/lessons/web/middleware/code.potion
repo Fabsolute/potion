@@ -9,7 +9,7 @@ struct Me(): Controller {
 
 module Main {
     function branded(handler: Http.Handler): Http.Handler {
-        return (req) -> {
+        return req -> {
             const response = Http.response(handler(req));
             return {...response, headers: {...response.headers, "x-made-with": "potion"}};
         };

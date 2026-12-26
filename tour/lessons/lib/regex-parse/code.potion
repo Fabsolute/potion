@@ -3,7 +3,7 @@ module Main {
         const Ok(re) = Regex.parse(pattern, "i") else {
             return Error("not a pattern: ${pattern}");
         };
-        return Ok(List.filter(lines, (line) -> Regex.matches(line, re)));
+        return Ok(List.filter(lines, line -> Regex.matches(line, re)));
     }
 
     export function main(): (Result<list<string>, string>, Result<list<string>, string>, list<string>, string) {

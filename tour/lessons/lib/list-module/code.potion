@@ -7,8 +7,8 @@ module Main {
         const prices = List.map(drinks, price);
 
         IO.println("dearest: ${List.max(prices) ?? 0}");
-        IO.println("any over 30: ${List.any(prices, (p) -> p > 30)}");
-        IO.println("all over 30: ${List.all(prices, (p) -> p > 30)}");
+        IO.println("any over 30: ${List.any(prices, p -> p > 30)}");
+        IO.println("all over 30: ${List.all(prices, p -> p > 30)}");
 
         const names = drinks
             |> List.unique()

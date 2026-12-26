@@ -17,8 +17,8 @@ module Main {
 
     pure function report(marks: list<int>, names: list<string>): (int, int, string) {
         return (
-            count_if(marks, (mark) -> mark >= 50),
-            count_if(names, (name) -> name != "Ada"),
+            count_if(marks, mark -> mark >= 50),
+            count_if(names, name -> name != "Ada"),
             last(names, "nobody"),
         );
     }

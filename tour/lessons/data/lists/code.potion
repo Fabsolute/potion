@@ -7,7 +7,7 @@ module Main {
             List.length(more),
             List.sort(more),
             List.reduce(more, 0, (sum, x) -> sum + x),
-            List.map(xs, (x) -> "no. ${x}"),
+            List.map(xs, x -> "no. ${x}"),
         );
     }
 }

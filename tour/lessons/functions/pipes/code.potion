@@ -3,7 +3,7 @@ module Main {
         return "  the quick brown fox jumps  "
             |> String.trim()
             |> String.split(" ")
-            |> List.filter((word) -> String.length(word) > 3)
+            |> List.filter(word -> String.length(word) > 3)
             |> List.map(String.upper)
             |> String.join(", ");
     }
