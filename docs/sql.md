@@ -782,6 +782,36 @@ module Accounts {
   connection while `work` runs. A process that `work` starts does not.
   A transaction in a transaction is as the package makes it.
 
+### Any database
+
+`SqlDatabase` is also the type of a database whose package the code does
+not know. `App.Db` goes wherever a `SqlDatabase` is expected (a parameter,
+a struct's field, a list), and the value has the same four calls, checked
+in the same way. So a package can keep something in the program's database, in a table of
+its own:
+
+```sql
+-- file: counters.sql
+create table counters (name text primary key, n bigint not null);
+```
+
+```potion
+struct Counters(db: SqlDatabase) {
+    export function up(c: Counters, name: string): Result<int, SqlError> -> c.db.transaction((tx): Result<int, SqlError> -> {
+        tx.run(sql"update counters set n = n + 1 where name = ${name}")?;
+        const n = tx.one<int>(sql"select n from counters where name = ${name}")?;
+        return Ok(n ?? 0);
+    });
+}
+```
+
+- The program writes `Counters(App.Db)`. In a transaction of `App.Db`, the
+  queries of `Counters` run in it too: it is the same database.
+- A package's queries are checked against the schema of its own `[sql]`,
+  not the program's: it ships a schema with the tables it uses, and its
+  README tells the program to add them to its migrations.
+- A database that is not running raises, as a query on `App.Db` does.
+
 ### Errors
 
 A `SqlError` is `(#unique | #foreign_key | #not_null | #check |

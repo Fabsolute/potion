@@ -4398,6 +4398,75 @@ module Things {
     }
 }
 "#;
+    // Code that takes any database, as a package's does: `App.Db` is a
+    // `SqlDatabase` wherever a value goes.
+    let any = r#"struct Names(db: SqlDatabase, label: string = "names") {
+    export function count(n: Names): Result<int, SqlError> {
+        const found = n.db.one<int>(sql"select count(*) from users")?;
+        return Ok(found ?? 0);
+    }
+
+    export function age(n: Names): Result<int, SqlError | string> -> n.db.transaction((tx): Result<int, SqlError | string> -> {
+        const own = tx.run(sql"update users set age = age + 1")?;
+        IO.println("inside: ${Log.through()}");
+        const other = App.Db.run(sql"update users set age = age + 1")?;
+        IO.println("App.Db inside: ${Log.through()}");
+        return more(tx, own + other);
+    });
+
+    function more(db: SqlDatabase, n: int): Result<int, string> -> n > 0 ? Ok(n) : Error("none");
+}
+
+
+
+module AnyDb {
+    function show(r: Result<int, SqlError | string>): string -> match (r) {
+        Ok(n) -> "${n}",
+        Error((text: string)) -> text,
+        Error((kind, text)) -> "${kind} ${text}",
+    };
+
+    function counts(dbs: list<SqlDatabase>): string -> String.join([db in dbs -> show(Names(db).count())], " ");
+
+    function maybe(db: Option<SqlDatabase>): string -> match (db) {
+        Ok(d) -> show(Names(d).count()),
+        #none -> "no database",
+    };
+
+    function pick(slot: #here | (#db, SqlDatabase)): string -> match (slot) {
+        (#db, db) -> show(db.run(sql"update users set age = 1")),
+        #here -> "here",
+    };
+
+    function rows(db: SqlDatabase): string -> match (db.all<User>(sql"select id, name, email, tier from users where name <> ${"Zed"}")) {
+        Ok(users) -> String.join([u in users -> u.name], ","),
+        Error((kind, text)) -> "${kind} ${text}",
+    };
+
+    export function demo() {
+        App.start();
+        IO.println(show(Names(App.Db).count()));
+        IO.println(show(Names(App.Db).age()));
+        const servers = [App.Db, App.Db];
+        IO.println(counts(servers));
+        IO.println(counts([App.Db]));
+        const one: Option<server<Fake>> = Ok(App.Db);
+        IO.println("${maybe(one)}, ${maybe(#none)}");
+        IO.println("${pick((#db, App.Db))}, ${pick(#here)}");
+        const by_name: map<string, SqlDatabase> = {"main": App.Db, "alone": Fake.start()};
+        for (const (name, db) in by_name) {
+            IO.println("${name}: ${rows(db)}");
+        }
+        const found = App.Db == Names(App.Db).db ? "same" : "other";
+        IO.println(found);
+    }
+
+    export function early(): string -> match (try Names(App.Db).count()) {
+        Ok(_) -> "ran",
+        Error((_, text)) -> text,
+    };
+}
+"#;
     let project = out_dir("sql-database");
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("potion.toml"), "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[sql]\ndialect = \"postgres\"\nschema = \"schema.sql\"\n").unwrap();
@@ -4426,6 +4495,7 @@ create table things (
     std::fs::write(project.join("src/Fake.potion"), fake).unwrap();
     std::fs::write(project.join("src/Shop.potion"), shop).unwrap();
     std::fs::write(project.join("src/Things.potion"), things).unwrap();
+    std::fs::write(project.join("src/AnyDb.potion"), any).unwrap();
     let potion = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&project).stdin(std::process::Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
@@ -4454,6 +4524,14 @@ create table things (
          0 users\n\
          ok\n"
     );
+    let (code, stdout, stderr) = potion(&["run", "AnyDb", "demo"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "2\ninside: tx\nApp.Db inside: tx\n6\n2 2\n2\n2, no database\n3, here\nalone: Ada,Bob\nmain: Ada,Bob\nsame\nok\n"
+    );
+    let (_, stdout, stderr) = potion(&["run", "AnyDb", "early"]);
+    assert!(stdout.contains("no database runs under the name `Potion.App.Db`"), "{stdout}{stderr}");
     // What the call reads each row as, against the query's columns.
     let check = |source: &str| {
         std::fs::write(project.join("src/T.potion"), source).unwrap();
@@ -4478,6 +4556,11 @@ create table things (
         ("App.Db.all<atom>(sql\"select tier from users\")", "an `atom` could be any name"),
         ("App.Db.all<SqlValue<string>>(sql\"select name from users\")", "a `SqlValue<string>` may be any struct"),
         ("App.Db.query(\"select 1\", [])", "`query` is what the database's package gives the calls that run queries: run a `sql\"...\"` with `all<T>`, `one<T>` or `run`"),
+        ("Names(App.Db).db.all<Bad>(sql\"select id from users\")", "the field `id` of `Bad` cannot be read from this query's column `id`: it is `int` in Potion"),
+        ("(d: SqlDatabase) -> d.query(\"select 1\", [])", "`query` is what the database's package gives the calls that run queries"),
+        ("(d: SqlDatabase) -> d.migration_transaction(d)", "a `SqlDatabase` has no function `migration_transaction` for a program (it has: `all`, `one`, `run`, `transaction`)"),
+        ("(d: Names) -> d.db.one(sql\"select id from users\")", "give the type of a row: `d.db.one<User>(sql\"...\")`"),
+        ("Names(3)", "expected `SqlDatabase`, found `int`"),
         ("App.Db.all<Line>(sql\"select spot from things\")", "this query's column `spot` cannot be read as a `Line`: it is `bytes` in Potion, or `Point`, as `extern sql` declares it"),
     ] {
         let (code, stderr) = check(&returning(body));
@@ -11612,6 +11695,27 @@ fn dates_and_times() {
     let user = "module U { export function demo(): string { return DateTime(0).to_string(); } }";
     let message = compile_error(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default());
     assert!(message.contains("the lib's `DateTime` uses the lib's `Date`, which your `Date`"), "{message}");
+}
+
+#[test]
+fn type_arguments_after_a_call() {
+    // They are the outer call's, though both calls start at one place.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("type_arguments_after_a_call");
+    let src = r#"struct Text(s: string) {
+    export function read<T: json>(t: Text): Result<T, string> -> Json.decode<T>(t.s);
+}
+module M {
+    function make<T>(x: T, s: string): Text -> Text(s);
+    export function f(): (Result<int, string>, Result<bool, string>, Result<int, string>) ->
+        (Text("4").read<int>(), make<string>("a", "true").read<bool>(), make(1, "5").read<int>());
+}
+"#;
+    build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.M':f() =:= {{ok, 4}, {ok, true}, {ok, 5}}"]);
 }
 
 #[test]

@@ -2272,16 +2272,29 @@ fn extern_server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         format!("{{'fun',{l},{{clauses,[{}]}}}}", clause(l, &[], &[local(l, EXTERN_START, &args)]))
     };
     let alone = format!("{{atom,{l},{}}}", atom(&format!("{m}@")));
+    let mut start_alone = vec![remote(l, EXTERN_MODULE, "alone", &[format!("{{atom,{l},{}}}", atom(&m)), alone.clone(), start_with(&alone)])];
+    if module.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) if n == crate::ast::SQL_DATABASE)) {
+        start_alone.insert(0, know_database(l, alone, &m));
+    }
     let forms = vec![
         function(l, "start@", 2, &[clause(l, &[name.clone(), state.clone()], &[remote(l, EXTERN_MODULE, "start", &[name.clone(), start_with(&name)])])]),
         function(
             l,
             "start",
             1,
-            &[clause(l, &[state.clone()], &[remote(l, EXTERN_MODULE, "alone", &[format!("{{atom,{l},{}}}", atom(&m)), alone.clone(), start_with(&alone)])])],
+            &[clause(l, &[state.clone()], &start_alone)],
         ),
     ];
     (vec![format!("{{{},2}}", atom("start@")), format!("{{{},1}}", atom("start"))], forms)
+}
+
+/// `persistent_term:put({'$potion_db', Name}, 'Potion.Postgres')`: which
+/// package's functions run the queries of the database registered as `name`,
+/// for a value whose type says only `SqlDatabase` (`Potion.db@` in
+/// lib/Sql.potion reads it).
+fn know_database(l: usize, name: String, server: &str) -> String {
+    let key = format!("{{tuple,{l},[{{atom,{l},'$potion_db'}},{name}]}}");
+    remote(l, "persistent_term", "put", &[key, format!("{{atom,{l},{}}}", atom(server))])
 }
 
 /// A supervisor's functions: `start/0` (registers it under its own name and
@@ -2317,6 +2330,7 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     // iolist_to_binary([Prefix, <<".Name">>])
     let under = |cl: usize, name: &str| remote(cl, "erlang", "iolist_to_binary", &[list_of(cl, &[prefix.clone(), binary_lit(cl, &format!(".{name}"))])]);
     let mut specs = Vec::new();
+    let mut databases = Vec::new();
     let mut starts = Vec::new();
     let mut keyed = Vec::new();
     for c in &sup.children {
@@ -2376,6 +2390,9 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 // An extern server: 'Potion.Database':'start@'(...), the
                 // library's process itself the child.
                 let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
+                if c.database {
+                    databases.push(know_database(cl, name.clone(), &beam_module(server)));
+                }
                 let starter = if c.extern_server { "start@" } else { "start_link" };
                 let run = remote(cl, &beam_module(server), starter, &[name, local(cl, &f.name, &[prefix.clone()])]);
                 starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()], &[run]));
@@ -2405,7 +2422,8 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     // The prefix is kept in the process dictionary: `potion start --watch`
     // runs `init` again with it to find a changed supervisor's new children.
     let keep = remote(l, "erlang", "put", &[format!("{{atom,{l},'$potion_prefix'}}"), prefix.clone()]);
-    forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &[keep, init])]));
+    let body: Vec<String> = std::iter::once(keep).chain(databases).chain(std::iter::once(init)).collect();
+    forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &body)]));
     if !starts.is_empty() {
         forms.push(function(l, "start_child@", 2, &starts));
     }

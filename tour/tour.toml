@@ -195,6 +195,7 @@ lessons = [
     "extern-sql",
     "databases",
     "transactions",
+    "any-database",
     "migrations",
     "web",
     "routes",

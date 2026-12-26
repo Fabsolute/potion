@@ -25,6 +25,9 @@ extern module "Potion.sqltypes@" as SqlTypes {
 extern module records {
     unchecked function get_module(record: unknown): atom;
 }
+extern module persistent_term {
+    unchecked function get as find(key: unknown, default: atom): atom;
+}
 extern module "Potion.erlang@" as Erl {
     unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
@@ -119,18 +122,22 @@ module "Potion.sql@" {
 //         | {option, Value} | {list, Value}
 //         | {from_sql, StructModule, Value} (a struct that implements `SqlValue`)
 //
+// Called on a value whose type is only `SqlDatabase`, the module is
+// `#"Potion.SqlDatabase"`, and the package's is the one that the supervisor
+// (its `init`) or `start` put in `persistent_term` for the server's name.
+//
 // In a transaction, the process keeps the connection the package gave it
 // under `{'$potion_tx', Name}`: every query on that name in the process
 // goes through it.
 module "Potion.db@" {
     export function all(db: atom, name: unknown, query: unknown, spec: unknown): Result<list<unknown>, SqlError> {
-        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
         const read = reader(spec, result.columns)?;
         return read_rows(read, result.rows, []);
     }
 
     export function one(db: atom, name: unknown, query: unknown, spec: unknown): Result<Option<unknown>, SqlError> {
-        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
         const read = reader(spec, result.columns)?;
         return match (result.rows) {
             [] -> Ok(#none),
@@ -143,12 +150,22 @@ module "Potion.db@" {
     }
 
     export function run(db: atom, name: unknown, query: unknown): Result<int, SqlError> {
-        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
         return Ok(result.count);
     }
 
     export function transaction(db: atom, name: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
-        return erlang.call_transaction(db, #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> -> inside(name, conn, work)]);
+        return erlang.call_transaction(package(db, name), #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> -> inside(name, conn, work)]);
+    }
+
+    function package(db: atom, name: unknown): atom {
+        if (db != #"Potion.SqlDatabase") {
+            return db;
+        }
+        return match ((name, persistent_term.find((#"$potion_db", name), #undefined))) {
+            ((entry: atom), #undefined) -> raise "no database runs under the name `${entry}`: is its supervisor started?",
+            (_, found) -> found,
+        };
     }
 
     // The connection queries on `name` go through: the transaction's, in

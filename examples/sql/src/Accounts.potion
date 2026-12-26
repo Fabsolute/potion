@@ -72,6 +72,15 @@ supervisor App {
     Canned() as Db;
 }
 
+/// Works on any database, whatever package it is from, as code of a
+/// package does: `Audit(App.Db)`.
+struct Audit(db: SqlDatabase) {
+    export function customers(audit: Audit): Result<int, SqlError> {
+        const found = audit.db.all<Customer>(sql"select id, name, email, tier from users")?;
+        return Ok(List.length(found));
+    }
+}
+
 module Accounts {
     /// Every customer of a tier: the columns are checked against
     /// `Customer` when the program is built.
@@ -131,6 +140,11 @@ module Accounts {
         match (upgrade(1, 40)) {
             Ok(n) -> IO.println("upgraded ${n}"),
             Error((text: string)) -> IO.println("error: ${text}"),
+            Error((kind, why)) -> IO.println("error: ${kind} ${why}"),
+        };
+        IO.println("audit:");
+        match (Audit(App.Db).customers()) {
+            Ok(n) -> IO.println("${n} customers"),
             Error((kind, why)) -> IO.println("error: ${kind} ${why}"),
         };
     }

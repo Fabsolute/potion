@@ -908,6 +908,8 @@ pub struct Child {
     /// The child is an extern server (set by `resolve::qualified_types`):
     /// its `start` starts the library's process, a child of the supervisor.
     pub extern_server: bool,
+    /// The extern server is a database (it implements `SqlDatabase`).
+    pub database: bool,
     pub span: Span,
 }
 

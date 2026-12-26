@@ -884,6 +884,11 @@ fn check_function_uses(module: &Module, others: &Interfaces) -> Result<()> {
     Ok(())
 }
 
+/// The error for `App.Db.query(...)`.
+fn raw_query(span: Span) -> CompileError {
+    CompileError::new("`query` is what the database's package gives the calls that run queries: run a `sql\"...\"` with `all<T>`, `one<T>` or `run`", span)
+}
+
 /// Whether `name` is an extern server (see [`EXTERN_SERVERS`]).
 fn is_extern_server(name: &str) -> bool {
     EXTERN_SERVERS.with(|e| e.borrow().contains(name))
@@ -5608,10 +5613,7 @@ impl FnCtx<'_> {
             // Its text would go past `sql"..."` and the check, and outside
             // a transaction the call is in.
             if f == "query" {
-                return Err(CompileError::new(
-                    "`query` is what the database's package gives the calls that run queries: run a `sql\"...\"` with `all<T>`, `one<T>` or `run`",
-                    span,
-                ));
+                return Err(raw_query(span));
             }
         }
         let callable = |n: &str, sig: &Sig| {
@@ -5642,10 +5644,14 @@ impl FnCtx<'_> {
     fn db_call(&self, e: &mut Expr, recv: Expr, s: &str, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let server = recv.ty.clone().unwrap_or_else(|| Type::Server(Box::new(Type::Struct(s.to_string(), Vec::new()))));
-        let shown_recv = match &recv.kind {
-            ExprKind::Var(v) => v.clone(),
-            _ => "App.Db".to_string(),
-        };
+        fn shown(e: &Expr) -> Option<String> {
+            match &e.kind {
+                ExprKind::Var(v) => Some(v.clone()),
+                ExprKind::Field(r, f) => shown(r).map(|r| format!("{r}.{f}")),
+                _ => None,
+            }
+        }
+        let shown_recv = shown(&recv).unwrap_or_else(|| "App.Db".to_string());
         let error = sql_error_type();
         let result = |ok: Type, err: Type| Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), ok]), Type::Tuple(vec![Type::AtomLit("error".into()), err])]).map_err(|m| CompileError::new(m, span));
         let module = Expr::new(ExprKind::Atom(crate::codegen::beam_module(s)), span);
@@ -6454,7 +6460,11 @@ impl FnCtx<'_> {
             },
             _ => None,
         };
+        // Type arguments given to this call are not for a call in the value,
+        // which may start at the same place: `Names(db).read<int>()`.
+        let explicit = self.explicit.borrow_mut().take();
         let rt = self.expr(&mut recv, scopes)?;
+        *self.explicit.borrow_mut() = explicit;
         if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
             recv.kind = ExprKind::Atom(name);
         }
@@ -6530,6 +6540,17 @@ impl FnCtx<'_> {
                 e.ty = Some(ret.clone());
                 return Ok(ret);
             }
+        }
+        // A database of any package: its value is the server's, and the run
+        // time finds the package's functions by it.
+        if matches!(&rt, Type::Interface(i, _) if i == crate::ast::SQL_DATABASE) {
+            if DB_CALLS.contains(&f.as_str()) {
+                return self.db_call(e, recv, crate::ast::SQL_DATABASE, &f, args, scopes);
+            }
+            if f == "query" {
+                return Err(raw_query(span));
+            }
+            return Err(CompileError::new(format!("a `SqlDatabase` has no function `{f}` for a program (it has: `all`, `one`, `run`, `transaction`)"), span));
         }
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),

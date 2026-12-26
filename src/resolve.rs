@@ -490,6 +490,8 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
         }
         let is_sup = c.ty == module.name || found.as_ref().is_some_and(|m| m.supervisor.is_some());
         c.extern_server = found.as_ref().is_some_and(|m| m.extern_server);
+        c.database = c.extern_server
+            && found.as_ref().is_some_and(|m| m.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) | Type::Named(n, _) if n == crate::ast::SQL_DATABASE)));
         if !is_sup {
             // `Cart(user_id: _)`: the key's types are the fields' types.
             if let (false, Some(server)) = (c.keys.is_empty(), found.as_ref()) {

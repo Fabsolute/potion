@@ -2038,7 +2038,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, extern_server: false, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, extern_server: false, database: false, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -2130,7 +2130,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, extern_server: false, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, extern_server: false, database: false, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {

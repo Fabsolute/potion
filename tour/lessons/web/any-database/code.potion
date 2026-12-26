@@ -1,0 +1,42 @@
+// Knows no package: any database will do.
+struct Counter(db: SqlDatabase, name: string) {
+    export function up(counter: Counter): Result<int, SqlError> {
+        counter.db.run(sql"update counters set n = n + 1 where name = ${counter.name}")?;
+        const n = counter.db.one<int>(sql"select n from counters where name = ${counter.name}")?;
+        return Ok(n ?? 0);
+    }
+}
+
+supervisor App(strategy: #one_for_one) {
+    Database() as Db;
+}
+
+module Main {
+    export function main(): Result<int, SqlError> {
+        App.start();
+        return Counter(App.Db, "visits").up();
+    }
+}
+
+// file: schema.sql
+create table counters (
+    name text primary key,
+    n bigint not null
+);
+
+// file: Database.potion
+extern module pg {
+    unchecked function start_link(name: atom): Result<pid<void>, string>;
+}
+
+// Says that one row changed, and answers every other query with a 7.
+extern server Database(): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        IO.println("the database gets: ${text}");
+        return Ok(SqlRows(["n"], [[7]], 1));
+    }
+
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);
+}
