@@ -6991,3 +6991,106 @@ module M {
                     (identifier)))
                 (integer))
               (integer))))))))
+
+================================================================================
+Text blocks and HTML
+================================================================================
+
+module H {
+    function a(t: string): Html -> html"<p class=\"a ${t}\" hidden>&amp; ${t}<br/></p>";
+    function b(): string -> """say "hi"""";
+    function c(n: int): Html -> html"""
+        <a href="/x/${n}">"${
+            n + 1
+        }"</a>
+        """;
+    function d(): Sql -> sql"""select "order" from t""";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (html_literal
+            (html_open)
+            (html_tag
+              (html_tag_name)
+              (html_attribute
+                (html_attribute_name)
+                (html_attribute_value
+                  (html_value_text)
+                  (interpolation
+                    (identifier))))
+              (html_attribute
+                (html_attribute_name)))
+            (html_entity)
+            (html_text)
+            (interpolation
+              (identifier))
+            (html_tag
+              (html_tag_name))
+            (html_tag
+              (html_tag_name)))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (string
+            (string_content)
+            (string_content)
+            (string_content))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (html_literal
+            (html_open)
+            (html_tag
+              (html_tag_name)
+              (html_attribute
+                (html_attribute_name)
+                (html_attribute_value
+                  (html_value_text)
+                  (interpolation
+                    (identifier)))))
+            (html_text)
+            (interpolation
+              (binary_expression
+                (identifier)
+                (integer)))
+            (html_text)
+            (html_tag
+              (html_tag_name))
+            (html_text))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (sql_literal
+            (sql_open)
+            (sql_word)
+            (sql_quoted_name)
+            (sql_word)
+            (sql_word)))))))

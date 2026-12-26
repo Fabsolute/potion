@@ -984,6 +984,7 @@ module.exports = grammar({
       $.string,
       $.regex,
       $.sql_literal,
+      $.html_literal,
       $.list,
       $.bytes_literal,
     ),
@@ -1275,10 +1276,29 @@ module.exports = grammar({
     // `r"\d+"i`: raw (only `\"` does not end it), flags after the quote.
     regex: _ => token(prec(2, seq('r"', /([^"\\\n]|\\[^\n])*/, '"', /[A-Za-z0-9_]*/))),
 
-    string: $ => seq(
-      '"',
-      repeat(choice($.string_content, $.escape_sequence, $.interpolation)),
-      token.immediate('"'),
+    string: $ => choice(
+      seq(
+        '"',
+        repeat(choice($.string_content, $.escape_sequence, $.interpolation)),
+        token.immediate('"'),
+      ),
+      // `"""..."""`: over several lines, with `"` in it; a `${...}` may
+      // span lines too.
+      seq(
+        '"""',
+        repeat(choice(alias($._text_block_content, $.string_content), $.escape_sequence, $.interpolation)),
+        $._triple_end,
+      ),
+    ),
+
+    // Of more than three quotes the last three end a `"""`: the others are
+    // part of the text, and coloured the same.
+    _triple_end: _ => alias(token(prec(1, /"""+/)), '"""'),
+
+    _text_block_content: _ => choice(
+      token.immediate(prec(1, /[^"\\$]+/)),
+      token.immediate('$'),
+      token.immediate(/"{1,2}/),
     ),
 
     // A lone `$` is text; `${` starts a value.
@@ -1293,23 +1313,33 @@ module.exports = grammar({
     sql_literal: $ => seq(
       // `unchecked sql"..."`: not checked against the schema
       optional(field('unchecked', $.unchecked)),
-      alias(token(prec(2, 'sql"')), $.sql_open),
-      // The SQL read as tokens, not as one query: each is the same thing
-      // wherever a `${...}` stands (a part may start mid-expression).
-      repeat(choice(
-        $.sql_call,
-        $.sql_cast,
-        $.sql_word,
-        $.sql_quoted_name,
-        $.sql_number,
-        $.sql_string,
-        $.sql_comment,
-        $.sql_operator,
-        alias($._sql_escape, $.escape_sequence),
-        alias($.sql_interpolation, $.interpolation),
-      )),
-      '"',
+      choice(
+        seq(alias(token(prec(2, 'sql"')), $.sql_open), repeat($._sql_part), '"'),
+        // `sql"""..."""`: `"order"` written as it is
+        seq(
+          alias(token(prec(3, 'sql"""')), $.sql_open),
+          repeat(choice($._sql_part, alias($._sql_plain_quoted_name, $.sql_quoted_name))),
+          $._triple_end,
+        ),
+      ),
     ),
+
+    // The SQL read as tokens, not as one query: each is the same thing
+    // wherever a `${...}` stands (a part may start mid-expression).
+    _sql_part: $ => choice(
+      $.sql_call,
+      $.sql_cast,
+      $.sql_word,
+      $.sql_quoted_name,
+      $.sql_number,
+      $.sql_string,
+      $.sql_comment,
+      $.sql_operator,
+      alias($._sql_escape, $.escape_sequence),
+      alias($.sql_interpolation, $.interpolation),
+    ),
+
+    _sql_plain_quoted_name: _ => /"[^"\\\n]+"/,
 
     // `count(`: a function (a name right before `(`; `values (` is none)
     sql_call: $ => seq(field('name', $.sql_word), token.immediate(prec(1, '('))),
@@ -1325,6 +1355,62 @@ module.exports = grammar({
     sql_interpolation: $ => seq('${', field('value', $._expression), '}'),
 
     _sql_escape: _ => token(/\\["$]/),
+
+    // `html"<p class=\"a\">${text}</p>"`, `html"""<p class="a">..."""`: read
+    // as HTML tags, text and entities by this grammar itself, so a tag is
+    // coloured the same on both sides of a `${...}`. Only `\"` and `\$` are
+    // escapes.
+    html_literal: $ => choice(
+      seq(alias(token(prec(2, 'html"')), $.html_open), repeat($._html_part), '"'),
+      seq(
+        alias(token(prec(3, 'html"""')), $.html_open),
+        // (a `"` between tags is text here)
+        repeat(choice($._html_part, alias(token(prec(-1, /"{1,2}/)), $.html_text))),
+        $._triple_end,
+      ),
+    ),
+
+    _html_part: $ => choice(
+      $.html_tag,
+      $.html_text,
+      $.html_entity,
+      $.html_comment,
+      $.html_doctype,
+      alias($._sql_escape, $.escape_sequence),
+      alias($.sql_interpolation, $.interpolation),
+    ),
+
+    // (stronger than a `//` comment, which a URL in the text is not)
+    html_text: _ => choice(token(prec(2, /[^<"\\$&]+/)), token(prec(-1, '$')), token(prec(-1, '&'))),
+    html_entity: _ => token(prec(3, /&[A-Za-z0-9#]+;/)),
+    html_comment: _ => token(prec(3, seq('<!--', /([^-"]|-[^-"])*/, '-->'))),
+    html_doctype: _ => token(prec(3, /<![A-Za-z][^>"]*>/)),
+
+    // `<a href="/">`, `</a>`, `<br/>`
+    html_tag: $ => seq(
+      choice('<', '</'),
+      field('name', alias(token.immediate(/[A-Za-z][A-Za-z0-9:._-]*/), $.html_tag_name)),
+      repeat(choice($.html_attribute, alias($.sql_interpolation, $.interpolation))),
+      choice('>', '/>'),
+    ),
+
+    // `class="row ${kind}"`, `disabled=${closed}`, `hidden`
+    html_attribute: $ => seq(
+      field('name', $.html_attribute_name),
+      optional(seq('=', field('value', choice(
+        $.html_attribute_value,
+        alias($.sql_interpolation, $.interpolation),
+      )))),
+    ),
+
+    html_attribute_name: _ => token(prec(2, /[^\s"'<>\/=\\$`]+/)),
+
+    html_attribute_value: $ => choice(
+      token(prec(2, /[^\s"'=<>`\\$]+/)),
+      seq('"', repeat(choice(alias(token(prec(2, /[^"\\$]+/)), $.html_value_text), alias($.sql_interpolation, $.interpolation), alias(token(prec(-1, '$')), $.html_value_text))), '"'),
+      seq('\\"', repeat(choice(alias(token(prec(2, /[^"\\$]+/)), $.html_value_text), alias($.sql_interpolation, $.interpolation), alias(token(prec(-1, '$')), $.html_value_text))), '\\"'),
+      seq("'", repeat(choice(alias(token(prec(2, /[^'"\\$]+/)), $.html_value_text), alias($.sql_interpolation, $.interpolation), alias(token(prec(-1, '$')), $.html_value_text))), "'"),
+    ),
 
     // `"Hello ${name}"`
     interpolation: $ => seq(

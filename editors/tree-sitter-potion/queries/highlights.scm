@@ -142,6 +142,23 @@
 (generic_type ["<" ">"] @punctuation.bracket)
 ; (after the brackets, so the closing `}` matches the `${`)
 (interpolation "${" @punctuation.special "}" @punctuation.special)
+
+; `"""..."""`, `sql"""..."""`, `html"""..."""`
+(string "\"\"\"" @string)
+(sql_literal "\"\"\"" @string)
+; `html"..."`: HTML, coloured as in an HTML file (after the operators, so
+; that `<`, `>` and `=` in a tag are HTML's)
+(html_open) @string
+(html_literal ["\"" "\"\"\""] @string)
+(html_tag ["<" "</" ">" "/>"] @punctuation.bracket)
+(html_tag_name) @tag
+(html_attribute_name) @attribute
+(html_attribute "=" @punctuation.delimiter)
+(html_attribute_value) @string
+(html_value_text) @string
+(html_entity) @string.special
+(html_comment) @comment
+(html_doctype) @tag.doctype
 ["," ";" ":" "."] @punctuation.delimiter
 
 

@@ -60,6 +60,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -195,6 +199,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -378,6 +386,10 @@
           "named": true
         },
         {
+          "type": "html_literal",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -522,6 +534,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -887,6 +903,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -1113,6 +1133,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -1254,6 +1278,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -1474,6 +1502,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -1718,6 +1750,10 @@
           "named": true
         },
         {
+          "type": "html_literal",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -1919,6 +1955,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -2202,6 +2242,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -2343,6 +2387,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -2490,6 +2538,10 @@
           "named": true
         },
         {
+          "type": "html_literal",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -2630,6 +2682,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -2778,6 +2834,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -2954,6 +3014,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -3115,6 +3179,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -3360,6 +3428,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -3537,6 +3609,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -3741,6 +3817,10 @@
         },
         {
           "type": "float",
+          "named": true
+        },
+        {
+          "type": "html_literal",
           "named": true
         },
         {
@@ -4189,6 +4269,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -4324,6 +4408,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -4481,6 +4569,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -4622,6 +4714,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -4849,6 +4945,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -5013,6 +5113,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -5148,6 +5252,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -5579,6 +5687,133 @@
     }
   },
   {
+    "type": "html_attribute",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "html_attribute_name",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "html_attribute_value",
+            "named": true
+          },
+          {
+            "type": "interpolation",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "html_attribute_value",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "html_value_text",
+          "named": true
+        },
+        {
+          "type": "interpolation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "html_literal",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
+        {
+          "type": "html_comment",
+          "named": true
+        },
+        {
+          "type": "html_doctype",
+          "named": true
+        },
+        {
+          "type": "html_entity",
+          "named": true
+        },
+        {
+          "type": "html_open",
+          "named": true
+        },
+        {
+          "type": "html_tag",
+          "named": true
+        },
+        {
+          "type": "html_text",
+          "named": true
+        },
+        {
+          "type": "interpolation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "html_tag",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "html_tag_name",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "html_attribute",
+          "named": true
+        },
+        {
+          "type": "interpolation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "html_text",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "if_statement",
     "named": true,
     "fields": {
@@ -5652,6 +5887,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -5889,6 +6128,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -6033,6 +6276,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -6168,6 +6415,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -6474,6 +6725,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -6633,6 +6888,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -6958,6 +7217,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -7265,6 +7528,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -7406,6 +7673,10 @@
         },
         {
           "type": "float",
+          "named": true
+        },
+        {
+          "type": "html_literal",
           "named": true
         },
         {
@@ -7560,6 +7831,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -7695,6 +7970,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -7966,6 +8245,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -8145,6 +8428,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -8333,6 +8620,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -8639,6 +8930,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -8774,6 +9069,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -9054,6 +9353,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -9406,6 +9709,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -9673,6 +9980,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -9944,6 +10255,10 @@
         },
         {
           "type": "float",
+          "named": true
+        },
+        {
+          "type": "html_literal",
           "named": true
         },
         {
@@ -10349,6 +10664,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -10681,6 +11000,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -11093,6 +11416,10 @@
           "named": true
         },
         {
+          "type": "html_literal",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -11466,6 +11793,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -11746,6 +12077,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -12181,6 +12516,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -12447,6 +12786,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -12588,6 +12931,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -13023,6 +13370,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -13243,6 +13594,10 @@
           },
           {
             "type": "float",
+            "named": true
+          },
+          {
+            "type": "html_literal",
             "named": true
           },
           {
@@ -13480,6 +13835,10 @@
             "named": true
           },
           {
+            "type": "html_literal",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -13580,6 +13939,10 @@
     "named": false
   },
   {
+    "type": "\"\"\"",
+    "named": false
+  },
+  {
     "type": "$",
     "named": false
   },
@@ -13601,6 +13964,10 @@
   },
   {
     "type": "&=",
+    "named": false
+  },
+  {
+    "type": "'",
     "named": false
   },
   {
@@ -13672,6 +14039,10 @@
     "named": false
   },
   {
+    "type": "/>",
+    "named": false
+  },
+  {
     "type": ":",
     "named": false
   },
@@ -13685,6 +14056,10 @@
   },
   {
     "type": "<",
+    "named": false
+  },
+  {
+    "type": "</",
     "named": false
   },
   {
@@ -13741,6 +14116,10 @@
   },
   {
     "type": "[",
+    "named": false
+  },
+  {
+    "type": "\\\"",
     "named": false
   },
   {
@@ -13856,6 +14235,34 @@
   {
     "type": "function",
     "named": false
+  },
+  {
+    "type": "html_attribute_name",
+    "named": true
+  },
+  {
+    "type": "html_comment",
+    "named": true
+  },
+  {
+    "type": "html_doctype",
+    "named": true
+  },
+  {
+    "type": "html_entity",
+    "named": true
+  },
+  {
+    "type": "html_open",
+    "named": true
+  },
+  {
+    "type": "html_tag_name",
+    "named": true
+  },
+  {
+    "type": "html_value_text",
+    "named": true
   },
   {
     "type": "identifier",
