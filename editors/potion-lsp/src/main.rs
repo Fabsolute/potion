@@ -1191,8 +1191,15 @@ fn remote_target(
             .or_else(|| lib_file(module))
     };
     if let Some((module, ty)) = r.remote_types.get(&tok) {
-        let (path, target_text, tr) = open(module_file(module)?)?;
-        let sym = *tr.types.get(ty)?;
+        if let Some((path, target_text, tr)) = module_file(module).and_then(open) {
+            if let Some(&sym) = tr.types.get(ty) {
+                return Some((path, target_text, tr, sym));
+            }
+        }
+        // `Json.Tagged`: a struct or interface of namespace `Json` in a file
+        // of its own (lib/Tagged.potion).
+        let (path, target_text, tr) = open(module_file(&format!("{module}.{ty}"))?)?;
+        let sym = tr.local_struct(ty)?.sym;
         return Some((path, target_text, tr, sym));
     }
     // `FileError`: a prelude type, in lib even when the project has its own
@@ -2641,7 +2648,31 @@ fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Ve
                 .collect(),
         );
     }
-    potion_module_completions(text, &here, &module)
+    let mut items = potion_module_completions(text, &here, &module).unwrap_or_default();
+    items.extend(lib_namespace_items(&module).into_iter().filter(|n| !items.iter().any(|i| i.label == n.label)).collect::<Vec<_>>());
+    (!items.is_empty()).then_some(items)
+}
+
+/// After `Json.`: the structs and interfaces of lib namespace `Json` in
+/// files of their own (`interface Tagged<Tag, Key = #type> for T`).
+fn lib_namespace_items(namespace: &str) -> Vec<CompletionItem> {
+    let prefix = format!("{namespace}.");
+    let mut out = Vec::new();
+    for m in potion::builtin::modules() {
+        let Some(short) = m.name.strip_prefix(&prefix).filter(|s| !s.contains('.')) else { continue };
+        let Some((_, src)) = potion::builtin::source_of(&m.name) else { continue };
+        let decl = src.lines().map(str::trim).find(|l| {
+            ["interface", "struct", "export struct"].iter().any(|k| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')).is_some_and(|r| r.starts_with(short)))
+        });
+        let kind = if decl.is_some_and(|d| d.starts_with("interface")) { CompletionItemKind::INTERFACE } else { CompletionItemKind::STRUCT };
+        out.push(CompletionItem {
+            label: short.to_string(),
+            kind: Some(kind),
+            detail: decl.map(|d| d.trim_end_matches(['{', '}', ';', ' ']).trim_end_matches(" {").to_string()),
+            ..Default::default()
+        });
+    }
+    out
 }
 
 /// Whether `pos` is in the body of a `pure function`.
@@ -6084,6 +6115,17 @@ mod tests {
         let src = "module M {\n    function f(m: map<string, int>): int -> unchecked m[\"a\"] + 1;\n}\n";
         let col = src.lines().nth(1).unwrap().find("unchecked").unwrap() + 2;
         assert!(hover_text_full(src, 1, col).starts_with("```potion\nunchecked\n```\n\nReads the keys"), "{}", hover_text_full(src, 1, col));
+    }
+
+    #[test]
+    fn tagged_structs() {
+        // `Json.Tagged`: an interface of namespace Json in lib/Tagged.potion
+        let src = "struct Say(text: string): Json.Tagged<#say>;\n";
+        let shown = hover_text_full(src, 0, src.find("Tagged").unwrap() + 1);
+        assert!(shown.starts_with("```potion\ninterface Tagged<Tag, Key = #type> for T\n```"), "{shown}");
+        let items = lib_namespace_items("Json");
+        let t = items.iter().find(|i| i.label == "Tagged").unwrap();
+        assert_eq!((t.kind, t.detail.as_deref()), (Some(CompletionItemKind::INTERFACE), Some("interface Tagged<Tag, Key = #type> for T")));
     }
 
     #[test]
