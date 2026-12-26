@@ -106,12 +106,21 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
         // `#ok`, `#"two words"`; an old `:ok` is read too, and written `#ok`.
         let starts_atom = (c == '#' || (c == ':' && atom_context))
             && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
-        let kind = if chars[i..].starts_with(&['s', 'q', 'l', '"']) {
-            // `sql"..."`: a query, kept exactly as written, over several
-            // lines; only `\"` and `\$` are escapes.
-            i = match sql_end(&chars, i + 4) {
+        let sigil = ["sql", "html"].into_iter().find(|w| {
+            chars[i..].iter().copied().take(w.len()).eq(w.chars()) && chars.get(i + w.len()) == Some(&'"')
+        });
+        let kind = if sigil.is_some() || triple_at(&chars, i) {
+            // `sql"..."`, `html"..."` and `"""..."""`: kept exactly as
+            // written, over several lines. Moving a line of a `"""` against
+            // its closing line would change the text.
+            let at = i + sigil.map_or(0, |w| w.len());
+            let triple = triple_at(&chars, at);
+            i = match long_end(&chars, at + if triple { 3 } else { 1 }, triple) {
                 Some(end) => end,
-                None => return Err(FormatError { message: "unterminated sql literal".into(), line }),
+                None => {
+                    let what = sigil.map_or("\"\"\"".to_string(), |w| format!("{w}"));
+                    return Err(FormatError { message: format!("unterminated {what} literal"), line });
+                }
             };
             // (its lines count for the tokens after it)
             if let Some(nl) = chars[start..i].iter().rposition(|&c| c == '\n') {
@@ -303,21 +312,50 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 /// Where a string whose text starts at `i` (after its `"`) ends: after the
 /// closing `"`. `${...}` inside may hold code with strings of its own
 /// (`"${f("x")}"`). `None` when the line ends first.
-/// The end of a `sql"..."` from its text at `i`: like a string's, but
-/// over lines (a `${...}` too).
-fn sql_end(chars: &[char], mut i: usize) -> Option<usize> {
+/// Whether `"""` is at `i`.
+fn triple_at(chars: &[char], i: usize) -> bool {
+    chars.get(i..i + 3).is_some_and(|q| q == ['"'; 3])
+}
+
+/// Whether the `sql` or `html` of a literal is right before `i`.
+fn long_sigil_before(chars: &[char], i: usize) -> bool {
+    ["sql", "html"].iter().any(|w| {
+        let n = w.len();
+        i >= n && chars[i - n..i].iter().copied().eq(w.chars()) && !(i > n && (chars[i - n - 1].is_alphanumeric() || chars[i - n - 1] == '_'))
+    })
+}
+
+/// The end (after its closing quotes) of a literal that may span lines,
+/// whose text starts at `i`: `sql"..."`, `html"..."` or, when `triple`,
+/// `"""..."""`. Of more than three quotes the last three end a `"""`. A
+/// `${...}` in it may span lines too, with `//` comments and strings.
+fn long_end(chars: &[char], mut i: usize, triple: bool) -> Option<usize> {
     loop {
         match chars.get(i)? {
             '\\' => i += 2,
-            '"' => return Some(i + 1),
+            '"' if !triple => return Some(i + 1),
+            '"' if triple_at(chars, i) && chars.get(i + 3) != Some(&'"') => return Some(i + 3),
             '$' if chars.get(i + 1) == Some(&'{') => {
                 i += 2;
                 let mut depth = 1;
                 while depth > 0 {
                     match chars.get(i)? {
+                        '"' if triple_at(chars, i) => {
+                            i = long_end(chars, i + 3, true)?;
+                            continue;
+                        }
+                        '"' if long_sigil_before(chars, i) => {
+                            i = long_end(chars, i + 1, false)?;
+                            continue;
+                        }
                         '"' => {
                             i = string_end(chars, i + 1)?;
                             continue;
+                        }
+                        '/' if chars.get(i + 1) == Some(&'/') => {
+                            while chars.get(i + 1).is_some_and(|&c| c != '\n') {
+                                i += 1;
+                            }
                         }
                         '{' => depth += 1,
                         '}' => depth -= 1,
@@ -1504,6 +1542,18 @@ module I {
         let want = "extern server Db(url: string, pool_size: int = 10) {\n    function start(state: Db, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function size(name: atom, extra: int): int {\n        return extra;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn text_blocks() {
+        // `"""..."""`, `html"..."` and `sql"""..."""` are one token each, kept
+        // exactly as written: their lines do not move with the code.
+        let src = "module M {\nfunction f(x:int):string{\nreturn \"\"\"\n    a \"b\"\n      ${x+1 // a \"}\" here\n}\n    \"\"\";\n}\nfunction g(t:string):Html->html\"<p class=\\\"a\\\">${t}</p>\";\nfunction h():Html->html\"\"\"\n<a href=\"/\">${ \"\"\"x\"\"\" }</a>\n\"\"\";\nfunction k():string->\"\"\"say \"hi\"\"\"\";\nfunction q():Sql->sql\"\"\"select \"a\" from t\"\"\";\n}\n";
+        let want = "module M {\n    function f(x: int): string {\n        return \"\"\"\n    a \"b\"\n      ${x+1 // a \"}\" here\n}\n    \"\"\";\n    }\n    function g(t: string): Html -> html\"<p class=\\\"a\\\">${t}</p>\";\n    function h(): Html -> html\"\"\"\n<a href=\"/\">${ \"\"\"x\"\"\" }</a>\n\"\"\";\n    function k(): string -> \"\"\"say \"hi\"\"\"\";\n    function q(): Sql -> sql\"\"\"select \"a\" from t\"\"\";\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+        assert!(format("module M {\nfunction f(): string -> \"\"\"\n  a\n").is_err());
+        assert!(format("module M {\nfunction f(): Html -> html\"<p>\n").is_err());
     }
 
     #[test]
