@@ -554,7 +554,9 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     let line0 = tdp.position.line as usize;
                     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
                     let path = uri_to_path(&tdp.text_document.uri);
-                    let defs = r.token_at(line0, col).and_then(|k| chosen_clauses(path.as_deref(), text, r, k)).unwrap_or(vec![r.symbols[sym].def]);
+                    // (on one of several definitions of a name: itself)
+                    let own = r.token_at(line0, col).filter(|&k| k > 0 && r.symbols[sym].kind == resolve::SymKind::Function && matches!(r.tokens[k - 1].text.as_str(), "function" | "call" | "cast"));
+                    let defs = own.map(|k| vec![k]).or_else(|| r.token_at(line0, col).and_then(|k| chosen_clauses(path.as_deref(), text, r, k))).unwrap_or(vec![r.symbols[sym].def]);
                     if defs.len() > 1 {
                         return Some(GotoDefinitionResponse::Array(defs.iter().map(|&d| Location { uri: uri.clone(), range: token_range(text, &r.tokens[d]) }).collect()));
                     }
@@ -571,7 +573,9 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let line0 = tdp.position.line as usize;
                 let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
                 let k = r.token_at(line0, col)?;
-                (r.symbols[sym].def == k || !partial_decls(r, r.symbols[sym].def).is_empty() && partial_decls(r, r.symbols[sym].def).contains(&k)).then_some(())
+                // (one of several definitions of a name too)
+                let decl = k > 0 && r.symbols[sym].kind == resolve::SymKind::Function && matches!(r.tokens[k - 1].text.as_str(), "function" | "call" | "cast");
+                (decl || r.symbols[sym].def == k || !partial_decls(r, r.symbols[sym].def).is_empty() && partial_decls(r, r.symbols[sym].def).contains(&k)).then_some(())
             })
             .is_some();
             let include_decl = p.context.include_declaration && !on_decl;
@@ -888,7 +892,7 @@ fn chosen_clauses(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: u
     // The typed definitions, in written order: a name, `(n: T, ...)` and a
     // body (not a signature's `;`).
     let defs: Vec<usize> = (1..r.tokens.len())
-        .filter(|&k| r.refs.get(&k) == Some(&sym) && t(k - 1) == "function" && t(k + 1) == "(" && t(k + 3) == ":")
+        .filter(|&k| r.refs.get(&k) == Some(&sym) && matches!(t(k - 1), "function" | "call" | "cast") && t(k + 1) == "(" && t(k + 3) == ":")
         .filter(|&k| {
             let mut d = 0i32;
             let mut e = k + 1;
@@ -4082,6 +4086,13 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
             return Some(markdown(format!("self(): pid<{msg}>{doc}")));
         }
     }
+    // A server's `receive(state: Room, message: Said): Room`: as declared;
+    // with several, the messages they take together.
+    if r.tokens[tok].text == "receive" && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") && !r.refs.contains_key(&tok) {
+        if let Some(shown) = receive_hover(text, &r.tokens[tok]) {
+            return Some(markdown(shown));
+        }
+    }
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (target_path, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
@@ -4115,6 +4126,12 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         let shown = instantiated_field(path, text, &r, tok, &target_text, shown);
         return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
+    // One of several definitions of a name (typed clauses): itself.
+    let mut r = r;
+    if r.symbols[sym_id].kind == resolve::SymKind::Function && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), "function" | "call" | "cast") {
+        r.symbols[sym_id].def = tok;
+    }
+    let r = r;
     let sym = &r.symbols[sym_id];
     let shown = match sym.kind {
         resolve::SymKind::Variable | resolve::SymKind::Parameter => {
@@ -4150,6 +4167,28 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         _ => pure_fn_note(extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id), path, text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// The hover of the `receive` declared at `tok`: its outline line, and with
+/// several in its server, the union of the messages they take.
+fn receive_hover(text: &str, tok: &potion_fmt::Token) -> Option<String> {
+    let range = token_range(text, tok);
+    let outline = document_symbols(text);
+    let server = outline.iter().find(|s| s.children.as_ref().is_some_and(|c| c.iter().any(|c| c.name == "receive" && c.selection_range == range)))?;
+    let all: Vec<&DocumentSymbol> = server.children.as_ref()?.iter().filter(|c| c.name == "receive").collect();
+    let me = all.iter().find(|c| c.selection_range == range)?;
+    let mut shown = format!("receive{}", me.detail.clone().unwrap_or_default().replace("|(", "| ("));
+    if all.len() > 1 {
+        // `(state: Room, message: Said): Room`: `Said`
+        let message = |d: &str| -> Option<String> {
+            let (params, _) = d.rsplit_once("):")?;
+            let (_, second) = params.split_once(", ")?;
+            Some(second.split_once(": ")?.1.trim().to_string())
+        };
+        let types: Vec<String> = all.iter().filter_map(|c| message(c.detail.as_deref()?)).collect();
+        shown.push_str(&format!("\n\nOne of {} definitions, one for each type of message: `{}` takes `{}` messages.", all.len(), server.name, types.join(" | ")));
+    }
+    Some(shown)
 }
 
 /// `r.value` with `r: Annotated<Route, F>`: `Annotated.value: Route`, the
@@ -6480,6 +6519,31 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn typed_handlers() {
+        let path = std::fs::canonicalize("../../examples/TypedHandlers.potion").unwrap();
+        let src = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        let line_of = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap();
+        let shown = |l: usize, c: usize| match hover(&Docs::new(), Some(&path), &src, l, c).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        // the call's argument picks the definition
+        let l = line_of("room.line(\"tea\")");
+        assert!(shown(l, lines[l].find("line").unwrap()).starts_with("```potion\nexport call line(state: Room, part: string): list<string>"));
+        let l = line_of("room.keep(\"bob\")");
+        assert!(shown(l, lines[l].find("keep").unwrap()).starts_with("```potion\nexport cast keep(state: Room, who: string): Room"));
+        // a definition after the first: itself
+        let l = line_of("export call line(state: Room, part");
+        assert!(shown(l, lines[l].find("line").unwrap()).starts_with("```potion\nexport call line(state: Room, part: string)"));
+        // each `receive`, and what they take together
+        let l = line_of("receive(state: Room, message: Typing)");
+        let h = shown(l, 5);
+        assert!(h.starts_with("```potion\nreceive(state: Room, message: Typing): Room\n```"), "{h}");
+        assert!(h.contains("`Room` takes `Said | Typing` messages"), "{h}");
     }
 
     #[test]
