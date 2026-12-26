@@ -3823,6 +3823,16 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
     if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
         return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
     }
+    // `unchecked m["tea"]`, `unchecked menu[drink] += 1`, `= unchecked stock;`
+    if r.tokens[tok].text == "unchecked" && !r.refs.contains_key(&tok) {
+        let next = r.tokens.get(tok + 1);
+        if next.is_some_and(|t| t.text.starts_with("sql\"")) {
+            return Some(markdown("unchecked\n\nThe query is not checked against the schema: its columns and types are taken as written.".into()));
+        }
+        if next.is_some_and(|t| !matches!(t.text.as_str(), "function" | "module" | "struct" | "server" | "extern")) {
+            return Some(markdown("unchecked\n\nReads the keys of a map that nothing here shows to be there, over the whole path after it (`unchecked m[\"a\"].x[k]`); a key that is missing raises `badkey`. It covers the read beside it: `unchecked m[k] + 5` adds to the read. Where the key is known (after `Map.has_key`, an assignment, or in a map written out here) `m[k]` needs none.".into()));
+        }
+    }
     // `<T: json>`
     if r.tokens[tok].text == "json" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && in_type_params(&r, tok) {
         return Some(markdown("json\n\nA type with a JSON form: inside, `Json.decode<T>` and `Json.encode` work on a `T`, and each call passes how to read and write the type it gives.".into()));
@@ -6067,6 +6077,13 @@ mod tests {
         assert!(at(7, "email", 1).starts_with("```potion\nu.email: string\n```"), "{}", at(7, "email", 1));
         // the check itself reads the declared type
         assert!(!at(4, "port", 0).contains("Narrower"), "{}", at(4, "port", 0));
+    }
+
+    #[test]
+    fn unchecked_reads() {
+        let src = "module M {\n    function f(m: map<string, int>): int -> unchecked m[\"a\"] + 1;\n}\n";
+        let col = src.lines().nth(1).unwrap().find("unchecked").unwrap() + 2;
+        assert!(hover_text_full(src, 1, col).starts_with("```potion\nunchecked\n```\n\nReads the keys"), "{}", hover_text_full(src, 1, col));
     }
 
     #[test]

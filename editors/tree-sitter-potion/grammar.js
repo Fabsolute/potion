@@ -679,6 +679,8 @@ module.exports = grammar({
     // Also a `for`'s step. The target may be a field or an element
     // (`user.age += 1`, `m["tea"] = 3`), which the compiler reports.
     _assignment: $ => seq(
+      // `unchecked menu[drink] += 1;`
+      optional(field('unchecked', $.unchecked)),
       // (`defer = 2;`: a variable named `defer`)
       field('name', choice($.identifier, alias('defer', $.identifier), $.field_expression, $.index_expression)),
       choice(
@@ -951,6 +953,7 @@ module.exports = grammar({
     _expression: $ => choice(
       $.binary_expression,
       $.unary_expression,
+      $.unchecked_expression,
       $.cast_expression,
       $.call_expression,
       $.method_call_expression,
@@ -1010,6 +1013,14 @@ module.exports = grammar({
         field('right', $._expression),
       ))));
     },
+
+    // `unchecked m["tea"]`, `unchecked shop().minimum.tea`: a read of keys
+    // not known to be there. It binds like `-`, so it covers the whole path
+    // and `unchecked m["a"] + 5` adds to the read.
+    unchecked_expression: $ => prec(PREC.unary, seq(
+      field('unchecked', $.unchecked),
+      field('value', $._expression),
+    )),
 
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('-', '!', '~')),
@@ -1311,8 +1322,8 @@ module.exports = grammar({
     // several lines; only `\"` and `\$` are escapes, any other backslash
     // stays with the character after it.
     sql_literal: $ => seq(
-      // `unchecked sql"..."`: not checked against the schema
-      optional(field('unchecked', $.unchecked)),
+      // (`unchecked sql"..."`, not checked against the schema, is an
+      // unchecked_expression)
       choice(
         seq(alias(token(prec(2, 'sql"')), $.sql_open), repeat($._sql_part), '"'),
         // `sql"""..."""`: `"order"` written as it is

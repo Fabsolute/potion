@@ -4065,6 +4065,22 @@
       "type": "SEQ",
       "members": [
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "unchecked",
+              "content": {
+                "type": "SYMBOL",
+                "name": "unchecked"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "FIELD",
           "name": "name",
           "content": {
@@ -6039,6 +6055,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "unchecked_expression"
+        },
+        {
+          "type": "SYMBOL",
           "name": "cast_expression"
         },
         {
@@ -6618,6 +6638,31 @@
           }
         }
       ]
+    },
+    "unchecked_expression": {
+      "type": "PREC",
+      "value": 13,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "FIELD",
+            "name": "unchecked",
+            "content": {
+              "type": "SYMBOL",
+              "name": "unchecked"
+            }
+          },
+          {
+            "type": "FIELD",
+            "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          }
+        ]
+      }
     },
     "unary_expression": {
       "type": "PREC",
@@ -8459,22 +8504,6 @@
     "sql_literal": {
       "type": "SEQ",
       "members": [
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "FIELD",
-              "name": "unchecked",
-              "content": {
-                "type": "SYMBOL",
-                "name": "unchecked"
-              }
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
         {
           "type": "CHOICE",
           "members": [

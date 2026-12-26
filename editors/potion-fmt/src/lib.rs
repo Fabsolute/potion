@@ -1976,6 +1976,14 @@ return n;
     }
 
     #[test]
+    fn unchecked_reads() {
+        let src = "module M {\nfunction f(m:map<string,int>,s:Shop):int{\nunchecked m[\"a\"]+=1;\nunchecked s.counts.tea??=0;\nunchecked m[\"b\"]++;\nconst {tea,coffee:c}=unchecked stock();\nreturn match (s) {\nx if unchecked x.counts.tea>1 -> unchecked m[\"a\"].x[k]+5,\n_ -> (unchecked m[\"a\"])+5,\n};\n}\n}\n";
+        let want = "module M {\n    function f(m: map<string, int>, s: Shop): int {\n        unchecked m[\"a\"] += 1;\n        unchecked s.counts.tea ??= 0;\n        unchecked m[\"b\"]++;\n        const {tea, coffee: c} = unchecked stock();\n        return match (s) {\n            x if unchecked x.counts.tea > 1 -> unchecked m[\"a\"].x[k] + 5,\n            _ -> (unchecked m[\"a\"]) + 5,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
     fn fallback_assignments() {
         let src = "module M {\nfunction f(p:int|#none,u:User):int{\nlet port=p;\nport??=80;\nu.visits ??=0;\nlet m = {};\nm[\"a\"]??=1;\nreturn port;\n}\n}\n";
         let want = "module M {\n    function f(p: int | #none, u: User): int {\n        let port = p;\n        port ??= 80;\n        u.visits ??= 0;\n        let m = {};\n        m[\"a\"] ??= 1;\n        return port;\n    }\n}\n";

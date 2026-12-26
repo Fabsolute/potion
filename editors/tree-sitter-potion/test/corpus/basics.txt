@@ -6323,19 +6323,20 @@ module S {
           (identifier))
         (block
           (return_statement
-            (sql_literal
+            (unchecked_expression
               (unchecked)
-              (sql_open)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_word)
-              (sql_operator)
-              (interpolation
-                (identifier))
-              (sql_operator))))))))
+              (sql_literal
+                (sql_open)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_word)
+                (sql_operator)
+                (interpolation
+                  (identifier))
+                (sql_operator)))))))))
 
 ================================================================================
 Hidden module named by a string
@@ -7152,3 +7153,118 @@ module N {
             (integer))
           (return_statement
             (identifier)))))))
+
+================================================================================
+Unchecked map reads
+================================================================================
+
+module K {
+    function f(m: map<string, int>, s: Shop): int {
+        unchecked m["a"] += 1;
+        unchecked s.counts.tea ??= 0;
+        unchecked m["b"]++;
+        const {tea, coffee: c} = unchecked stock();
+        const q = unchecked sql"select 1";
+        return match (s) {
+            x if unchecked x.counts.tea > 1 -> unchecked m["a"].x[k] + 5,
+            _ -> 0,
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (assignment_statement
+            (unchecked)
+            (index_expression
+              (identifier)
+              (string
+                (string_content)))
+            (integer))
+          (assignment_statement
+            (unchecked)
+            (field_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (field_name))
+            (integer))
+          (assignment_statement
+            (unchecked)
+            (index_expression
+              (identifier)
+              (string
+                (string_content))))
+          (let_statement
+            (map_pattern
+              (map_pattern_entry
+                (identifier))
+              (map_pattern_entry
+                (map_key)
+                (identifier)))
+            (unchecked_expression
+              (unchecked)
+              (call_expression
+                (identifier)
+                (argument_list))))
+          (let_statement
+            (identifier)
+            (unchecked_expression
+              (unchecked)
+              (sql_literal
+                (sql_open)
+                (sql_word)
+                (sql_number))))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (identifier)
+                (binary_expression
+                  (unchecked_expression
+                    (unchecked)
+                    (field_expression
+                      (field_expression
+                        (identifier)
+                        (field_name))
+                      (field_name)))
+                  (integer))
+                (binary_expression
+                  (unchecked_expression
+                    (unchecked)
+                    (index_expression
+                      (field_expression
+                        (index_expression
+                          (identifier)
+                          (string
+                            (string_content)))
+                        (field_name))
+                      (identifier)))
+                  (integer)))
+              (match_arm
+                (identifier)
+                (integer)))))))))
