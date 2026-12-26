@@ -453,6 +453,28 @@ impl Resolved {
     }
 
     /// `<T: json>` (or `<T: json & Money>`) of type parameter `sym`.
+    /// `<T: json | Binary>`: the structs after `json |`, which a `T` may
+    /// also be (docs/language.md).
+    pub fn json_or(&self, sym: usize) -> Vec<String> {
+        let Some(s) = self.symbols.get(sym).filter(|s| s.kind == SymKind::Type) else { return Vec::new() };
+        let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+        let Some(json) = (s.def + 2..self.tokens.len()).take_while(|&k| !matches!(txt(k), "," | ">" | "(" | "{" | ";")).find(|&k| txt(k) == "json" && matches!(txt(k - 1), ":" | "&")) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut k = json + 1;
+        while txt(k) == "|" && self.tokens.get(k + 1).is_some_and(is_ident) {
+            let mut name = txt(k + 1).to_string();
+            k += 2;
+            while txt(k) == "." && self.tokens.get(k + 1).is_some_and(is_ident) {
+                name = format!("{name}.{}", txt(k + 1));
+                k += 2;
+            }
+            out.push(name);
+        }
+        out
+    }
+
     pub fn json_bound(&self, sym: usize) -> bool {
         let Some(s) = self.symbols.get(sym).filter(|s| s.kind == SymKind::Type) else { return false };
         let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");

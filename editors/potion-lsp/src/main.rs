@@ -4739,7 +4739,9 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
         let bound = r.symbols.iter().position(|s| std::ptr::eq(s, sym)).and_then(|id| Some((id, r.bounds(id)?))).map(|(id, (number, ifs))| {
             let mut all: Vec<String> = ifs;
             if r.json_bound(id) {
-                all.insert(0, "json".into());
+                // `json | Binary`
+                let or: Vec<String> = r.json_or(id);
+                all.insert(0, std::iter::once("json".to_string()).chain(or).collect::<Vec<_>>().join(" | "));
             }
             if number {
                 all.insert(0, "number".into());
@@ -6519,6 +6521,14 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn json_or_structs() {
+        let src = "struct Packet(data: bytes);\n\nmodule M {\n    export function frame<T: json | Packet>(message: T): int -> 1;\n}\n";
+        let l = 3;
+        let c = src.lines().nth(l).unwrap().find("T:").unwrap();
+        assert_eq!(hover_text(src, l, c).as_deref(), Some("type parameter T: json | Packet"));
     }
 
     #[test]
