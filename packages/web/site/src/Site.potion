@@ -40,7 +40,7 @@ struct Orders(store: server<Store>, sessions: Sessions<Visitor>) {
         };
     }
 
-    @Http.get("/orders/{id}")
+    @Http.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Http.Reply {
         const Ok(order) = c.store.find(id) else {
             return Http.not_found("There is no order ${id}.");
@@ -48,7 +48,7 @@ struct Orders(store: server<Store>, sessions: Sessions<Visitor>) {
         return Http.html(Pages.order(order));
     }
 
-    @Http.post("/orders/{id}/delete")
+    @Http.post("/orders/${id}/delete")
     export function delete(c: Orders, id: int, req: Request): Http.Reply {
         c.store.remove(id);
         return Http.redirect("/orders");

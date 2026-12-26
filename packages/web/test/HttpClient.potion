@@ -50,7 +50,7 @@ struct Items(prefix: string) {
     @Http.get("/items")
     export function all(c: Items, req: Request): Http.Reply -> Http.text("items");
 
-    @Http.get("/items/{id}")
+    @Http.get("/items/${id}")
     export function show(c: Items, id: int, req: Request): Http.Reply -> Http.text("${c.prefix} ${id}");
 
     @Http.post("/items")
@@ -59,7 +59,7 @@ struct Items(prefix: string) {
         return Http.json(thing, status: 201);
     }
 
-    @Http.delete("/items/{id}/parts/{part}")
+    @Http.delete("/items/${id}/parts/${part}")
     export function remove_part(c: Items, id: int, part: string, req: Request): Http.Reply -> Http.text("${part} of ${id} removed");
 }
 
@@ -128,4 +128,10 @@ module HttpClient {
             other -> raise "no response",
         };
     }
+}
+
+/// A route that `Router.of` refuses.
+struct Files(prefix: string) {
+    @Http.get("/files/${name}.json")
+    export function show(c: Files, name: string, req: Request): Http.Reply -> Http.text("${c.prefix}${name}");
 }

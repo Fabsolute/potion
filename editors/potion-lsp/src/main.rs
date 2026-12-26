@@ -6757,14 +6757,14 @@ mod tests {
             }
         };
         // the annotation's function, with its doc above its own `@annotation`
-        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("export function get(path: string): Route"));
-        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("A route of a struct's function"));
+        assert!(shown("@Shop.get(\"/orders/${id}\")", 7).contains("export function get(path: Template): Route"));
+        assert!(shown("@Shop.get(\"/orders/${id}\")", 7).contains("A route of a struct's function"));
         assert!(shown("@Shop.column", 8).contains("column(name: string)"));
         assert!(shown("@deprecated", 4).contains("function deprecated(message: string)"));
         assert!(shown("@annotation<Field>", 3).contains("function annotation<Where>()"));
         // after `@`: annotations, and Core's two
-        let typing = text.replace("    @Shop.get(\"/orders\")", "    @");
-        let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(\"/orders\")").unwrap();
+        let typing = text.replace("    @Shop.get(Shop.ORDERS)", "    @");
+        let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(Shop.ORDERS)").unwrap();
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
         let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");

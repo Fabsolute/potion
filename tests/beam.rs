@@ -7301,13 +7301,13 @@ fn annotations_checked() {
     // `@annotation<...>` functions, used with their module, by `use`, on
     // functions and fields; `@deprecated` warns at each call.
     let web = r#"struct Request(path: string);
-struct Route(method: string, path: string);
+struct Route(method: string, path: Template);
 
 module Web {
     export type Reply = (int, string);
 
     @annotation<Fn<..., Request, Reply>>
-    export function get(path: string): Route -> Route("GET", path);
+    export function get(path: Template): Route -> Route("GET", path);
 
     @annotation<Field>
     export function column(name: string): string -> name;
@@ -7322,7 +7322,7 @@ struct Order(
 
 struct Orders(prefix: string) {
     /// One order.
-    @get("/orders/{id}")
+    @get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Web.Reply -> (200, "${c.prefix}${id}");
 
     const ALL = "/orders";
@@ -7352,9 +7352,9 @@ module Main {
         (format!("{o}@Web.get(path()) export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
         (format!("{o}@Web.get(\"/x\") function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "a function with annotations is exported: `export function f`"),
         (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `Fn<..., Request, (int, string)>`, but `f` without its struct is a `Fn<Request, int>`"),
-        (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in the text of `@Web.get`: write `{id}` in it"),
-        (format!("{o}@Web.get(\"/x/{{id}}/{{other}}\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "`{other}` in the text of `@Web.get` is no parameter of `f`"),
-        (format!("{o}@Web.get(\"/x/{{id}}\") export function f(o: O, id: float, r: Request): Web.Reply -> (1, \"\"); }}"), "so it is a `string` or an `int`, not a `float`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in `@Web.get`: write `${id}` in its text"),
+        (format!("{o}@Web.get(\"/x/${{id}}/${{other}}\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "`f` has no parameter `other` (it has `o`, `id`, `r`)"),
+        (format!("{o}@Web.get(\"/x/${{id}}\") export function f(o: O, id: float, r: Request): Web.Reply -> (1, \"\"); }}"), "so it is a `string` or an `int`, not a `float`"),
         (format!("{o}@Web.column(\"x\") export function f(o: O): int -> 1; }}"), "`@Web.column` goes on a struct's field, not on function `f`"),
         ("struct M(@Web.get(\"/\") n: int);".to_string(), "`@Web.get` goes on a function (`Fn<..., Request, (int, string)>`), not on field `n`"),
         ("module M { @deprecated export function f(): int -> 1; }".to_string(), "`@deprecated` takes the text each call warns with"),
@@ -7362,7 +7362,7 @@ module Main {
         ("module M { export function f(): void { annotation(); } }".to_string(), "unknown function `annotation`"),
         ("module M { @annotation<Field> function f(n: string): string -> n; }".to_string(), "a function with annotations is exported"),
         ("module M { @Web.get<int>(\"/\") export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "`@Web.get` takes no type arguments"),
-        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `string`, found `int`"),
+        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `Core.Template`, found `int`"),
         ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "expected a function after its annotations"),
     ] {
         let message = compile_error(&[("Web.potion", web), ("M.potion", &src)], &potion::Options::default());
@@ -7383,32 +7383,34 @@ fn annotation_tables() {
     // `annotations<V, Where>(value)`: the annotations of a struct's
     // functions and fields, called on the value; `{name}`s from a map.
     let http = r#"struct Request(path: string);
-struct Route(method: string, path: string);
+struct Route(method: string, path: Template);
 
 module Http {
     export type Reply = (int, string);
 
     @annotation<Fn<..., Request, Reply>>
-    export function get(path: string): Route -> Route("GET", path);
+    export function get(path: Template): Route -> Route("GET", path);
 
     @annotation<Field>
     export function column(name: string): string -> name;
 
-    export function routes(controller: unknown): list<(string, string, Option<Reply>)> {
+    export function routes(controller: unknown): list<(string, list<string | Param>, Option<Reply>)> {
         const found = annotations<Route, Fn<..., Request, Reply>>(controller);
-        return [r in found -> (r.name, r.value.path, r.call({"id": "12", "line": "a"}, Request("/x")))];
+        return [r in found -> (r.name, r.value.path.parts, r.call({"id": "12", "line": "a"}, Request("/x")))];
     }
 
     export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, Fn<..., Request, Reply>>(controller) -> r.call({"id": "x"}, Request("/x"))];
+
+    export function param(name: string): Param -> Param(name);
 
     export function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
 }
 "#;
     let orders = r#"struct Orders(prefix: string, @Http.column("created_at") created: string = "now") {
-    @Http.get("/orders/{id}")
+    @Http.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
 
-    @Http.get("/orders/{id}/lines/{line}")
+    @Http.get("/orders/${id}/lines/${line}")
     export function line(c: Orders, id: int, line: string, req: Request): Http.Reply -> (200, "${c.prefix}-${id}/${line}");
 
     @Http.get("/orders")
@@ -7418,7 +7420,7 @@ module Http {
 }
 
 module Main {
-    export function run(): (list<(string, string, Option<Http.Reply>)>, list<Option<Http.Reply>>, list<(string, string)>, list<(string, string, Option<Http.Reply>)>) {
+    export function run(): (list<(string, list<string | Param>, Option<Http.Reply>)>, list<Option<Http.Reply>>, list<(string, string)>, list<(string, list<string | Param>, Option<Http.Reply>)>) {
         const o = Orders("o");
         return (Http.routes(o), Http.bad(o), Http.columns(o), Http.routes(5));
     }
@@ -7428,17 +7430,17 @@ module Main {
     build_files(&[("Http.potion", http), ("Orders.potion", orders)], &potion::Options::default(), &dir);
     assert_erlang(
         &dir,
-        &[r#"{[{<<"show">>,<<"/orders/{id}">>,{ok,{200,<<"o-12">>}}},{<<"line">>,<<"/orders/{id}/lines/{line}">>,{ok,{200,<<"o-12/a">>}}},{<<"all">>,<<"/orders">>,{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run()"#],
+        &[r#"begin P = fun(N) -> 'Potion.Http':param(N) end, {[{<<"show">>,[<<"/orders/">>,P(<<"id">>)],{ok,{200,<<"o-12">>}}},{<<"line">>,[<<"/orders/">>,P(<<"id">>),<<"/lines/">>,P(<<"line">>)],{ok,{200,<<"o-12/a">>}}},{<<"all">>,[<<"/orders">>],{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run() end"#],
     );
     // The caller in another namespace, with a renamed path and the type
     // under another name; a struct in a namespace.
-    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: string);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<Fn<..., Req, Reply>>\n    export function get(path: string): Route -> Route(path);\n}\n";
-    let shop = "namespace Shop;\n\nuse Web.Http as H;\n\nstruct Items(n: int) {\n    @H.get(\"/items/{id}\")\n    export function show(c: Items, id: string, r: Web.Req): (int, string) -> (c.n, id);\n}\n";
+    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: Template);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<Fn<..., Req, Reply>>\n    export function get(path: Template): Route -> Route(path);\n}\n";
+    let shop = "namespace Shop;\n\nuse Web.Http as H;\n\nstruct Items(n: int) {\n    @H.get(\"/items/${id}\")\n    export function show(c: Items, id: string, r: Web.Req): (int, string) -> (c.n, id);\n}\n";
     let app = "namespace App;\n\nuse Web as W;\n\nmodule Main {\n    type Answer = (int, string);\n\n    export function run(): list<Option<Answer>> -> [a in annotations<W.Route, Fn<..., W.Req, Answer>>(Shop.Items(7)) -> a.call({\"id\": \"x\"}, W.Req(\"/\"))];\n}\n";
     let dir = out_dir("annotation_tables_namespaces");
     build_files(&[("Web.potion", web), ("Shop.potion", shop), ("App.potion", app)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &[r#"[{ok,{7,<<"x">>}}] =:= 'Potion.App.Main':run()"#]);
-    let head = "struct Req(path: string);\nstruct Route(path: string);\nmodule Http {\n    @annotation<Fn<..., Req, int>>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    let head = "struct Req(path: string);\nstruct Route(path: Template);\nmodule Http {\n    @annotation<Fn<..., Req, int>>\n    export function get(path: Template): Route -> Route(path);\n}\n";
     for (src, want) in [
         ("module M { export function f(x: unknown): list<unknown> -> annotations(x); }", "`annotations` takes two type arguments"),
         ("module M { export function f(x: unknown): int -> List.length(annotations<Route>(x)); }", "`annotations` takes two type arguments"),
@@ -7450,6 +7452,104 @@ module Main {
     ] {
         let message = compile_error(&[("Http.potion", head), ("M.potion", src)], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
+fn annotations_name_parameters() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `${id}` in an annotation's text makes a `Template`, `id` by itself a
+    // `Param`, in lists and maps too. The program has a `Template` and a
+    // `Param` of its own, and the annotations' namespace takes the lib's.
+    let http = r#"namespace Web;
+
+struct Req(path: string);
+struct Route(path: Core.Template, title: string);
+struct Steps(path: list<string | Core.Param>, more: map<string, Core.Param>);
+
+module Http {
+    export const V = "/v1";
+
+    @annotation<Fn<..., Req, string>>
+    export function get(path: Core.Template, title: string = ""): Route -> Route(path, title);
+
+    @annotation<Fn<..., Req, string>>
+    export function on(path: list<string | Core.Param>, more: map<string, Core.Param> = {}): Steps -> Steps(path, more);
+
+    @annotation<Fn<Req, string>>
+    export function fixed(path: Core.Template): Route -> Route(path, "");
+
+    @annotation<Fn<..., Req, string>>
+    export function plain(path: string): string -> path;
+
+    function text(p: string | Core.Param): string -> match (p) {
+        Core.Param(name) -> "<${name}>",
+        t: string -> "'${t}'",
+    };
+
+    export function routes(c: unknown): list<(string, string, Option<string>)> {
+        return [r in annotations<Route, Fn<..., Req, string>>(c) -> (String.join([p in r.value.path.parts -> text(p)], ""), r.value.title, r.call({"id": "7", "x": "y"}, Req("/")))];
+    }
+
+    export function steps(c: unknown): list<(string, list<string>, Option<string>)> {
+        return [r in annotations<Steps, Fn<..., Req, string>>(c) -> (String.join([p in r.value.path -> text(p)], ""), [(k, p) in r.value.more -> "${k}: ${p.name}"], r.call({"id": "7", "x": "y"}, Req("/")))];
+    }
+}
+"#;
+    let orders = r#"use Web;
+
+struct Template(subject: string);
+struct Param(n: int);
+
+struct Orders(p: Param) {
+    const SHORT: string = "/o";
+
+    @Http.get("${Http.V}/orders/${id}", title: "Order {id}")
+    export function show(c: Orders, id: int, req: Req): string -> "${c.p.n} ${id}";
+
+    @Http.on(["orders", id], more: {"x": x})
+    @Http.get(title: "two", path: "${id}${x}")
+    export function step(c: Orders, id: int, x: string, req: Req): string -> "${x} ${id}";
+
+    @Http.get("")
+    @Http.get(SHORT)
+    @Http.fixed("/{id}")
+    export function none(c: Orders, req: Req): string -> "none";
+}
+
+module Main {
+    export function run(): (list<(string, string, Option<string>)>, list<(string, list<string>, Option<string>)>, string) {
+        const o = Orders(Param(3));
+        return (Http.routes(o), Http.steps(o), Template("own").subject);
+    }
+}
+"#;
+    let dir = out_dir("annotations_name_parameters");
+    build_files(&[("Web.potion", http), ("Orders.potion", orders)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[r#"{[{<<"'/v1/orders/'<id>">>,<<"Order {id}">>,{ok,<<"3 7">>}},{<<"<id><x>">>,<<"two">>,{ok,<<"y 7">>}},{<<>>,<<>>,{ok,<<"none">>}},{<<"'/o'">>,<<>>,{ok,<<"none">>}}],[{<<"'orders'<id>">>,[<<"x: x">>],{ok,<<"y 7">>}}],<<"own">>} =:= 'Potion.Main':run()"#],
+    );
+    for (on, params, want) in [
+        ("@Http.get(\"/${idd}\")", "id: int, ", "`f` has no parameter `idd` (it has `o`, `id`, `r`): a name in an annotation is a parameter of the function under it, or a constant"),
+        ("@Http.on([\"a\", idd])", "id: int, ", "`f` has no parameter `idd`"),
+        ("@Http.get(\"/${id + 1}\")", "id: int, ", "`${...}` in an annotation holds a parameter's name or a constant, not a computation with a parameter"),
+        ("@Http.get(\"/${id}/${id}\")", "id: int, ", "`@Http.get` names parameter `id` twice"),
+        ("@Http.on([id], more: {\"a\": id})", "id: int, ", "`@Http.on` names parameter `id` twice"),
+        ("@Http.get(\"/${r}\")", "", "`@Http.get` cannot name `r`: only the parameters under the `...` of `Fn<..., Web.Req, string>` come from the annotation"),
+        ("@Http.get(\"/${o}/${id}\")", "id: int, ", "`@Http.get` cannot name `o`"),
+        ("@Http.get(\"/{id}\")", "id: int, ", "parameter `id` of `f` is not in `@Http.get`: write `${id}` in its text"),
+        ("@Http.plain(\"/${id}\")", "id: int, ", "`@Http.plain` takes a plain text here (a `string`, not a `Template`), so it cannot name parameter `id`"),
+        ("@Http.fixed(\"/${r}\")", "", "`@Http.fixed` cannot name parameter `r`: it goes on a `Fn<Web.Req, string>`, and only parameters under a `...` there come from the annotation"),
+        ("@Http.get(\"/${NO}\")", "", "no constant `NO` here"),
+        ("@deprecated(\"use ${id}\")", "id: int, ", "`@deprecated` takes "),
+    ] {
+        let src = format!("use Web;\nstruct O(n: int) {{\n    {on}\n    export function f(o: O, {params}r: Req): string -> \"\";\n}}\n");
+        let message = compile_error(&[("Web.potion", http), ("O.potion", &src)], &potion::Options::default());
+        assert!(message.replace("`@Web.Http.", "`@Http.").contains(want), "{on}: {message}");
     }
 }
 

@@ -3,7 +3,7 @@ use Web;
 struct Order(item: string, quantity: int = 1);
 
 struct Orders(shop: string) {
-    @Http.get("/orders/{id}")
+    @Http.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Http.Reply {
         return id == 7 ? Http.json(Order("tea")) : Http.not_found("no order ${id}");
     }
@@ -14,7 +14,7 @@ struct Orders(shop: string) {
         return Http.json(order, status: 201);
     }
 
-    @Http.get("/orders/{id}/notes/{name}")
+    @Http.get("/orders/${id}/notes/${name}")
     export function note(c: Orders, id: int, name: string, req: Request): Http.Reply {
         return Http.text("${c.shop}: the note ${name} of order ${id}");
     }

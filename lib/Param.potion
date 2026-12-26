@@ -1,0 +1,7 @@
+namespace Core;
+
+/// A parameter of the function an annotation is on, named in the
+/// annotation: `${id}` in a `Template`, or `id` by itself.
+///
+///     @Queue.on(["sensors", room])      // ["sensors", Param("room")]
+struct Param(name: string);

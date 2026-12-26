@@ -2202,20 +2202,47 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
     Ok((m, f, sig.clone()))
 }
 
-/// The `{name}`s in `text`.
-fn holes(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(i) = rest.find('{') {
-        rest = &rest[i + 1..];
-        let Some(j) = rest.find('}') else { break };
-        let name = &rest[..j];
-        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !out.iter().any(|n| n == name) {
-            out.push(name.to_string());
+/// The parameters an annotation's argument names (`Param("id")`, which
+/// `${id}` and `id` became, see [`crate::consts`]).
+fn named_params(x: &Expr, out: &mut Vec<(String, Span)>) {
+    match &x.kind {
+        ExprKind::Call(n, args) if n == crate::builtin::PARAM => {
+            let name = args.first().map(|a| if let ExprKind::NamedArg(_, v) = &a.kind { v } else { a });
+            if let Some(Expr { kind: ExprKind::Str(t), .. }) = name {
+                out.push((t.clone(), x.span));
+            }
         }
-        rest = &rest[j + 1..];
+        _ => x.children().into_iter().for_each(|c| named_params(c, out)),
     }
-    out
+}
+
+/// An annotation's arguments for the parameters of `sig`: a text given to a
+/// `Template` becomes one, and a text that names a parameter needs one.
+fn template_arguments(a: &Annotation, sig: &Sig) -> Result<Vec<Expr>> {
+    let is_template = |t: &Type| matches!(t, Type::Struct(n, _) if n == crate::builtin::TEMPLATE);
+    let mut args = a.args.clone();
+    for (i, x) in args.iter_mut().enumerate() {
+        let (i, x) = match &mut x.kind {
+            ExprKind::NamedArg(n, v) => (sig.names.iter().position(|m| m == n), &mut **v),
+            _ => (Some(i), x),
+        };
+        let Some(t) = i.and_then(|i| sig.params.get(i)) else { continue };
+        let text = match &x.kind {
+            ExprKind::Str(s) => Some(s.is_empty()),
+            ExprKind::Typed(v, _) => if let ExprKind::Str(s) = &v.kind { Some(s.is_empty()) } else { None },
+            _ => None,
+        };
+        if let Some(empty) = text.filter(|_| is_template(t)) {
+            let parts = Expr::new(ExprKind::List(if empty { Vec::new() } else { vec![x.clone()] }), x.span);
+            *x = Expr::new(ExprKind::Call(crate::builtin::TEMPLATE.into(), vec![parts]), x.span);
+        }
+        let mut named = Vec::new();
+        named_params(x, &mut named);
+        if let (Type::String, Some((n, at))) = (t, named.first()) {
+            return Err(CompileError::new(format!("`@{}` takes a plain text here (a `string`, not a `Template`), so it cannot name parameter `{n}`", a.name), *at));
+        }
+    }
+    Ok(args)
 }
 
 /// Checks the module's annotations: each calls a function marked
@@ -2229,6 +2256,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
     let tabled = module.fields.is_some() && !module.server && !module.extern_server;
     for a in &module.annotations {
         let (m, f, sig) = annotation_function(a, module, sigs, others)?;
+        let a = &Annotation { args: template_arguments(a, &sig)?, ..a.clone() };
         let shown = &a.name;
         let Some(place) = sig.annotation.clone() else {
             return Err(CompileError::new(
@@ -2347,7 +2375,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                     return Err(CompileError::new(format!("`@{shown}` goes on a function of type `{place}`, but {what}"), a.span));
                 }
                 // `Fn<..., Request, Reply>`: the parameters under `...` are
-                // the `{name}`s of the annotation's text.
+                // those the annotation's arguments name.
                 // (Core's `annotation` and `deprecated` go on any function.)
                 let Type::Fn(ps, _) = &place else { continue };
                 let rest_at = ps.iter().position(|p| *p == Type::Rest);
@@ -2371,20 +2399,29 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                     ]));
                     table.push(entry(name, kind));
                 }
-                let Some(at) = rest_at.filter(|_| !core) else { continue };
+                if core {
+                    continue;
+                }
+                let mut named: Vec<(String, Span)> = Vec::new();
+                a.args.iter().for_each(|x| named_params(x, &mut named));
+                let Some(at) = rest_at else {
+                    let Some((n, span)) = named.first() else { continue };
+                    return Err(CompileError::new(format!("`@{shown}` cannot name parameter `{n}`: it goes on a `{place}`, and only parameters under a `...` there come from the annotation"), *span));
+                };
                 let under = &params[at..params.len() - (ps.len() - at - 1)];
-                let texts: Vec<&str> = a
-                    .args
-                    .iter()
-                    .map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x })
-                    .filter_map(|x| if let ExprKind::Str(t) = &x.kind { Some(t.as_str()) } else { None })
-                    .collect();
-                let named: Vec<String> = texts.iter().flat_map(|t| holes(t)).collect();
+                for (i, (n, span)) in named.iter().enumerate() {
+                    if !under.iter().any(|p| p.shown() == n) {
+                        return Err(CompileError::new(format!("`@{shown}` cannot name `{n}`: only the parameters under the `...` of `{place}` come from the annotation"), *span));
+                    }
+                    if named[..i].iter().any(|(m, _)| m == n) {
+                        return Err(CompileError::new(format!("`@{shown}` names parameter `{n}` twice: its value comes from one place"), *span));
+                    }
+                }
                 for p in under {
                     let pname = p.shown();
-                    if !named.iter().any(|n| n == pname) {
+                    if !named.iter().any(|(n, _)| n == pname) {
                         return Err(CompileError::new(
-                            format!("parameter `{pname}` of `{name}` is not in the text of `@{shown}`: write `{{{pname}}}` in it"),
+                            format!("parameter `{pname}` of `{name}` is not in `@{shown}`: write `${{{pname}}}` in its text, where the value comes from"),
                             a.span,
                         ));
                     }
@@ -2394,9 +2431,6 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                             p.span,
                         ));
                     }
-                }
-                if let Some(n) = named.iter().find(|n| !under.iter().any(|p| p.shown() == n.as_str())) {
-                    return Err(CompileError::new(format!("`{{{n}}}` in the text of `@{shown}` is no parameter of `{name}`"), a.span));
                 }
             }
         }

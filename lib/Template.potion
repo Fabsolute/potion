@@ -1,0 +1,11 @@
+namespace Core;
+
+/// A text with places for the parameters of the function an annotation is
+/// on: what an annotation takes to name them. `"/orders/${id}"` is
+/// `Template(["/orders/", Param("id")])` there, and `"/orders"` is
+/// `Template(["/orders"])`. No text in `parts` is empty, and no two are next
+/// to each other.
+///
+///     @annotation<Fn<..., Request, Reply>>
+///     export function get(path: Template): Route -> Route("GET", path);
+struct Template(parts: list<string | Param>);

@@ -18,12 +18,12 @@ struct Rooms(chat: Topic<string, Said | Typist>) {
         return Http.redirect("/rooms/${entry.room}").with_cookie(Auth.sessions().start(req, Visitor(String.trim(entry.name))));
     }
 
-    @Http.get("/rooms/{room}")
+    @Http.get("/rooms/${room}")
     export function show(c: Rooms, room: string, req: Request): Http.Reply -> Http.html(Pages.room(room, Auth.user(req)?));
 
     /// The page's WebSocket. Without a name this is a 401, and nothing
     /// opens.
-    @Http.get("/rooms/{room}/socket")
+    @Http.get("/rooms/${room}/socket")
     export function join(c: Rooms, room: string, req: Request): Http.Reply {
         const user = Auth.user(req)?;
         return Http.socket<Say | Typing, Said | Typist>(client -> ChatSocket.start(client, room: room, user: user.name, chat: c.chat));

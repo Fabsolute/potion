@@ -3,8 +3,8 @@
 /// `value` is the annotation's result (a `V`), `name` the function's or
 /// field's name, and `call` what calls the function on `value`. For
 /// `Where` a function type with `...`, `call` takes a `map<string, string>`
-/// in place of the `...` (each `{name}` of the annotation's text with its
-/// text) and gives `Ok(result)`, or `#none` when a `{name}` is missing or
+/// in place of the `...` (each parameter the annotation names, `${id}`, with
+/// its text) and gives `Ok(result)`, or `#none` when one is missing or
 /// is no `int` for an `int` parameter. For `Where` `Field`, `call` is the
 /// field.
 ///

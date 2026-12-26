@@ -658,7 +658,7 @@ pub struct ConstDecl {
     pub span: Span,
 }
 
-/// `@Http.get("/orders/{id}")` above a function, `@Json.name("created_at")`
+/// `@Http.get("/orders/${id}")` above a function, `@Json.name("created_at")`
 /// before a struct's field, `@annotation<Field>` above a function that is
 /// an annotation.
 #[derive(Debug, Clone)]

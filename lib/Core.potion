@@ -66,7 +66,10 @@ module Core {
     /// the call's result; it never changes the function it is on.
     ///
     ///     @annotation<Fn<..., Request, Reply>>
-    ///     export function get(path: string): Route -> Route("GET", path);
+    ///     export function get(path: Template): Route -> Route("GET", path);
+    ///
+    /// The parameters under a `...` come from the annotation, which names
+    /// them: `@Http.get("/orders/${id}")` (see `Template`).
     ///
     /// Without arguments the parentheses are left out. It works only after
     /// `@`, so a program may have a function of its own named `annotation`.
@@ -1225,7 +1228,7 @@ module "Potion.annotations@" {
         return Ok(erlang.apply(m, f, lists.join_lists(lists.join_lists([self], List.take(args, before)), lists.join_lists(filled, List.drop(args, before + 1)))));
     }
 
-    // The value of a `{name}`: `Ok(text)`, `Ok(number)` for an `int`, or `#none`.
+    // The value of a parameter: `Ok(text)`, `Ok(number)` for an `int`, or `#none`.
     function hole(params: map<unknown, unknown>, h: unknown): unknown {
         return match (h) {
             (name: string, #int) -> match (maps.find(name, params)) {

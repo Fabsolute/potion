@@ -6,15 +6,17 @@
 //      potion run examples/Annotations.potion columns
 
 struct Request(path: string);
-struct Route(method: string, path: string);
+struct Route(method: string, path: Template);
 
 module Shop {
     export type Reply = (int, string);
+    export const ORDERS = "/orders";
 
     /// A route of a struct's function: its parameters before the request
-    /// come from `{name}`s in the path.
+    /// come from the path, which names them: `"/orders/${id}"` is
+    /// `Template(["/orders/", Param("id")])`.
     @annotation<Fn<..., Request, Reply>>
-    export function get(path: string): Route -> Route("GET", path);
+    export function get(path: Template): Route -> Route("GET", path);
 
     /// The name a field has in a table.
     @annotation<Field>
@@ -26,11 +28,18 @@ module Shop {
     }
 
     // The routes of a controller, read from its struct: each route's path
-    // and its reply to `{"id": "7", "line": "b"}`. A `{name}` missing from
+    // and its reply to `{"id": "7", "line": "b"}`. A parameter missing from
     // the map, or no number for an `int`, gives `#none`.
     export function routes(): list<(string, string, Option<Reply>)> {
         const found = annotations<Route, Fn<..., Request, Reply>>(Orders("order"));
-        return [r in found -> (r.name, r.value.path, r.call({"id": "7", "line": "b"}, Request("/")))];
+        return [r in found -> (r.name, shown(r.value.path), r.call({"id": "7", "line": "b"}, Request("/")))];
+    }
+
+    function shown(path: Template): string {
+        return String.join([p in path.parts -> match (p) {
+            Param(name) -> "<${name}>",
+            text: string -> text,
+        }], "");
     }
 
     // The columns of `Order`: a field annotation's `call` is the field.
@@ -40,14 +49,15 @@ module Shop {
 struct Order(id: int, @Shop.column("created_at") created: string);
 
 struct Orders(prefix: string) {
-    @Shop.get("/orders/{id}")
+    @Shop.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Shop.Reply -> (200, "${c.prefix}-${id}");
 
-    @Shop.get("/orders/{id}/lines/{line}")
+    // A constant works in the text too.
+    @Shop.get("${Shop.ORDERS}/${id}/lines/${line}")
     export function line(c: Orders, id: int, line: string, req: Request): Shop.Reply -> (200, "${c.prefix}-${id}/${line}");
 
     // Each call of it warns: "`Orders.all` is deprecated: ask for one order".
-    @Shop.get("/orders")
+    @Shop.get(Shop.ORDERS)
     @deprecated("ask for one order")
     export function all(c: Orders, req: Request): Shop.Reply -> (200, "all");
 }

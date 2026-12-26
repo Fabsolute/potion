@@ -9,7 +9,7 @@ struct Teas(names: list<string>) {
         return Http.html(html"<ul>${[name in t.names -> html"<li>${name}</li>"]}</ul>");
     }
 
-    @Http.get("/teas/{number}")
+    @Http.get("/teas/${number}")
     export function show(t: Teas, number: int, req: Request): Http.Reply {
         const Ok(name) = List.nth(t.names, number - 1) else {
             return Http.not_found("there is no tea ${number}");

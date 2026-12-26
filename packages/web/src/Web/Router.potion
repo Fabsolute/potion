@@ -1,11 +1,5 @@
 namespace Web;
 
-extern module binary {
-    function first(text: string): int;
-    function last(text: string): int;
-    function part(text: string, start: int, length: int): string;
-}
-
 /// Sends each request to the controller of its path's first segment.
 module Router {
     /// A handler that sends `GET /orders` to `index` of the controller of
@@ -21,9 +15,11 @@ module Router {
 
     /// A handler that sends each request to the controller function whose
     /// `@Http.get(...)`, `@Http.post(...)`, ... route it fits, the first one
-    /// in the order of `controllers` and of their functions. `{name}`s of
-    /// the path are given to the parameters of those names. A path that a
-    /// route has with another method is a 405, any other a 404.
+    /// in the order of `controllers` and of their functions. The segments at
+    /// the `${name}`s of the path are given to the parameters of those names;
+    /// a `${name}` that is only a part of a segment (`"/${name}.json"`)
+    /// raises. A path that a route has with another method is a 405, any
+    /// other a 404.
     ///
     ///     Router.of([Orders(db: App.Db), Users()])
     export function of(controllers: list<unknown>): Http.Handler {
@@ -31,7 +27,7 @@ module Router {
         return (req: Request): Http.Reply -> dispatch(routes, req, false);
     }
 
-    function dispatch(routes: list<(list<string>, Annotated<Route, Fn<map<string, string>, Request, Option<Http.Reply>>>)>, req: Request, other_method: bool): Http.Reply {
+    function dispatch(routes: list<(list<string | Param>, Annotated<Route, Fn<map<string, string>, Request, Option<Http.Reply>>>)>, req: Request, other_method: bool): Http.Reply {
         return match (routes) {
             [] -> other_method ? not_allowed() : Http.not_found(),
             [(pattern, r), ...rest] -> match (params(pattern, req.path, {})) {
@@ -44,20 +40,45 @@ module Router {
         };
     }
 
-    // `/orders/{id}` is `["orders", "{id}"]`.
-    function segments(path: string): list<string> -> [s in String.split(path, "/") if s != "" -> s];
+    // `/orders/${id}` is `["orders", Param("id")]`.
+    function segments(path: Template): list<string | Param> {
+        if (!whole(path.parts, false)) {
+            raise "${shown(path)}: a parameter is a whole segment of a route's path, between two `/`";
+        }
+        return List.flat_map(path.parts, (part: string | Param): list<string | Param> -> match (part) {
+            Param(name) -> [Param(name)],
+            text: string -> [s in String.split(text, "/") if s != "" -> s],
+        });
+    }
 
-    // The `{name}`s of `pattern` with the segments of `path` there, or
+    // Whether each parameter in `parts` is a whole segment. `open`: the
+    // segment before `parts` has not ended yet.
+    function whole(parts: list<string | Param>, open: bool): bool {
+        return match (parts) {
+            [] -> true,
+            [Param(_), ...rest] -> !open && whole(rest, true),
+            [(text: string), ...rest] -> {
+                const pieces = String.split(text, "/");
+                return (!open || List.first(pieces) == Ok("")) && whole(rest, List.last(pieces) != Ok(""));
+            },
+        };
+    }
+
+    // The path as written.
+    function shown(path: Template): string {
+        return String.join([p in path.parts -> match (p) {
+            Param(name) -> "\${${name}}",
+            text: string -> text,
+        }], "");
+    }
+
+    // The parameters of `pattern` with the segments of `path` there, or
     // `#none` when `path` does not fit it.
-    function params(pattern: list<string>, path: list<string>, found: map<string, string>): Option<map<string, string>> {
+    function params(pattern: list<string | Param>, path: list<string>, found: map<string, string>): Option<map<string, string>> {
         return match ((pattern, path)) {
             ([], []) -> Ok(found),
-            ([p, ...ps], [s, ...ss]) -> {
-                if (String.length(p) > 2 && binary.first(p) == 123 && binary.last(p) == 125) {
-                    return params(ps, ss, {...found, [binary.part(p, 1, String.length(p) - 2)]: s});
-                }
-                return p == s ? params(ps, ss, found) : #none;
-            },
+            ([Param(name), ...ps], [s, ...ss]) -> params(ps, ss, {...found, [name]: s}),
+            ([p, ...ps], [s, ...ss]) if (p == s) -> params(ps, ss, found),
             _ -> #none,
         };
     }

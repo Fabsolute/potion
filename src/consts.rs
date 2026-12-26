@@ -343,6 +343,15 @@ pub fn expand(module: &mut Module, loader: Loader) -> Result<()> {
     for d in module.fields.iter_mut().flatten().filter_map(|f| f.default.as_mut()) {
         folder.default(d)?;
     }
+    // `${id}` in an annotation's argument: the function's parameter `id`.
+    for a in module.annotations.iter_mut() {
+        let AnnotationTarget::Function(name) = &a.target else { continue };
+        let Some(f) = module.functions.iter().chain(&module.natives).find(|f| f.name == *name) else { continue };
+        let named = Named { function: arity::plain(name), params: f.params.iter().map(|p| p.shown()).collect() };
+        for x in a.args.iter_mut() {
+            folder.parameters(x, &named)?;
+        }
+    }
     for x in module.annotations.iter_mut().flat_map(|a| a.args.iter_mut()) {
         folder.default(match &mut x.kind {
             ExprKind::NamedArg(_, v) => v,
@@ -397,6 +406,28 @@ fn capitals(body: &[Stmt]) -> Vec<String> {
         s.blocks().into_iter().for_each(|b| out.extend(capitals(b)));
     }
     out
+}
+
+/// The function an annotation is on, for the names in its arguments.
+struct Named<'a> {
+    function: &'a str,
+    params: Vec<&'a str>,
+}
+
+impl Named<'_> {
+    fn unknown(&self, name: &str, span: Span) -> CompileError {
+        let own: Vec<String> = self.params.iter().map(|p| format!("`{p}`")).collect();
+        let own = if own.is_empty() { "it has none".to_string() } else { format!("it has {}", own.join(", ")) };
+        CompileError::new(format!("`{}` has no parameter `{name}` ({own}): a name in an annotation is a parameter of the function under it, or a constant", self.function), span)
+    }
+
+    /// Where `e` uses a parameter.
+    fn inside(&self, e: &Expr) -> Option<Span> {
+        match &e.kind {
+            ExprKind::Var(n) if self.params.contains(&n.as_str()) => Some(e.span),
+            _ => e.children().into_iter().find_map(|c| self.inside(c)),
+        }
+    }
 }
 
 impl Folder<'_> {
@@ -824,6 +855,61 @@ impl Folder<'_> {
             }
         }
         self.stmts(&mut f.body)
+    }
+
+    /// The parameters that an annotation's argument names: `${id}` in a text
+    /// makes the text a `Template`, and `id` by itself is a `Param`.
+    fn parameters(&self, x: &mut Expr, f: &Named) -> Result<()> {
+        let span = x.span;
+        let build = |full: &str, arg: Expr| Expr::new(ExprKind::Call(full.into(), vec![arg]), span);
+        match &mut x.kind {
+            ExprKind::Var(n) if f.params.contains(&n.as_str()) => {
+                let name = Expr::new(ExprKind::Str(n.clone()), span);
+                *x = build(crate::builtin::PARAM, name);
+            }
+            // (A name in capitals is a constant, and those have their own error.)
+            ExprKind::Var(n) if !const_name(n) && !upper(n) => return Err(f.unknown(n, span)),
+            ExprKind::Template(pieces) => {
+                let mut parts: Vec<Expr> = Vec::new();
+                let mut named = false;
+                for p in pieces.iter_mut() {
+                    let part = match p {
+                        TemplatePiece::Value(v) if matches!(v.kind, ExprKind::Var(_)) => {
+                            self.parameters(v, f)?;
+                            if matches!(v.kind, ExprKind::Call(..)) {
+                                named = true;
+                                parts.push(v.clone());
+                                continue;
+                            }
+                            p.clone()
+                        }
+                        TemplatePiece::Value(v) => match f.inside(v) {
+                            Some(at) => return Err(CompileError::new("`${...}` in an annotation holds a parameter's name or a constant, not a computation with a parameter", at)),
+                            None => p.clone(),
+                        },
+                        p => p.clone(),
+                    };
+                    // A text, or a constant in it.
+                    let text = self.eval(&self.me, &Expr::new(ExprKind::Template(vec![part]), span)).map_err(|f| f.error)?.expr(span);
+                    match (parts.last_mut().map(|l| &mut l.kind), &text.kind) {
+                        (_, ExprKind::Str(t)) if t.is_empty() => {}
+                        (Some(ExprKind::Str(a)), ExprKind::Str(b)) => a.push_str(b),
+                        _ => parts.push(text),
+                    }
+                }
+                // (Constants only: a text, see `default`.)
+                if named {
+                    *x = build(crate::builtin::TEMPLATE, Expr::new(ExprKind::List(parts), span));
+                }
+            }
+            ExprKind::Lambda(_) => {}
+            _ => {
+                for c in x.children_mut() {
+                    self.parameters(c, f)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The default of a parameter or field, or an annotation's argument: a

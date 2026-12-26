@@ -73,17 +73,17 @@ controller, and `/`, are 404s. A controller is any struct that implements
 
 `Router.of(list)` routes by the annotations of the controllers' functions
 instead: `@Http.get(path)`, `@Http.post`, `@Http.put`, `@Http.patch` and
-`@Http.delete`. Each `{name}` of the path is a segment, given to the
+`@Http.delete`. Each `${name}` of the path is a segment, given to the
 parameter of that name, a `string` or an `int`:
 
 ```potion
 use Web;
 
 struct Items(store: server<Store>) {
-    @Http.get("/items/{id}")
+    @Http.get("/items/${id}")
     export function show(c: Items, id: int, req: Request): Http.Reply -> Http.text("item ${id}");
 
-    @Http.delete("/items/{id}/parts/{part}")
+    @Http.delete("/items/${id}/parts/${part}")
     export function remove_part(c: Items, id: int, part: string, req: Request): Http.Reply -> Http.text("${part} of ${id} removed");
 }
 
@@ -96,9 +96,11 @@ A request goes to the first route it fits, in the order of the list and of
 each controller's functions. A path of a route with another method is a
 405; a segment that is not a number for an `int`, and a path of no route,
 are 404s. The controllers need not implement `Controller`. A function with
-a route is exported; the compiler checks that it fits the route: its
-`{name}`s are its parameters, and it takes a `Request` last and gives an
-`Http.Reply`.
+a route is exported; the compiler checks that it fits the route: each
+parameter is in the path once, and it takes a `Request` last and gives an
+`Http.Reply`. A parameter is a whole segment: `Router.of` raises for
+`"/files/${name}.json"`. Constants work too:
+`"${Paths.API}/items/${id}"`.
 
 ## Types
 
@@ -208,7 +210,7 @@ module Pages {
   (`application/x-www-form-urlencoded`). For any other body, such as a file
   upload (`multipart/form-data`), `form.error("")` says so.
 - Browsers' forms send only `GET` and `POST`: remove an order with
-  `@Http.post("/orders/{id}/delete")`.
+  `@Http.post("/orders/${id}/delete")`.
 
 `handler |> Http.error_pages(Pages.error)` shows errors to people: a browser,
 whose `accept` header has `text/html`, gets the page that `Pages.error(e:
@@ -449,7 +451,7 @@ server ChatSocket(client: Client<Said>, room: string, user: User, chat: Topic<st
 }
 
 struct Rooms(chat: Topic<string, Said>) {
-    @Http.get("/chat/{room}")
+    @Http.get("/chat/${room}")
     export function join(c: Rooms, room: string, req: Request): Http.Reply {
         const user = Auth.user(req)?;      // a 401: nothing opens
         return Http.socket<Say, Said>(client -> ChatSocket.start(client, room: room, user: user, chat: c.chat));

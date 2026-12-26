@@ -421,7 +421,7 @@ const KEYWORDS: [&str; 20] = [
 /// follows with only names, atoms, `,`, `|`, `.`, `(`, `)` and nested `<...>` in
 /// between; anything else (`a < b;`) makes it a comparison.
 /// The last token of each annotation that stands on its own line, above a
-/// function (`@Http.get("/orders/{id}")`, `@annotation<Field>`): not one of
+/// function (`@Http.get("/orders/${id}")`, `@annotation<Field>`): not one of
 /// a field, inside a struct's parentheses.
 fn annotation_ends(tokens: &[Token]) -> std::collections::HashSet<usize> {
     let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();

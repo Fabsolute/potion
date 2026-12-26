@@ -45,6 +45,12 @@ pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec
         push(format!("{}.{reference}", u.path));
     }
     push(reference.to_string());
+    // The lib's `Template` and `Param`.
+    for full in [crate::builtin::TEMPLATE, crate::builtin::PARAM] {
+        if full.strip_prefix("Core.") == Some(reference) {
+            push(full.to_string());
+        }
+    }
     out
 }
 

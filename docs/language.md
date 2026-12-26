@@ -2545,14 +2545,14 @@ extern module erlang {
 
 ```potion
 struct Request(path: string);
-struct Route(method: string, path: string);
+struct Route(method: string, path: Template);
 
 module Http {
     export type Reply = (int, string);
 
-    /// A route: `@Http.get("/orders/{id}")` on a struct's function.
+    /// A route: `@Http.get("/orders/${id}")` on a struct's function.
     @annotation<Fn<..., Request, Reply>>
-    export function get(path: string): Route -> Route("GET", path);
+    export function get(path: Template): Route -> Route("GET", path);
 
     /// A column's name: `@Http.column("created_at")` on a field.
     @annotation<Field>
@@ -2562,7 +2562,7 @@ module Http {
 struct Order(id: int, @Http.column("created_at") created: string);
 
 struct Orders(prefix: string) {
-    @Http.get("/orders/{id}")
+    @Http.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}${id}");
 
     @Http.get("/orders")
@@ -2573,7 +2573,7 @@ struct Orders(prefix: string) {
 
 - An annotation is an ordinary exported function marked
   `@annotation<Where>`, and `@` writes it on a declaration:
-  `@Http.get("/orders/{id}")`. Its value is the call's result (a `Route`
+  `@Http.get("/orders/${id}")`. Its value is the call's result (a `Route`
   here). It never changes the function or field it is on.
 - `Where` says what it goes on: `Field` for a struct's field, or a function
   type for a function. On a struct's function the type leaves out the
@@ -2582,10 +2582,22 @@ struct Orders(prefix: string) {
   `Fn<..., Request, Reply>`. On a module's function it is the function's
   whole type. See [function types with `...`](#function-types-with-).
 - The parameters under a `...` of `Where` (`id` above) come from the
-  annotation's text: each is a `{name}` in a string argument, and is a
-  `string` or an `int`. A parameter missing from the text, or a `{name}`
-  that is no parameter, is an error. Without a `...`, `{}` in texts mean
-  nothing.
+  annotation, which names each of them once: `${id}` in a text. They are
+  `string`s or `int`s. A parameter that is missing or named twice, a name
+  that is no parameter, and one of a parameter outside the `...` (`c`,
+  `req`) are errors.
+- Such a text is a `Template`, a struct of the lib with the text's parts:
+  `"/orders/${id}"` is `Template(["/orders/", Param("id")])`, and a text
+  without `${}` given to a `Template` parameter is one too (`"/orders"` is
+  `Template(["/orders"])`). A `${}` holds a parameter's name or a constant
+  (`"${Paths.API}/orders/${id}"`), not `${id + 1}`. For a parameter of type
+  `string`, an annotation takes a text without parameters. `{id}` without
+  `$` is plain text.
+- A parameter's name also stands by itself, as a `Param`: with
+  `on(path: list<string | Param>)`, `@Queue.on(["sensors", room])` gives
+  `["sensors", Param("room")]`.
+- A program may have a `struct Template` or `Param` of its own; the lib's are
+  then `Core.Template` and `Core.Param`.
 - Its arguments are constants (numbers, strings, atoms, `true`/`false`,
   lists, tuples and maps of those, and [constants](#constants) with such
   values: `@Http.get(Paths.ORDERS)`). Without arguments the parentheses are
@@ -2603,24 +2615,24 @@ struct Orders(prefix: string) {
 
 ```potion
 struct Request(path: string);
-struct Route(method: string, path: string);
+struct Route(method: string, path: Template);
 
 module Http {
     export type Reply = (int, string);
 
     @annotation<Fn<..., Request, Reply>>
-    export function get(path: string): Route -> Route("GET", path);
+    export function get(path: Template): Route -> Route("GET", path);
 
     /// The path and the reply of each route of `controller`, called with
     /// `{"id": "12"}`.
-    export function replies(controller: unknown): list<(string, Option<Reply>)> {
+    export function replies(controller: unknown): list<(Template, Option<Reply>)> {
         const routes = annotations<Route, Fn<..., Request, Reply>>(controller);
         return [r in routes -> (r.value.path, r.call({"id": "12"}, Request("/")))];
     }
 }
 
 struct Orders(prefix: string) {
-    @Http.get("/orders/{id}")
+    @Http.get("/orders/${id}")
     export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
 }
 ```
@@ -2631,11 +2643,11 @@ struct Orders(prefix: string) {
   the `Route`), `name` (the function's or field's name) and `call`. Both
   type arguments are written; `value` may be of any type. A value that is
   no Potion struct, or a struct without such annotations, gives `[]`.
-  `Http.replies(Orders("o"))` above gives `[("/orders/{id}", Ok((200,
-  "o-12")))]`.
+  `Http.replies(Orders("o"))` above gives `[(Template(["/orders/",
+  Param("id")]), Ok((200, "o-12")))]`.
 - `call` calls the function on `value`. For a `Where` with `...` it takes
-  a `map<string, string>` in place of the `...`, each `{name}` with its
-  text, and gives `Ok(result)`, or `#none` when a `{name}` is missing from
+  a `map<string, string>` in place of the `...`, each parameter's name with its
+  text, and gives `Ok(result)`, or `#none` when a name is missing from
   the map or is not a number for an `int` parameter: here a
   `Fn<map<string, string>, Request, Option<Reply>>`. For a `Where` without
   `...` it is `Where` itself; for `Field`, the field (`Field("created")`).

@@ -1522,7 +1522,7 @@ impl Parser {
         ok.then_some(end)
     }
 
-    /// `@Http.get("/orders/{id}")`, `@annotation<Field>`, `@deprecated("...")`
+    /// `@Http.get("/orders/${id}")`, `@annotation<Field>`, `@deprecated("...")`
     /// lines (their target is set by the caller).
     fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut out = Vec::new();

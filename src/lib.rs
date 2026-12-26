@@ -2072,7 +2072,17 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
         expr(d, &mut out);
     }
     module.consts.iter().for_each(|c| expr(&c.value, &mut out));
-    module.annotations.iter().flat_map(|a| &a.args).for_each(|x| expr(x, &mut out));
+    // (And `Template` and `Param`, which `${id}` and `id` in them become.)
+    fn names(e: &ast::Expr) -> bool {
+        matches!(e.kind, ExprKind::Var(_)) || e.children().into_iter().any(names)
+    }
+    for x in module.annotations.iter().flat_map(|a| &a.args) {
+        expr(x, &mut out);
+        if names(x) {
+            add(builtin::TEMPLATE, x.span, &mut out);
+            add(builtin::PARAM, x.span, &mut out);
+        }
+    }
     for c in module.supervisor.iter().flat_map(|s| &s.children) {
         add(c.supervisor.as_ref().unwrap_or(&c.ty), c.span, &mut out);
     }

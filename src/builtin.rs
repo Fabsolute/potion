@@ -16,6 +16,8 @@ use crate::ast::{Module, TypeDecl};
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
     ("Field.potion", include_str!("../lib/Field.potion")),
+    ("Param.potion", include_str!("../lib/Param.potion")),
+    ("Template.potion", include_str!("../lib/Template.potion")),
     ("Annotated.potion", include_str!("../lib/Annotated.potion")),
     ("Date.potion", include_str!("../lib/Date.potion")),
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
@@ -49,6 +51,13 @@ pub const FILES: &[(&str, &str)] = &[
     ("Tagged.potion", include_str!("../lib/Tagged.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),
 ];
+
+/// `Param` and `Template`, by their full names. They are in namespace
+/// `Core`, and their short names are found from everywhere, after all others
+/// (see [`crate::resolve::candidates_in`]): so a program may have a `struct
+/// Template` of its own next to a package whose annotations take the lib's.
+pub const PARAM: &str = "Core.Param";
+pub const TEMPLATE: &str = "Core.Template";
 
 /// The path a lib file is reported under (in errors and in the `-file`
 /// attribute): `<potion lib>/Core.potion`. Editors can show the text from

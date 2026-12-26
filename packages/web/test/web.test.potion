@@ -92,6 +92,13 @@ module WebTest {
         assert HttpClient.text(HttpClient.send("GET", TestApp.Web.port(), "/things/3")) == "thing 3";
     }
 
+    test "a parameter is a whole segment of a route's path" {
+        const Error((_, why)) = try Router.of([Files("f")]) else {
+            raise "a part of a segment was taken";
+        };
+        assert why == "/files/\${name}.json: a parameter is a whole segment of a route's path, between two `/`";
+    }
+
     test "a port is free again once its server stops" {
         // The test before ended its supervisor; this one listens on a
         // fixed port twice, once alone and once after it.
