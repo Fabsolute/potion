@@ -12214,6 +12214,15 @@ module A {
         }
         let mut all = vec![mode.probe("JsonChecks"), mode.probe("A")];
         all.extend(checks.iter().cloned());
+        if mode.native() {
+            // How often the BEAM copy ran: not for a text that is not ASCII
+            // when its bytes tell that its length is fine.
+            for (text, count) in [("abc", 0), ("é", 0), ("éa", 0), ("éé", 1)] {
+                all.push(format!(
+                    "begin code:ensure_loaded('Potion.A'), F = {{'Potion.A', 'kid$beam', 1}}, 1 = erlang:trace_pattern(F, true, [local, call_count]), {{ok, _}} = 'Potion.A':kid(<<\"{{\\\"petName\\\": \\\"{text}\\\"}}\"/utf8>>), erlang:trace_info(F, call_count) =:= {{call_count, {count}}} end"
+                ));
+            }
+        }
         assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }

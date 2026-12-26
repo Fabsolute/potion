@@ -72,7 +72,7 @@ enum Spec {
     Ref(String, Vec<u8>, String),
 }
 
-/// `@min(18)`: the comparison a value must pass and what an error says was
+/// `@Json.min(18)`: the comparison a value must pass and what an error says was
 /// expected.
 #[derive(Debug, Clone)]
 struct Rule {
@@ -437,7 +437,12 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
                         Spec::Float => (x.clone(), "erl_float(n)"),
                         _ => (x.clone(), "n.to_string()"),
                     };
-                    write!(code, "let n = {value}; if !(n {} {}) {{ break {l} Err(jbroken(path, {}, {found})); }} ", r.op, r.bound, lit(r.text.as_bytes())).unwrap();
+                    // Most strings need no counting (`jcounts`).
+                    let when = match &**d {
+                        Spec::Str if r.length => format!("if jcounts({x}.bytes(), {}, {}) ", r.op == ">=", r.bound),
+                        _ => String::new(),
+                    };
+                    write!(code, "{when}{{ let n = {value}; if !(n {} {}) {{ break {l} Err(jbroken(path, {}, {found})); }} }} ", r.op, r.bound, lit(r.text.as_bytes())).unwrap();
                 }
                 write!(code, "Ok({x}) }}").unwrap();
                 code
@@ -776,6 +781,17 @@ fn jerr(path: &[Seg], expected: &'static [u8], found: Vec<u8>) -> Box<JErr> {
 
 fn jbroken(path: &[Seg], expected: &'static [u8], found: String) -> Box<JErr> {
     Box::new(JErr { path: path.to_vec(), expected, found: found.into_bytes(), broken: true })
+}
+
+/// Whether a length check must count graphemes. A text has at most one for
+/// each byte, and one that is not empty has at least one, so a text of at
+/// most `bound` bytes is short enough, and any but `""` long enough for 1.
+fn jcounts(b: &[u8], min: bool, bound: i64) -> bool {
+    if min {
+        bound > 1 || (bound == 1 && b.is_empty())
+    } else {
+        b.len() as i64 > bound
+    }
 }
 
 /// `String.length`: graphemes, one for each byte of ASCII text (but `\r\n`);

@@ -370,7 +370,7 @@ fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
     }
 }
 
-/// `@min(1)` of a `float`: the bound `1.0`.
+/// `@Json.min(1)` of a `float`: the bound `1.0`.
 fn float_bound(e: &Expr) -> Expr {
     let kind = match &e.kind {
         ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
