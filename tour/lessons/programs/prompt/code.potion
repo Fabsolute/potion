@@ -2,7 +2,7 @@ module Main {
     export function main(): (list<int>, Option<int>) {
         const xs = [3, 1, 2];
         return (
-            List.sort(xs) |> List.map((x) => x * 10),
+            List.sort(xs) |> List.map((x) -> x * 10),
             Map.get({"tea": 25}, "tea"),
         );
     }

@@ -23,7 +23,7 @@ module Shop {
     /// Takes `count` out of the stock and writes the order: both or
     /// neither. The `check` on `stock` refuses more than there is.
     export function order(product: int, count: int, note: Option<string> = #none): Result<int, SqlError | #no_such_product> {
-        return App.Db.transaction((tx): Result<int, SqlError | #no_such_product> => {
+        return App.Db.transaction((tx): Result<int, SqlError | #no_such_product> -> {
             const found = tx.run(sql"update products set stock = stock - ${count} where id = ${product}")?;
             if (found == 0) {
                 return Error(#no_such_product);

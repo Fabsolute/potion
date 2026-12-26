@@ -9,7 +9,7 @@ module Option {
     }
 
     /// `Ok(f(value))`, or `#none` for `#none`.
-    export portable function map<T, U>(o: Option<T>, f: (T) => U): Option<U> {
+    export portable function map<T, U>(o: Option<T>, f: Fn<T, U>): Option<U> {
         return match (o) {
             Ok(value) -> Ok(f(value)),
             #none -> #none,

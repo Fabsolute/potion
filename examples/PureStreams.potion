@@ -8,7 +8,7 @@
 // A pure `iterate`: a `for` in a pure function goes over the struct in Rust.
 struct Collatz(start: int): Iterable<int> {
     export pure function iterate(c: Collatz): stream<int> ->
-        Stream.unfold(c.start, (n) => n == 0 ? #none : Ok((n, after(n))));
+        Stream.unfold(c.start, (n) -> n == 0 ? #none : Ok((n, after(n))));
 
     // The number after `n`; 0 after 1, the end.
     pure function after(n: int): int -> n == 1 ? 0 : n % 2 == 0 ? n / 2 : 3 * n + 1;
@@ -17,10 +17,10 @@ struct Collatz(start: int): Iterable<int> {
 module PureStreams {
     /// An endless stream; only the numbers asked for are tested.
     export pure function first_primes(count: int): list<int> ->
-        Stream.iterate(2, (n) => n + 1) |> Stream.filter(is_prime) |> Stream.take(count) |> Stream.to_list();
+        Stream.iterate(2, (n) -> n + 1) |> Stream.filter(is_prime) |> Stream.take(count) |> Stream.to_list();
 
     pure function is_prime(n: int): bool {
-        for (const d in Stream.iterate(2, (d) => d + 1)) {
+        for (const d in Stream.iterate(2, (d) -> d + 1)) {
             if (d * d > n) {
                 return true;
             }
@@ -50,9 +50,9 @@ module PureStreams {
 
     /// The sum of each `size` numbers.
     export pure function batches(xs: list<int>, size: int): list<int> ->
-        [batch in Stream.from(xs) |> Stream.chunk(size) -> List.reduce(batch, 0, (a, b) => a + b)];
+        [batch in Stream.from(xs) |> Stream.chunk(size) -> List.reduce(batch, 0, (a, b) -> a + b)];
 
     /// A stream in the signature: ordinary code, Erlang and Elixir run this
     /// one on the BEAM, with any stream; `first_primes` runs in Rust.
-    export pure function total(xs: stream<int>): int -> Stream.reduce(xs, 0, (a, b) => a + b);
+    export pure function total(xs: stream<int>): int -> Stream.reduce(xs, 0, (a, b) -> a + b);
 }

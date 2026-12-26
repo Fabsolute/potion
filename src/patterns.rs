@@ -636,7 +636,7 @@ impl<'a> Finder<'a> {
         // The definitions of its recursive types.
         for d in &module.types {
             let full = format!("{}.{}", module.name, d.name);
-            let Some((params, body)) = recursive_definition(&full).filter(|_| matches!(&d.ty, Type::Rec(n, _) if *n == full)) else { continue };
+            let Some((params, body)) = recursive_definition(&full, d.params.len()).filter(|_| d.refers_to_itself(&full)) else { continue };
             if has_pattern(&body) {
                 let body = lenient(|| self.type_of(&me, &body, None)).map_err(|m| CompileError::new(m, d.span))?;
                 finish_recursive(&full, params, body).map_err(|m| CompileError::new(m, d.span))?;

@@ -6,11 +6,11 @@
 
 module Streams {
     // The powers of two, without end.
-    function powers(): stream<int> -> Stream.iterate(1, (n) => n * 2);
+    function powers(): stream<int> -> Stream.iterate(1, (n) -> n * 2);
 
     // The Fibonacci numbers: each state is the next two numbers.
     function fibonacci(): stream<int> {
-        return Stream.unfold((0, 1), (pair) => match (pair) {
+        return Stream.unfold((0, 1), (pair) -> match (pair) {
             (a, _) if a > 1_000_000 -> #none,
             (a, b) -> Ok((a, (b, a + b))),
         });
@@ -18,7 +18,7 @@ module Streams {
 
     // Asks `log` to count each number it makes.
     function counted(log: pid<int>): stream<int> {
-        return Stream.range(1, 1_000_000_000) |> Stream.map((n) => {
+        return Stream.range(1, 1_000_000_000) |> Stream.map((n) -> {
             send(log, n);
             return n;
         });
@@ -36,10 +36,10 @@ module Streams {
         const ten = powers() |> Stream.take(10) |> Stream.to_list();
 
         // The sum of the even Fibonacci numbers up to a million.
-        const even = fibonacci() |> Stream.filter((n) => n % 2 == 0) |> Stream.reduce(0, (sum, n) => sum + n);
+        const even = fibonacci() |> Stream.filter((n) -> n % 2 == 0) |> Stream.reduce(0, (sum, n) -> sum + n);
 
         const rows = Stream.range(1, 7) |> Stream.chunk(3) |> Stream.to_list();
-        const named = Stream.zip(Stream.iterate(1, (n) => n + 1), Stream.from(["tea", "coffee"])) |> Stream.to_list();
+        const named = Stream.zip(Stream.iterate(1, (n) -> n + 1), Stream.from(["tea", "coffee"])) |> Stream.to_list();
 
         // `first` asks for one number, and the loop for four: `break` stops it.
         const one = counted(self()) |> Stream.first();

@@ -191,16 +191,16 @@ pure module Loops {
 ## Lambdas and function values
 
 ```potion
-struct Rule(name: string, test: (int) => bool);
+struct Rule(name: string, test: Fn<int, bool>);
 
 module Rules {
     export pure function discounted(prices: list<int>, percent: int): list<int> {
-        return List.map(prices, (price) => price - price * percent / 100);
+        return List.map(prices, (price) -> price - price * percent / 100);
     }
 
-    pure function multiply_by(by: int): (int) => int -> (x) => x * by;
+    pure function multiply_by(by: int): Fn<int, int> -> (x) -> x * by;
 
-    export pure function count_if(xs: list<int>, test: (int) => bool): int {
+    export pure function count_if(xs: list<int>, test: Fn<int, bool>): int {
         let n = 0;
         for (const x in xs) {
             if (test(x)) {
@@ -211,7 +211,7 @@ module Rules {
     }
 
     export pure function report(xs: list<int>): (list<string>, int, list<string>) {
-        const rules = [Rule("small", (x) => x < 10), Rule("positive", is_positive)];
+        const rules = [Rule("small", (x) -> x < 10), Rule("positive", is_positive)];
         return (
             xs |> List.map(multiply_by(3)) |> List.map(Int.to_string),
             count_if(xs, is_positive),
@@ -245,7 +245,7 @@ module Rules {
 - Calling a function value counts as a call for the limits below, and each
   element `List.map` and the others go over as a round of a loop. A
   function that holds a function that holds another one, and so on more
-  than 400 deep (`f = (x) => g(x) + 1` in a loop), makes the BEAM copy
+  than 400 deep (`f = (x) -> g(x) + 1` in a loop), makes the BEAM copy
   compute.
 - Values that hold functions cannot be compared in a pure function (`==`,
   `==id` patterns, `List.contains`, `unique`, `sort`, `min`, `max`).
@@ -259,7 +259,7 @@ Example: [examples/PureLambdas.potion](../examples/PureLambdas.potion).
 
 ```potion
 module Search {
-    export pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+    export pure function count_if<T>(xs: list<T>, test: Fn<T, bool>): int {
         let n = 0;
         for (const x in xs) {
             if (test(x)) {
@@ -277,7 +277,7 @@ module Search {
 
     // Fixed types on the outside: runs in Rust for every caller.
     export pure function report(marks: list<int>, names: list<string>): (int, string) ->
-        (count_if(marks, (m) => m >= 50), last(names, "nobody"));
+        (count_if(marks, (m) -> m >= 50), last(names, "nobody"));
 }
 ```
 
@@ -311,7 +311,7 @@ struct Page(rows: list<int>, number: int): Iterable<int> {
 }
 
 module Series {
-    pure function powers(of: int): stream<int> -> Stream.iterate(1, (n) => n * of);
+    pure function powers(of: int): stream<int> -> Stream.iterate(1, (n) -> n * of);
 
     export pure function first_over(of: int, limit: int): int {
         for (const n in powers(of)) {
@@ -323,7 +323,7 @@ module Series {
     }
 
     export pure function squares(n: int): list<int> ->
-        Stream.range(1, n) |> Stream.map((x) => x * x) |> Stream.to_list();
+        Stream.range(1, n) |> Stream.map((x) -> x * x) |> Stream.to_list();
 
     export pure function doubled(page: Page): list<int> -> [row in page -> row * 2];
 }

@@ -39,13 +39,13 @@ server Cache(items: map<string, string> = {}, reads: int = 0) {
         return match (message) {
             #clean -> after_clean(state),
             // A map update is a value after `->`.
-            (#expire, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
+            (#expire, key) -> {...state, items: Map.filter(state.items, (k, _) -> k != key)},
         };
     }
 
     // Ordinary functions are fine too.
     function without(state: Cache, key: string): Cache {
-        return {...state, items: Map.filter(state.items, (k, _) => k != key)};
+        return {...state, items: Map.filter(state.items, (k, _) -> k != key)};
     }
 
     function after_clean(state: Cache): Cache {

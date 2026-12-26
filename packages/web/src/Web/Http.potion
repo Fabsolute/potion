@@ -48,7 +48,7 @@ module Http {
     export type Reply = Response | (#error, HttpError);
 
     /// What answers each request: a router, or any function.
-    export type Handler = (Request) => Reply;
+    export type Handler = Fn<Request, Reply>;
 
     /// The body read as JSON of type `T`, or a 422 that says why it is not
     /// one.
@@ -108,8 +108,8 @@ module Http {
     /// the error's status, any other client the JSON.
     ///
     ///     handler |> Http.error_pages(Pages.error)
-    export function error_pages(handler: Handler, page: (HttpError) => Html): Handler {
-        return (req: Request): Reply => {
+    export function error_pages(handler: Handler, page: Fn<HttpError, Html>): Handler {
+        return (req: Request): Reply -> {
             const reply = handler(req);
             return match (reply) {
                 Error(e) -> accepts_html(req) ? html(page(e), status: e.status) : reply,
@@ -120,7 +120,7 @@ module Http {
 
     function accepts_html(req: Request): bool {
         const types = String.split(String.lower(header(req, "accept") ?? ""), ",");
-        return List.any(types, (t) => match (String.trim(t)) {
+        return List.any(types, (t) -> match (String.trim(t)) {
             "text/html" | "text/html;" + _ -> true,
             _ -> false,
         });
@@ -144,23 +144,23 @@ module Http {
     ///
     ///     @Http.get("/orders/{id}")
     ///     export function show(c: Orders, id: int, req: Request): Http.Reply -> ...
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     /// A route of `POST` requests of `path` (see `get`).
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function post(path: string): Route -> Route("POST", path);
 
     /// A route of `PUT` requests of `path` (see `get`).
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function put(path: string): Route -> Route("PUT", path);
 
     /// A route of `PATCH` requests of `path` (see `get`).
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function patch(path: string): Route -> Route("PATCH", path);
 
     /// A route of `DELETE` requests of `path` (see `get`).
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function delete(path: string): Route -> Route("DELETE", path);
 
     /// A header of the request, by its name in any case.
@@ -182,7 +182,7 @@ module Http {
     /// Middleware that logs each request: its method, path, status and
     /// time.
     export function logged(handler: Handler): Handler {
-        return (req: Request): Reply => {
+        return (req: Request): Reply -> {
             const start = erlang.monotonic_time(#millisecond);
             const reply = handler(req);
             const status = response(reply).status;
@@ -196,7 +196,7 @@ module Http {
     /// or `"*"`) call the API: its headers on each reply, and a 204 for a
     /// browser's `OPTIONS` before a request.
     export function cors(handler: Handler, origin: string): Handler {
-        return (req: Request): Reply => {
+        return (req: Request): Reply -> {
             const allow = {
                 "access-control-allow-origin": origin,
                 "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",

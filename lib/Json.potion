@@ -1,7 +1,7 @@
 extern module json {
     unchecked function decode(text: string, acc: atom, decoders: map<atom, unknown>): unknown;
     unchecked function encode(value: unknown): unknown;
-    unchecked function encode as encode_with(value: unknown, encoder: (unknown, unknown) => unknown): unknown;
+    unchecked function encode as encode_with(value: unknown, encoder: Fn<unknown, unknown, unknown>): unknown;
     unchecked function encode_key_value_list(pairs: unknown, encoder: unknown): unknown;
     unchecked function encode_value(value: unknown, encoder: unknown): unknown;
 }
@@ -24,7 +24,7 @@ extern module maps {
     unchecked function get(key: unknown, entries: map<unknown, unknown>): unknown;
     unchecked function put(key: unknown, value: unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
     unchecked function find(key: unknown, entries: map<unknown, unknown>): unknown;
-    unchecked function map(f: (unknown, unknown) => unknown, entries: unknown): unknown;
+    unchecked function map(f: Fn<unknown, unknown, unknown>, entries: unknown): unknown;
 }
 extern module lists {
     unchecked function reverse(items: list<unknown>): list<unknown>;
@@ -57,7 +57,7 @@ extern module records {
     unchecked function get_module(record: unknown): atom;
 }
 extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
 }
@@ -122,8 +122,8 @@ module Json {
 module "Potion.json@" {
     export function decode(text: string, d: unknown): unknown {
         // A key given twice: the last one wins.
-        const decoders = {object_finish: (pairs: list<unknown>, old: unknown) => (maps.from_list(lists.reverse(pairs)), old)};
-        return match (Erl.attempt(() => json.decode(text, #ok, decoders))) {
+        const decoders = {object_finish: (pairs: list<unknown>, old: unknown) -> (maps.from_list(lists.reverse(pairs)), old)};
+        return match (Erl.attempt(() -> json.decode(text, #ok, decoders))) {
             (#ok, (value, #ok, rest)) -> blank(rest) ? decoded(read(value, d, {}, [])) : (#error, "invalid JSON: text after the value"),
             (#error, (#error, #unexpected_end, _)) -> (#error, "invalid JSON: the text ends before the value does"),
             (#error, (#error, (#invalid_byte, byte: int), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected ", byte_text(byte)])),
@@ -428,7 +428,7 @@ module "Potion.json@" {
 
     // Several structs: the text at the key (`type`) says which one it is.
     function read_tagged(object: map<unknown, unknown>, key: unknown, members: list<unknown>, env: map<unknown, unknown>, path: list<unknown>): unknown {
-        const wrong = (found: unknown) => (#error, [key, ...path], lists.join(" or ", texts(members)), found);
+        const wrong = (found: unknown) -> (#error, [key, ...path], lists.join(" or ", texts(members)), found);
         return match (maps.find(key, object)) {
             (#ok, (tag: string)) -> match (lists.keyfind(tag, 1, members)) {
                 (_, d) -> read(object, d, env, path),
@@ -658,7 +658,7 @@ module "Potion.json@" {
     }
 
     export function encode(value: unknown, d: unknown): unknown {
-        const encoder = (v: unknown, e: unknown) => match (v) {
+        const encoder = (v: unknown, e: unknown) -> match (v) {
             (#"$object", pairs) -> json.encode_key_value_list(pairs, e),
             _ -> json.encode_value(v, e),
         };
@@ -677,7 +677,7 @@ module "Potion.json@" {
             (_, #date) -> erlang.iolist_to_binary(io_lib.format("~4..0B-~2..0B-~2..0B", [records.get(#year, v), records.get(#month, v), records.get(#day, v)])),
             (_, #datetime) -> unicode.characters_to_binary(calendar.system_time_to_rfc3339(records.get(#unix_ms, v), [(#unit, #millisecond), (#offset, erlang.binary_to_list("Z"))])),
             (items: list<unknown>, (#list, inner)) -> write_list(items, inner, env),
-            (_, (#map, inner)) -> maps.map((k: unknown, x: unknown) => write(x, inner, env), v),
+            (_, (#map, inner)) -> maps.map((k: unknown, x: unknown) -> write(x, inner, env), v),
             (#none, (#option, _)) -> #null,
             ((#ok, x), (#option, inner)) -> write(x, inner, env),
             (_, (#atoms, _)) -> erlang.atom_to_binary(v),

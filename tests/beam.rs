@@ -3163,20 +3163,20 @@ module UseGenerics {
 }
 
 /// A type argument that stands where values go in (a function's parameter,
-/// a pid's message) must be the same: an `H<int>` holding an `(int) => int`
+/// a pid's message) must be the same: an `H<int>` holding an `Fn<int, int>`
 /// is not an `H<int | string>`, whose function takes strings.
 #[test]
 fn variance() {
-    let structs = "struct Handler<T>(run: (T) => int);\n\
+    let structs = "struct Handler<T>(run: Fn<T, int>);\n\
                    struct Wrapped<T>(inner: Handler<T>, n: int);\n\
                    struct Inbox<T>(to: pid<T>);\n\
                    struct Links<T>(chain: Var.Chain<T>);\n\
                    struct Page<T>(items: list<T>, first: Option<T>);\n";
     let module = |body: &str| {
         format!(
-            "module Var {{\n    export type Chain<T> = ((T) => int, Chain<T>) | #end;\n\n    \
+            "module Var {{\n    export type Chain<T> = (Fn<T, int>, Chain<T>) | #end;\n\n    \
              function apply<T>(h: Handler<T>, x: T): int {{\n        const run = h.run;\n        return run(x);\n    }}\n\n    \
-             function apply_fn<T>(f: (T) => int, x: T): int {{\n        return f(x);\n    }}\n\n    \
+             function apply_fn<T>(f: Fn<T, int>, x: T): int {{\n        return f(x);\n    }}\n\n    \
              function go(m: #go | #stop): int {{\n        return match (m) {{\n            #go -> 1,\n            #stop -> 2,\n        }};\n    }}\n\n    \
              function worker() receives int {{\n        receive {{\n            n -> {{}}\n        }}\n    }}\n\n{body}}}\n"
         )
@@ -3196,13 +3196,13 @@ fn variance() {
     };
     let take = |t: &str| format!("    function take(h: {t}<int | string>): int {{ return 0; }}\n\n");
     error_at(
-        &format!("{}    export function f(): int {{\n        const h: Handler<int> = Handler((n: int) => n + 1);\n        return take(h);\n    }}\n", take("Handler")),
+        &format!("{}    export function f(): int {{\n        const h: Handler<int> = Handler((n: int) -> n + 1);\n        return take(h);\n    }}\n", take("Handler")),
         "h);",
         "type mismatch: expected `Handler<int | string>`, found `Handler<int>` (`Handler`'s `T` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `int | string` here)",
     );
     // Through another struct, a pid, a recursive type.
     error_at(
-        &format!("{}    export function f(): int {{\n        const w: Wrapped<int> = Wrapped(Handler((n: int) => n), 1);\n        return take(w);\n    }}\n", take("Wrapped")),
+        &format!("{}    export function f(): int {{\n        const w: Wrapped<int> = Wrapped(Handler((n: int) -> n), 1);\n        return take(w);\n    }}\n", take("Wrapped")),
         "w);",
         "`Wrapped`'s `T` stands where values go in",
     );
@@ -3212,18 +3212,18 @@ fn variance() {
         "`Inbox`'s `T` stands where values go in",
     );
     error_at(
-        &format!("{}    export function f(): int {{\n        const l: Links<int> = Links(((n: int) => n, #end));\n        return take(l);\n    }}\n", take("Links")),
+        &format!("{}    export function f(): int {{\n        const l: Links<int> = Links(((n: int) -> n, #end));\n        return take(l);\n    }}\n", take("Links")),
         "l);",
         "`Links`'s `T` stands where values go in",
     );
     error_at(
-        "    function chain(c: Chain<int | string>): int { return 0; }\n\n    export function f(): int {\n        const c: Chain<int> = ((n: int) => n, #end);\n        return chain(c);\n    }\n",
+        "    function chain(c: Chain<int | string>): int { return 0; }\n\n    export function f(): int {\n        const c: Chain<int> = ((n: int) -> n, #end);\n        return chain(c);\n    }\n",
         "c);",
         "type mismatch: expected `Var.Chain<int | string>`, found `Var.Chain<int>`",
     );
     // The function's parameter type decides `T`: the string is the error.
-    error_at("    export function f(): int {\n        return apply(Handler((n: int) => n + 1), \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
-    error_at("    export function f(): int {\n        return apply_fn((n: int) => n + 1, \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    error_at("    export function f(): int {\n        return apply(Handler((n: int) -> n + 1), \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    error_at("    export function f(): int {\n        return apply_fn((n: int) -> n + 1, \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
@@ -3408,16 +3408,16 @@ module UsesLib {
     export function more_lists(): (list<int>, list<string>, list<(int, string)>, list<int>, list<int>, list<int>, list<int>, list<int>, list<int>) {
         let words = ["ccc", "a", "bb", "dd"];
         return (List.sort([3, 1, 2, 1]), List.sort_by(words, String.length), List.zip([1, 2, 3], ["a", "b"]),
-            List.flat_map([1, 2], (x) => [x, x]), List.take([1, 2, 3], 2), List.take([1], 5),
+            List.flat_map([1, 2], (x) -> [x, x]), List.take([1, 2, 3], 2), List.take([1], 5),
             List.drop([1, 2, 3], 2), List.drop([1, 2], -1), List.unique([3, 1, 3, 2, 1]));
     }
     export function more_maps(): (map<atom, int>, map<atom, int>) {
         let m = {tea: 3, cake: 1};
-        return (Map.map(m, (n) => n * 2), Map.filter(m, (k, v) => k == #cake || v > 5));
+        return (Map.map(m, (n) -> n * 2), Map.filter(m, (k, v) -> k == #cake || v > 5));
     }
     export function options(s: string): (Option<int>, Result<int, string>, Result<int, int>, int) {
         let r: Result<int, string> = match (Int.parse(s)) { (#ok, n) -> (#ok, n), #none -> (#error, s) };
-        return (Option.map(Int.parse(s), (n) => n + 1), Result.map(r, (n) => n * 10),
+        return (Option.map(Int.parse(s), (n) -> n + 1), Result.map(r, (n) -> n * 10),
             Result.map_error(r, String.length), Result.unwrap_or(r, -1));
     }
 }
@@ -3987,7 +3987,7 @@ extern server Fake(): SqlDatabase {
         return Ok(SqlRows(columns: [], rows: [], count: 0));
     }
 
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         Store.log("begin");
         erlang.put(#pending, []);
         const worked = work((#tx, connection));
@@ -4150,7 +4150,7 @@ $$ language plpgsql;
     std::fs::remove_file(dir.join("migrations/004_late.sql")).unwrap();
 
     // A package's own transaction for migrations (one without a time limit).
-    let own = fake.replace("    export function transaction(", "    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {\n        Store.log(\"no time limit\");\n        return transaction(connection, work);\n    }\n\n    export function transaction(");
+    let own = fake.replace("    export function transaction(", "    export function migration_transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {\n        Store.log(\"no time limit\");\n        return transaction(connection, work);\n    }\n\n    export function transaction(");
     std::fs::write(dir.join("src/Fake.potion"), &own).unwrap();
     std::fs::write(dir.join("migrations/005_long.sql"), "create table long (id int);\n").unwrap();
     let (code, stdout, stderr) = migrate();
@@ -4239,7 +4239,7 @@ extern server Fake(): SqlDatabase {
         return Ok(SqlRows(columns: ["id", "name", "email", "tier"], rows: [[1, "Ada", email, "pro"], [2, "Bob", #none, "free"]], count: 2));
     }
 
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         const result = work((#tx, connection));
         match (result) {
             (#error, _) -> erlang.put(#rolled_back, true),
@@ -4306,21 +4306,21 @@ module Shop {
         App.start();
         line(users("Zed"));
         line(users("Bad"));
-        line(Result.map(App.Db.one<int>(sql"select count(*) from users"), (n) => "count ${Option.unwrap_or(n, 0)}"));
-        line(Result.map(App.Db.run(sql"update users set age = age + 1 returning seen"), (n) => "updated ${n}"));
-        line(Result.map(App.Db.run(sql"insert into users (name, age) values (${"Cy"}, 3)"), (n) => "inserted ${n}"));
-        line(Result.map(App.Db.all<User>(unchecked sql"select id, nme from users"), (us) => "${List.length(us)}"));
-        const done = App.Db.transaction((tx): Result<int, SqlError> => {
+        line(Result.map(App.Db.one<int>(sql"select count(*) from users"), (n) -> "count ${Option.unwrap_or(n, 0)}"));
+        line(Result.map(App.Db.run(sql"update users set age = age + 1 returning seen"), (n) -> "updated ${n}"));
+        line(Result.map(App.Db.run(sql"insert into users (name, age) values (${"Cy"}, 3)"), (n) -> "inserted ${n}"));
+        line(Result.map(App.Db.all<User>(unchecked sql"select id, nme from users"), (us) -> "${List.length(us)}"));
+        const done = App.Db.transaction((tx): Result<int, SqlError> -> {
             const n = tx.run(sql"update users set age = age + 1")?;
             IO.println("inside: ${Log.through()}");
             const m = App.Db.run(sql"update users set age = age + 1")?;
             IO.println("App.Db inside: ${Log.through()}");
             return Ok(n + m);
         });
-        line(Result.map(done, (n) => "transaction ${n}"));
+        line(Result.map(done, (n) -> "transaction ${n}"));
         App.Db.run(sql"update users set age = age + 1");
         IO.println("after: ${Log.through()}");
-        const failed = App.Db.transaction((tx): Result<int, string> => {
+        const failed = App.Db.transaction((tx): Result<int, string> -> {
             tx.run(sql"update users set age = age + 1");
             return Error("no stock");
         });
@@ -4334,7 +4334,7 @@ module Shop {
             Ok(_) -> IO.println("one row"),
             Error((_, text)) -> IO.println(text),
         };
-        const boom = try App.Db.transaction((tx): Result<int, SqlError> => {
+        const boom = try App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"update users set age = age + 1");
             raise "boom";
         });
@@ -4344,23 +4344,23 @@ module Shop {
             Ok(_) -> "no raise",
         };
         IO.println("${raised}, then: ${Log.through()}");
-        const nested = App.Db.transaction((tx): Result<int, SqlError> => {
-            const n = tx.transaction((inner) => inner.run(sql"update users set age = age + 1"))?;
+        const nested = App.Db.transaction((tx): Result<int, SqlError> -> {
+            const n = tx.transaction((inner) -> inner.run(sql"update users set age = age + 1"))?;
             const m = App.Db.run(sql"update users set age = age + 1")?;
             return Ok(n + m);
         });
-        line(Result.map(nested, (n) => "nested ${n}, then: ${Log.through()}"));
+        line(Result.map(nested, (n) -> "nested ${n}, then: ${Log.through()}"));
         match (Things.all()) {
             Ok([t]) -> IO.println("${t.id} ${t.day.year} ${t.at.unix_ms} ${List.length(t.tags)} ${Bytes.size(t.raw)} ${t.price} ${t.ok} ${Bytes.size(t.spot.b)} ${Bytes.size(t.shape.b)}"),
             Ok(_) -> IO.println("other rows"),
             Error((kind, why)) -> IO.println("error ${kind} ${why}"),
         };
-        line(Result.map(App.Db.one<User>(Things.query()), (u) => match (u) {
+        line(Result.map(App.Db.one<User>(Things.query()), (u) -> match (u) {
             #none -> "no row",
             Ok(_) -> "a row",
         }));
-        line(Result.map(Things.first(App.Db, Things.query(), 0), (n) => "generic ${n}"));
-        line(Result.map(App.Db.all<User>(Things.query()), (us) => "${List.length(us)} users"));
+        line(Result.map(Things.first(App.Db, Things.query(), 0), (n) -> "generic ${n}"));
+        line(Result.map(App.Db.all<User>(Things.query()), (us) -> "${List.length(us)} users"));
     }
 }
 "#;
@@ -4499,16 +4499,16 @@ create table things (
     let server = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;\n}\n";
     let database = |extra: &str| {
         format!(
-            "{server}extern server Other(): SqlDatabase {{\n    function start(state: Other, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n{extra}}}\n"
+            "{server}extern server Other(): SqlDatabase {{\n    function start(state: Other, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);\n{extra}}}\n"
         )
     };
     let (code, stderr) = check(&database(""));
     assert_eq!(code, Some(0), "{stderr}");
     for (source, message) in [
         (database("    export function all(db: atom): int -> 1;\n"), "`Other` implements `SqlDatabase`, which gives it `all` (`App.Db.all(...)`): give this function another name"),
-        (database("").replace("    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n", ""), "`Other` implements `SqlDatabase`, so it writes"),
+        (database("").replace("    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);\n", ""), "`Other` implements `SqlDatabase`, so it writes"),
         (database("").replace("query(connection: unknown,", "query(connection: atom,"), "`query` implements `SqlDatabase`, so its signature is"),
-        ("struct NotADb(n: int): SqlDatabase {\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n".to_string(), "`SqlDatabase` is implemented by an extern server, a package's pool of connections, and `NotADb` is a struct"),
+        ("struct NotADb(n: int): SqlDatabase {\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);\n}\n".to_string(), "`SqlDatabase` is implemented by an extern server, a package's pool of connections, and `NotADb` is a struct"),
         (format!("{server}extern server Pg(): Iterable<int> {{\n    function start(state: Pg, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n}}\n"), "an extern server implements no interface but `SqlDatabase` yet"),
         ("struct SqlRows(n: int);\n".to_string(), "`SqlRows` is the lib's struct of the rows a database gives (lib/SqlRows.potion): give this struct another name"),
         ("interface SqlDatabase for T {\n    function f(x: T): int;\n}\n".to_string(), "`SqlDatabase` is the lib's interface of a database"),
@@ -5217,9 +5217,9 @@ fn lib_names_stay_in_the_lib() {
         );
     }
     export function streamed(): list<int> -> Stream.to_list(Stream.take(Stream.range(1, 10), 3));
-    export function tasked(): int -> Task.await(Task.start(() => 6 * 7));
+    export function tasked(): int -> Task.await(Task.start(() -> 6 * 7));
     function failed(): Result<int, string> -> Core.Error("x");
-    export function results(): (Result<int, int>, Option<int>, Option<int>) -> (Result.map_error(failed(), (e) => 1), Int.parse("12"), Option.map(Int.parse("2"), (n) => n + 1));
+    export function results(): (Result<int, int>, Option<int>, Option<int>) -> (Result.map_error(failed(), (e) -> 1), Int.parse("12"), Option.map(Int.parse("2"), (n) -> n + 1));
     export function own(): (Error, Ok, string) -> (Error(code: 1), Ok(v: 2), Places.name());
 }
 "#
@@ -5332,6 +5332,7 @@ fn lambdas() {
     assert_erlang(
         &dir,
         &[
+            &p("blend()", "14"),
             &p("basics()", "{8, 12, 5, 15, <<\"other\">>}"),
             &p("prices([50, 120, 200])", "{[120, 200], 370, [<<\"50\">>, <<\"120\">>, <<\"200\">>], {ok, 120}, [{ok, 50}, {ok, 7}]}"),
             &p("prices([])", "{[], 0, [], none, [none, {ok, 7}]}"),
@@ -5341,50 +5342,50 @@ fn lambdas() {
 
     let src = r#"
 extern module erlang {
-    function hd(xs: list<(int) => int>): (int) => int;
+    function hd(xs: list<Fn<int, int>>): Fn<int, int>;
 }
 module Fns {
     export function lists(): (list<bool>, bool, bool, list<float>) {
         let xs = [1, 2, 3];
-        let flags = List.map(xs, (x) => x > 1);
-        List.each(xs, (x) => { let y = x; });
-        return (flags, List.any(xs, (x) => x > 2), List.all(xs, (x) => x > 2), List.map(xs, (x) => (float) x / 2.0));
+        let flags = List.map(xs, (x) -> x > 1);
+        List.each(xs, (x) -> { let y = x; });
+        return (flags, List.any(xs, (x) -> x > 2), List.all(xs, (x) -> x > 2), List.map(xs, (x) -> (float) x / 2.0));
     }
     export function curried(): int {
-        let add = (x: int) => (y: int) => x + y;
+        let add = (x: int) -> (y: int) -> x + y;
         let add2 = add(2);
         return add2(3);
     }
-    export function maybe_fn(f: ((int) => int) | #none): int {
+    export function maybe_fn(f: Fn<int, int> | #none): int {
         return match (f) {
             #none -> 0,
-            g: (int) => int -> g(1),
+            g: Fn<int, int> -> g(1),
         };
     }
-    export function from_extern(fs: list<(int) => int>): int {
+    export function from_extern(fs: list<Fn<int, int>>): int {
         let f = erlang.hd(fs);
         return f(4);
     }
     export function generic_values(xss: list<list<int>>): (list<int>, list<Option<int>>, int) {
-        let f: (list<int>) => int = List.length;
+        let f: Fn<list<int>, int> = List.length;
         return (List.map(xss, List.length), xss |> List.map(List.first), f([1, 2, 3]));
     }
     export function nothing() {
-        let f = () => {};
+        let f = () -> {};
         f();
     }
 
     // One parameter without a type: no parentheses.
-    function apply(x: int, f: (int) => int): int -> f(x);
-    pure function doubled(xs: list<int>): list<int> -> List.map(xs, x => x * 2);
+    function apply(x: int, f: Fn<int, int>): int -> f(x);
+    pure function doubled(xs: list<int>): list<int> -> List.map(xs, x -> x * 2);
     export function bare(c: bool): (int, list<int>, int, int, string, map<atom, int>, int, list<string>, list<int>, list<int>) {
-        const add: (int) => (int) => int = a => b => a + b;
+        const add: Fn<int, Fn<int, int>> = a -> b -> a + b;
         const add2 = add(2);
-        const sign: (int) => string = n => { if (n > 0) { return "pos"; } return "other"; };
-        const tea: (int) => map<atom, int> = n => {tea: n};
-        const step: (int) => int = c ? a => a + 1 : b => b - 1;
+        const sign: Fn<int, string> = n -> { if (n > 0) { return "pos"; } return "other"; };
+        const tea: Fn<int, map<atom, int>> = n -> {tea: n};
+        const step: Fn<int, int> = c ? a -> a + 1 : b -> b - 1;
         const both = [add(0), add(1)];
-        return (add2(3), doubled([1, 2]), apply(4, f: n => n + 1), 4 |> v => v * v, sign(3), tea(3), step(1), List.map([1], _ => "x"), List.map(both, f => f(10)), [x in [1, 2] if x > 1 -> apply(x, y => y + x)]);
+        return (add2(3), doubled([1, 2]), apply(4, f: n -> n + 1), 4 |> v -> v * v, sign(3), tea(3), step(1), List.map([1], _ -> "x"), List.map(both, f -> f(10)), [x in [1, 2] if x > 1 -> apply(x, y -> y + x)]);
     }
 }
 "#;
@@ -5410,22 +5411,22 @@ module Fns {
 
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
     for (src, want) in [
-        ("module Bad { function f(): int { let g = (x) => x; return 1; } }", "cannot tell the type of parameter `x`"),
-        ("module Bad { function f(): int { let g = x => x; return 1; } }", "cannot tell the type of parameter `x`: write it, as in `(x: int) => ...`"),
-        ("module Bad { function f(x: int): int { if (x => 3) { return 1; } return 2; } }", "`=>` makes a lambda: \"at least\" is `>=`"),
-        ("module Bad { function f(xs: list<int>): list<int> -> List.map(xs, x: int => x); }", "is in parentheses: `(x: int) => ...`"),
-        ("module Bad { function f(): map<atom, int> -> {tea => 3}; }", "expected `:` after a map key, found `=>`"),
-        ("module Bad { function f(g: int => int): int -> 1; }", "expected `)`, found `=>`"),
-        ("module Bad { function f(): bool { let g = (x: int) => x; return g == g; } }", "functions cannot be compared"),
-        ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
-        ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),
-        ("module Bad { pure function f(): int64 { let g = (x: int64) => self(); return 1; } }", "in a pure function"),
+        ("module Bad { function f(): int { let g = (x) -> x; return 1; } }", "cannot tell the type of parameter `x`"),
+        ("module Bad { function f(): int { let g = x -> x; return 1; } }", "cannot tell the type of parameter `x`: write it, as in `(x: int) -> ...`"),
+        ("module Bad { function f(x: int): int { if (x => 3) { return 1; } return 2; } }", "`=>` is not used"),
+        ("module Bad { function f(xs: list<int>): list<int> -> List.map(xs, x: int -> x); }", "is in parentheses: `(x: int) -> ...`"),
+        ("module Bad { function f(): map<atom, int> -> {tea => 3}; }", "a map has `:` (`{tea: 3}`)"),
+        ("module Bad { function f(g: int -> int): int -> 1; }", "expected `)`, found `->`"),
+        ("module Bad { function f(): bool { let g = (x: int) -> x; return g == g; } }", "functions cannot be compared"),
+        ("module Bad { function f() receives int { let g = () -> receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
+        ("module Bad { function f() receives int { let g = () -> self(); } }", "`self()` cannot be used inside a lambda"),
+        ("module Bad { pure function f(): int64 { let g = (x: int64) -> self(); return 1; } }", "in a pure function"),
         ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot tell what type parameter `T` of `id`"),
-        ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
+        ("module Bad { function f(): int { let g = (s: string) -> Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
         ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
-        ("module Bad { function f(): int { let g = (x: int) => { if (x > 0) { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),
-        ("module Bad { function f(g: ((int) => int) | ((string) => int)) {} }", "cannot be told apart"),
-        ("module Bad { function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.any(xs, (y) => y > x) -> 1, _ -> 0 }; } }", "a guard"),
+        ("module Bad { function f(): int { let g = (x: int) -> { if (x > 0) { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),
+        ("module Bad { function f(g: Fn<int, int> | Fn<string, int>) {} }", "cannot be told apart"),
+        ("module Bad { function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.any(xs, (y) -> y > x) -> 1, _ -> 0 }; } }", "a guard"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -5495,23 +5496,23 @@ module Order {
     }
     // A lambda on the right: the value is its parameter, evaluated once.
     export function lambda_once(): (int, list<int>) receives int {
-        let r = noisy(4) |> (p) => p * p + 1;
+        let r = noisy(4) |> (p) -> p * p + 1;
         return (r, drain([]));
     }
     export function lambda_nested(y: int): int {
-        return 5 |> (v) => Int.max(v, 3 |> Int.max(y, _) |> Int.min(v * 2, _));
+        return 5 |> (v) -> Int.max(v, 3 |> Int.max(y, _) |> Int.min(v * 2, _));
     }
     export function lambda_block(s: string): Option<int> {
-        return s |> (t): Option<int> => {
+        return s |> (t): Option<int> -> {
             let n = Int.parse(t)?;
             return (#ok, n * 2);
         };
     }
     export function lambda_typed(): float {
-        return 3 |> (x: float) => x / 2.0;
+        return 3 |> (x: float) -> x / 2.0;
     }
     export function call_var(x: int): int {
-        let f = (y: int) => y + 1;
+        let f = (y: int) -> y + 1;
         return x |> f() |> Int.max(10, _);
     }
     export function in_guard(xs: list<int>): int {
@@ -5561,13 +5562,13 @@ module Order {
         ("module Bad { export function f(x: int): int { return x |> Int.max(_ + 1, 2); } }", "`f(_ + 1)` is not allowed"),
         ("module Bad { export function f(x: int): int { return x |> Int.max(_, _); } }", "only once"),
         ("module Bad { export function f(x: int): int { return _; } }", "`_` stands for the value piped in"),
-        ("module Bad { export function f(x: int): int { let g = (y: int) => y; return x |> g; } }", "write `g()`"),
-        ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) => _) |> List.length(); } }", "`_` stands for"),
+        ("module Bad { export function f(x: int): int { let g = (y: int) -> y; return x |> g; } }", "write `g()`"),
+        ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) -> _) |> List.length(); } }", "`_` stands for"),
         ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call or a lambda"),
-        ("module Bad { export function f(x: int): int { return x |> (a, b) => a + b; } }", "its one parameter, but this one has 2"),
-        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => g(v); } function g(x: int64): int64 -> x; }", "cannot call `g` in a pure function"),
-        ("module Bad { export function f(x: int): int { return x |> (v) => _; } }", "`_` stands for"),
-        ("module Bad { export function f(x: int): string { return x |> (v: string) => v; } }", "expected `string`, found `int`"),
+        ("module Bad { export function f(x: int): int { return x |> (a, b) -> a + b; } }", "its one parameter, but this one has 2"),
+        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) -> g(v); } function g(x: int64): int64 -> x; }", "cannot call `g` in a pure function"),
+        ("module Bad { export function f(x: int): int { return x |> (v) -> _; } }", "`_` stands for"),
+        ("module Bad { export function f(x: int): string { return x |> (v: string) -> v; } }", "expected `string`, found `int`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -5656,7 +5657,7 @@ fn extern_rust_functions() {
          module C {\n\
              inline function log2(x: float): float { return F64b.ln(x) / F64b.ln(2.0); }\n\
              export function all(xs: list<float>): (float, list<float>, float, float) {\n\
-                 let f = (x: float) => F64.sqrt(x) * 2.0;\n\
+                 let f = (x: float) -> F64.sqrt(x) * 2.0;\n\
                  return (F64.sqrt(16.0), List.map(xs, F64.sqrt), f(9.0), log2(8.0));\n\
              }\n\
              export function bad(): float { return F64b.ln(0.0); }\n\
@@ -5958,9 +5959,9 @@ fn short_erlang() {
         return "a${"b"}c${1}${n}";
     }
     export function more(xs: list<int>, s: string): list<int> {
-        List.each(xs, (x) => IO.print("${x}"));
+        List.each(xs, (x) -> IO.print("${x}"));
         const one = File.exists("a${s}");
-        return List.map(xs, (x) => x + 1);
+        return List.map(xs, (x) -> x + 1);
     }
     export function fails(
         s: string
@@ -6001,7 +6002,7 @@ module O {
     inline function skip(a: int, b: int): int -> b;
     inline function maybe(c: bool, a: int): int -> c ? a : 0;
     inline function each(xs: list<int>, a: int): list<int> -> [x in xs -> x + a];
-    inline function late(a: int, f: (int) => int): int { log(50); return f(a); }
+    inline function late(a: int, f: Fn<int, int>): int { log(50); return f(a); }
     inline function clamp(n: int): int { if (n > 10) { n = 10; } n += 1; return n; }
     inline function early(xs: list<int>): int { for (const x in xs) { if (x > 1) { return x; } } return -1; }
     inline function word(a: string, b: string): string -> "${b}-${a}";
@@ -6012,24 +6013,24 @@ module O {
     }
     inline function guarded(n: int, m: int): string -> match (n) { x if x > m -> "big", _ -> "small" };
     function show(n: int): string { log(n); return "s${n}"; }
-    function run(f: () => int): (int, list<int>) { erlang.put(#log, []); const r = f(); return (r, erlang.get(#log)); }
+    function run(f: Fn<int>): (int, list<int>) { erlang.put(#log, []); const r = f(); return (r, erlang.get(#log)); }
     export function all(): list<(int, list<int>)> {
         const x = 7;
         return [
-            run(() => sub(log(1), log(2))),
-            run(() => sub(log(1), 5)),
-            run(() => add3(log(1), log(2), log(3))),
-            run(() => add3(x, log(2), log(3))),
-            run(() => twice(log(4))),
-            run(() => skip(log(1), log(2))),
-            run(() => maybe(false, log(9))),
-            run(() => List.length(each([1, 2, 3], log(9)))),
-            run(() => late(log(1), (n) => n + log(2) + x)),
-            run(() => clamp(log(20)) + clamp(3)),
-            run(() => early([log(1), log(2), 3])),
-            run(() => log(1) |> sub(log(2), _)),
-            run(() => log(1) |> add3(log(2), _, log(3))),
-            run(() => log(1) |> add3(x, _, log(3))),
+            run(() -> sub(log(1), log(2))),
+            run(() -> sub(log(1), 5)),
+            run(() -> add3(log(1), log(2), log(3))),
+            run(() -> add3(x, log(2), log(3))),
+            run(() -> twice(log(4))),
+            run(() -> skip(log(1), log(2))),
+            run(() -> maybe(false, log(9))),
+            run(() -> List.length(each([1, 2, 3], log(9)))),
+            run(() -> late(log(1), (n) -> n + log(2) + x)),
+            run(() -> clamp(log(20)) + clamp(3)),
+            run(() -> early([log(1), log(2), 3])),
+            run(() -> log(1) |> sub(log(2), _)),
+            run(() -> log(1) |> add3(log(2), _, log(3))),
+            run(() -> log(1) |> add3(x, _, log(3))),
         ];
     }
     export function loops(): list<int> {
@@ -6081,7 +6082,7 @@ fn inline_functions() {
     // name; arguments run once, in order.
     let util = r#"
 module Util {
-    export inline function twice_then(x: int, f: (int) => int): int {
+    export inline function twice_then(x: int, f: Fn<int, int>): int {
         let x2 = helper(x);
         return f(x2);
     }
@@ -6107,7 +6108,7 @@ module Main {
     export function run(): (int, list<int>, int) {
         erlang.put(#log, []);
         let x = 100;
-        let r = Util.twice_then(log(1), (y) => y + log(2) + x);
+        let r = Util.twice_then(log(1), (y) -> y + log(2) + x);
         Util.shout();
         return (r, erlang.get(#log), x);
     }
@@ -6136,14 +6137,14 @@ module Uses {
     }
 
     export function tasks(): (int, Option<int>, list<int>, list<int>, bool) {
-        const t = Task.start(() => 21 * 2);
-        const slow = Task.start(() => {
+        const t = Task.start(() -> 21 * 2);
+        const slow = Task.start(() -> {
             sleep(5000);
             return 1;
         });
         const r = Task.await_within(slow, 10);
         Task.stop(slow);
-        return (Task.await(t), r, Task.map([1, 2], (x) => x * 10), Task.map_limit([3], 1, (x) => x + 1), DateTime.now().unix_ms > 0);
+        return (Task.await(t), r, Task.map([1, 2], (x) -> x * 10), Task.map_limit([3], 1, (x) -> x + 1), DateTime.now().unix_ms > 0);
     }
 
     export function misc(): (bool, Option<int>, Option<int>) {
@@ -6269,7 +6270,7 @@ struct Box(xs: list<int>) {
     export function tag<T>(b: Box, x: T): (list<int>, T) { return (b.xs, x); }
     export function Make(n: int): Box { return Box([n, n + 1]); }
     export function twice(b: Box): list<int> {
-        const flip = (x: int) => x;
+        const flip = (x: int) -> x;
         return b.flip().flip().xs;
     }
 }
@@ -6310,7 +6311,7 @@ module Shop {
         export function price(): int { return 0; }
     }
     struct Cart(items: list<Item>);
-    function total(cart: Cart): int { return List.reduce(cart.items, 0, (acc, i) => acc + i.price); }
+    function total(cart: Cart): int { return List.reduce(cart.items, 0, (acc, i) -> acc + i.price); }
     export function main(): int {
         let cart = Cart([Item("book", price: 10).discounted(), Item.cheap()]);
         return match (cart.items) {
@@ -6354,7 +6355,7 @@ module Shop {
         ("export function f(u: User): User { return {...u, nam: \"x\"}; }", "struct `User` has no field or function `nam`"),
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
         ("export function f(x: int): int { return x.abs(); }", "`.abs(...)` calls a function of a struct, and `int` is not one"),
-        ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
+        ("export function f(): int { const g = (x: int) -> x; return g(x: 2); }", "a function value takes its arguments by position"),
         ("export pure function f(u: User, m: map<string, int>): int64 { return 1; }", "cannot use `map<string, int>` in a pure function yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
@@ -6650,7 +6651,7 @@ fn map_values_after_arrows() {
         eprintln!("skipping: erl not found");
         return;
     }
-    // After `->` and `=>`, `{` starts a map when `...`, `key:`, `[key]:`,
+    // After `->`, `{` starts a map when `...`, `key:`, `[key]:`,
     // `name,` or `name}` follows; otherwise (and `{}`) a block.
     let src = r#"
 struct S(items: map<string, int>, n: int = 0);
@@ -6666,9 +6667,9 @@ module Arms {
         };
         let a = match (t.n) { 0 -> {"x": 1}, _ -> {[String.join(["a", "b"], "")]: 2} };
         let b = match (t.n) { 0 -> {tea}, _ -> {tea, coffee: 4} };
-        let g = (x: int) => {module: x, status: 0};
-        let h = (x: int) => { return {...t.items, ["z"]: x}; };
-        let none = () => {};
+        let g = (x: int) -> {module: x, status: 0};
+        let h = (x: int) -> { return {...t.items, ["z"]: x}; };
+        let none = () -> {};
         none();
         return (t, a, b, {only: unchecked g(1).module}, h(5));
     }
@@ -6809,7 +6810,7 @@ fn servers_carry_their_node() {
     assert!(err.contains("server<Counter>"), "{err}");
     assert!(potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { export function f(x: server<Counter> | (int, atom)): int -> 1; }".into()), (PathBuf::from("Counter.potion"), counter.into())], &[], &potion::Options::default()).is_ok());
     // `App.on(node)` reaches servers; not yet keyed ones, topics, extern servers.
-    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> {\n        raise \"not started here\";\n    }\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n";
+    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> {\n        raise \"not started here\";\n    }\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);\n}\n";
     let sup = "supervisor Big {\n    Counter() as C;\n    Counter(count: _) as Per;\n    Topic<string, int>() as News;\n    Lib() as Db;\n    Inner() as Pay;\n}\n\nsupervisor Inner {\n    Counter() as Ledger;\n}\n";
     // A nested path.
     let nested = "module M { export function f(n: node): server<Counter> -> Big.on(n).Pay.Ledger; export function g(n: node): int -> Big.on(n).Pay.Ledger.get(); }";
@@ -6894,7 +6895,7 @@ module Use {
         send_after(c, #tick, 10);
         sleep(200);
         const count = c.get();
-        const connected = List.any(Node.list(), (m) => m == n);
+        const connected = List.any(Node.list(), (m) -> m == n);
         const away = Node.connect("nobody@127.0.0.1") == Error(#unreachable);
         return (count, cancelled, connected, away);
     }
@@ -6956,19 +6957,19 @@ module Use {
         sleep(500);
         per.add(1);
         return [
-            raised(() => per.get()),
-            raised(() => App.on(n).Per(7).get()),
-            raised(() => App.on(n).Per.find(5) == #none ? 0 : 1),
-            raised(() => List.length(App.on(n).Per.keys())),
-            raised(() => App.on(n).Per.start(8) == Error(#already_started) ? 0 : 1),
-            raised(() => {
+            raised(() -> per.get()),
+            raised(() -> App.on(n).Per(7).get()),
+            raised(() -> App.on(n).Per.find(5) == #none ? 0 : 1),
+            raised(() -> List.length(App.on(n).Per.keys())),
+            raised(() -> App.on(n).Per.start(8) == Error(#already_started) ? 0 : 1),
+            raised(() -> {
                 App.on(n).Per.stop(5);
                 return 0;
             }),
         ];
     }
 
-    function raised(work: () => int): string {
+    function raised(work: Fn<int>): string {
         return match (try work()) {
             Ok(_) -> "answered",
             Error((_, why)) -> String.contains(why, "nodedown") ? "nodedown" : why,
@@ -7068,7 +7069,7 @@ module Main {
         return (a, b, c, d, e, f);
     }
 
-    export function shadow(double: (int) => int): int -> double(10);
+    export function shadow(double: Fn<int, int>): int -> double(10);
 }
 "#;
     let dir = out_dir("use_functions");
@@ -7156,8 +7157,8 @@ fn rest_function_types() {
         return;
     }
     // Functions with other parameters before the `...` part, lambdas, a
-    // list of `(...) => unknown`, and Erlang calling them.
-    let source = r#"struct Route(name: string, handler: (..., string) => int);
+    // list of `Fn<..., unknown>`, and Erlang calling them.
+    let source = r#"struct Route(name: string, handler: Fn<..., string, int>);
 
 module Rest {
     function one(s: string): int -> String.length(s);
@@ -7168,7 +7169,7 @@ module Rest {
         return [
             Route("one", one),
             Route("three", three),
-            Route("lambda", (a: int, s: string) => a * String.length(s)),
+            Route("lambda", (a: int, s: string) -> a * String.length(s)),
         ];
     }
 
@@ -7177,31 +7178,31 @@ module Rest {
         return n;
     }
 
-    export function any(): list<(...) => unknown> -> [one, three, nothing, (x: int) => x];
+    export function any(): list<Fn<..., unknown>> -> [one, three, nothing, (x: int) -> x];
 
     export function apply3(r: Route): int -> erlang.apply(r.handler, [2, true, "abc"]);
 }
 
 extern module erlang {
-    function apply(f: (...) => unknown, args: list<unknown>): int;
-    function fun_info(f: (...) => unknown, item: #arity): (#arity, int);
+    function apply(f: Fn<..., unknown>, args: list<unknown>): int;
+    function fun_info(f: Fn<..., unknown>, item: #arity): (#arity, int);
 }
 "#;
     let dir = out_dir("rest_types");
     build_files(&[("Rest.potion", source)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["[1,3,2] =:= [ 'Potion.Rest':arity(R) || R <- 'Potion.Rest':routes()]", "5 =:= 'Potion.Rest':apply3(lists:nth(2, 'Potion.Rest':routes()))", "4 =:= length('Potion.Rest':any())"]);
-    let route = "struct Route(name: string, handler: (..., string) => int);\n";
+    let route = "struct Route(name: string, handler: Fn<..., string, int>);\n";
     for (src, want) in [
-        ("module M { export function f(r: Route): int { const h = r.handler; return h(\"x\"); } }", "`h` is a `(..., string) => int`: a function type with `...` does not say what to pass, so it cannot be called from Potion"),
-        ("module M { export function f(g: (...) => int): int -> g(1); }", "cannot be called from Potion"),
-        ("module M { export function f(r: Route): (string) => int -> r.handler; }", "type mismatch: expected `(string) => int`, found `(..., string) => int`"),
-        ("module M { export function f(g: (...) => int): (int) => int -> g; }", "type mismatch: expected `(int) => int`, found `(...) => int`"),
-        ("module M { export function f(): Route -> Route(\"a\", (s) => 1); }", "a lambda given for `(..., string) => int` writes the types of its parameters"),
-        ("module M { export function f(): (..., ...) => int -> f; }", "a function type has at most one `...`"),
+        ("module M { export function f(r: Route): int { const h = r.handler; return h(\"x\"); } }", "`h` is a `Fn<..., string, int>`: a function type with `...` does not say what to pass, so it cannot be called from Potion"),
+        ("module M { export function f(g: Fn<..., int>): int -> g(1); }", "cannot be called from Potion"),
+        ("module M { export function f(r: Route): Fn<string, int> -> r.handler; }", "type mismatch: expected `Fn<string, int>`, found `Fn<..., string, int>`"),
+        ("module M { export function f(g: Fn<..., int>): Fn<int, int> -> g; }", "type mismatch: expected `Fn<int, int>`, found `Fn<..., int>`"),
+        ("module M { export function f(): Route -> Route(\"a\", (s) -> 1); }", "a lambda given for `Fn<..., string, int>` writes the types of its parameters"),
+        ("module M { export function f(): Fn<..., ..., int> -> f; }", "a function type has at most one `...`"),
         ("module M { export function f(x: (int, ...)): int -> 1; }", "`...` stands for parameters of a function type"),
-        ("module M { export pure function f(x: (...) => int): int -> 1; }", "a function type with `...` (`(...) => int`) cannot be used in a pure function"),
-        ("module M { export function f(): Route -> Route(\"a\", (n: int) => n); }", "type mismatch: expected `(..., string) => int`, found `(int) => int`"),
-        ("module M { function two(): string -> \"\"; export function f(): (...) => int -> two; }", "type mismatch: expected `(...) => int`, found `() => string`"),
+        ("module M { export pure function f(x: Fn<..., int>): int -> 1; }", "a function type with `...` (`Fn<..., int>`) cannot be used in a pure function"),
+        ("module M { export function f(): Route -> Route(\"a\", (n: int) -> n); }", "type mismatch: expected `Fn<..., string, int>`, found `Fn<int, int>`"),
+        ("module M { function two(): string -> \"\"; export function f(): Fn<..., int> -> two; }", "type mismatch: expected `Fn<..., int>`, found `Fn<string>`"),
     ] {
         let message = compile_error(&[("M.potion", &format!("{route}{src}"))], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
@@ -7222,7 +7223,7 @@ struct Route(method: string, path: string);
 module Web {
     export type Reply = (int, string);
 
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     @annotation<Field>
@@ -7267,12 +7268,12 @@ module Main {
         (format!("{o}@Web.get(\"/\" + \"x\") export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "operator `+` cannot be applied to"),
         (format!("{o}@Web.get(path()) export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
         (format!("{o}@Web.get(\"/x\") function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "a function with annotations is exported: `export function f`"),
-        (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `(..., Request) => (int, string)`, but `f` without its struct is a `(Request) => int`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `Fn<..., Request, (int, string)>`, but `f` without its struct is a `Fn<Request, int>`"),
         (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in the text of `@Web.get`: write `{id}` in it"),
         (format!("{o}@Web.get(\"/x/{{id}}/{{other}}\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "`{other}` in the text of `@Web.get` is no parameter of `f`"),
         (format!("{o}@Web.get(\"/x/{{id}}\") export function f(o: O, id: float, r: Request): Web.Reply -> (1, \"\"); }}"), "so it is a `string` or an `int`, not a `float`"),
         (format!("{o}@Web.column(\"x\") export function f(o: O): int -> 1; }}"), "`@Web.column` goes on a struct's field, not on function `f`"),
-        ("struct M(@Web.get(\"/\") n: int);".to_string(), "`@Web.get` goes on a function (`(..., Request) => (int, string)`), not on field `n`"),
+        ("struct M(@Web.get(\"/\") n: int);".to_string(), "`@Web.get` goes on a function (`Fn<..., Request, (int, string)>`), not on field `n`"),
         ("module M { @deprecated export function f(): int -> 1; }".to_string(), "`@deprecated` takes the text each call warns with"),
         ("module M { @annotation<int> export function f(): int -> 1; }".to_string(), "`@annotation<int>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)"),
         ("module M { export function f(): void { annotation(); } }".to_string(), "unknown function `annotation`"),
@@ -7304,18 +7305,18 @@ struct Route(method: string, path: string);
 module Http {
     export type Reply = (int, string);
 
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     @annotation<Field>
     export function column(name: string): string -> name;
 
     export function routes(controller: unknown): list<(string, string, Option<Reply>)> {
-        const found = annotations<Route, (..., Request) => Reply>(controller);
+        const found = annotations<Route, Fn<..., Request, Reply>>(controller);
         return [r in found -> (r.name, r.value.path, r.call({"id": "12", "line": "a"}, Request("/x")))];
     }
 
-    export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, (..., Request) => Reply>(controller) -> r.call({"id": "x"}, Request("/x"))];
+    export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, Fn<..., Request, Reply>>(controller) -> r.call({"id": "x"}, Request("/x"))];
 
     export function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
 }
@@ -7348,13 +7349,13 @@ module Main {
     );
     // The caller in another namespace, with a renamed path and the type
     // under another name; a struct in a namespace.
-    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: string);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<(..., Req) => Reply>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: string);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<Fn<..., Req, Reply>>\n    export function get(path: string): Route -> Route(path);\n}\n";
     let shop = "namespace Shop;\n\nuse Web.Http as H;\n\nstruct Items(n: int) {\n    @H.get(\"/items/{id}\")\n    export function show(c: Items, id: string, r: Web.Req): (int, string) -> (c.n, id);\n}\n";
-    let app = "namespace App;\n\nuse Web as W;\n\nmodule Main {\n    type Answer = (int, string);\n\n    export function run(): list<Option<Answer>> -> [a in annotations<W.Route, (..., W.Req) => Answer>(Shop.Items(7)) -> a.call({\"id\": \"x\"}, W.Req(\"/\"))];\n}\n";
+    let app = "namespace App;\n\nuse Web as W;\n\nmodule Main {\n    type Answer = (int, string);\n\n    export function run(): list<Option<Answer>> -> [a in annotations<W.Route, Fn<..., W.Req, Answer>>(Shop.Items(7)) -> a.call({\"id\": \"x\"}, W.Req(\"/\"))];\n}\n";
     let dir = out_dir("annotation_tables_namespaces");
     build_files(&[("Web.potion", web), ("Shop.potion", shop), ("App.potion", app)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &[r#"[{ok,{7,<<"x">>}}] =:= 'Potion.App.Main':run()"#]);
-    let head = "struct Req(path: string);\nstruct Route(path: string);\nmodule Http {\n    @annotation<(..., Req) => int>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    let head = "struct Req(path: string);\nstruct Route(path: string);\nmodule Http {\n    @annotation<Fn<..., Req, int>>\n    export function get(path: string): Route -> Route(path);\n}\n";
     for (src, want) in [
         ("module M { export function f(x: unknown): list<unknown> -> annotations(x); }", "`annotations` takes two type arguments"),
         ("module M { export function f(x: unknown): int -> List.length(annotations<Route>(x)); }", "`annotations` takes two type arguments"),
@@ -7476,7 +7477,7 @@ module Use {
         App.Chat.join("echo", me);
         const everywhere = List.length(App.Chat.members("room"));
         const local_here = List.length(App.Local.members("room"));
-        const Ok(theirs) = List.find(App.Chat.members("room"), (p) => p != me) else {
+        const Ok(theirs) = List.find(App.Chat.members("room"), (p) -> p != me) else {
             raise "no member on B";
         };
         // On B only: no echo comes for this one.
@@ -8092,7 +8093,7 @@ fn monitors() {
         export function waiting(): Option<(atom, ExitReason)> receives #tick | Down<atom> { return next(); }\n\
         export function not_running(): Option<(atom, ExitReason)> receives #tick | Down<atom> { monitor(App.Cache, #nr); return next(); }\n\
         export function stopped(): Option<(atom, ExitReason)> receives #tick | Down<atom> { let h = App.Cart(7); App.Cart.stop(7); monitor(h, #st); return next(); }\n\
-        export function shadowed(): int { let monitor = (x: int) => x; return monitor(1); }\n\
+        export function shadowed(): int { let monitor = (x: int) -> x; return monitor(1); }\n\
         }\n";
     let dir = out_dir("monitors");
     let modules = build_files(&[("Monitors.potion", &example), ("Watch.potion", extra)], &potion::Options::default(), &dir);
@@ -8156,7 +8157,7 @@ fn monitors() {
         ("module U { export function f() receives Down<string> { monitor(5, \"x\"); } }", "`monitor` watches a process, a `pid<T>` or a server; found `int`"),
         ("module U { export function f() { demonitor(5); } }", "expected `ref<#monitor>`"),
         ("module U { function w() {} export function f() receives (#down, string, int) { monitor(spawn w(), \"x\"); } }", "add `| Down<string>`"),
-        ("module U { function w() {} export function f() receives Down<string> { let g = () => monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
+        ("module U { function w() {} export function f() receives Down<string> { let g = () -> monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
         ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: #x): S { return state; } }", "add `| Down<int>`"),
     ];
     for (src, expected) in cases {
@@ -8400,7 +8401,7 @@ fn streams() {
     let example = read_example("Streams.potion");
     let extra = r#"module T {
     function counted(log: pid<int>, s: stream<int>): stream<int> {
-        return s |> Stream.map((n) => {
+        return s |> Stream.map((n) -> {
             send(log, n);
             return n;
         });
@@ -8416,12 +8417,12 @@ fn streams() {
     // How many elements each run asks for.
     export function asked(): list<int> receives int {
         const me = self();
-        const s = counted(me, Stream.iterate(1, (n) => n + 1));
+        const s = counted(me, Stream.iterate(1, (n) -> n + 1));
         const a = Stream.to_list(Stream.take(s, 3));
         const n1 = heard(0);
         const b = Stream.first(s);
         const n2 = heard(0);
-        const c = Stream.find(s, (n) => n == 5);
+        const c = Stream.find(s, (n) -> n == 5);
         const n3 = heard(0);
         const d = Stream.to_list(Stream.take(s, 0));
         const n4 = heard(0);
@@ -8449,9 +8450,9 @@ fn streams() {
             Stream.to_list(Stream.drop(s, 4)),
             Stream.to_list(Stream.drop(s, -1)),
             Stream.to_list(Stream.take(s, -2)),
-            Stream.to_list(Stream.take_while(s, (n) => n < 3)),
-            Stream.to_list(Stream.drop_while(s, (n) => n < 5)),
-            Stream.to_list(Stream.flat_map(Stream.from([1, 2, 3]), (n) => [n, n * 10])),
+            Stream.to_list(Stream.take_while(s, (n) -> n < 3)),
+            Stream.to_list(Stream.drop_while(s, (n) -> n < 5)),
+            Stream.to_list(Stream.flat_map(Stream.from([1, 2, 3]), (n) -> [n, n * 10])),
             Stream.to_list(Stream.range(3, 1)),
             Stream.to_list(Stream.chunk(Stream.from([1, 2, 3, 4]), 2))
         );
@@ -8464,11 +8465,11 @@ fn streams() {
             looped += x;
         }
         let each = 0;
-        Stream.each(Stream.range(1, 10), (x) => {
+        Stream.each(Stream.range(1, 10), (x) -> {
             send_nothing(x);
         });
         each = List.length(Stream.to_list(Stream.range(1, n)));
-        return (Stream.reduce(Stream.range(1, n), 0, (a, x) => a + x), looped, each, Stream.to_list(Stream.filter(Stream.range(1, n), (x) => x == n)) |> List.length());
+        return (Stream.reduce(Stream.range(1, n), 0, (a, x) -> a + x), looped, each, Stream.to_list(Stream.filter(Stream.range(1, n), (x) -> x == n)) |> List.length());
     }
 
     function send_nothing(x: int) {
@@ -8476,15 +8477,15 @@ fn streams() {
 
     // An error in a function given to a stream is raised where it runs.
     export function late(): (Result<stream<int>, Failure>, Result<list<int>, Failure>) {
-        const built = try Stream.map(Stream.range(0, 2), (n) => 10 / n);
-        return (built, try Stream.to_list(Stream.map(Stream.range(0, 2), (n) => 10 / n)));
+        const built = try Stream.map(Stream.range(0, 2), (n) -> 10 / n);
+        return (built, try Stream.to_list(Stream.map(Stream.range(0, 2), (n) -> 10 / n)));
     }
 
     export function bad_chunk(): Result<stream<list<int>>, Failure> -> try Stream.chunk(Stream.range(1, 3), 0);
 
     export function total_of(x: stream<int> | #none): int {
         return match (x) {
-            s: stream<int> -> Stream.reduce(s, 0, (a, b) => a + b),
+            s: stream<int> -> Stream.reduce(s, 0, (a, b) -> a + b),
             #none -> 0,
         };
     }
@@ -8529,7 +8530,7 @@ fn streams() {
     }
 
     export function stopped(): Result<int, string> {
-        for (const x in Stream.iterate(0, (n) => n + 1)) {
+        for (const x in Stream.iterate(0, (n) -> n + 1)) {
             if (x == 5) {
                 const r: Result<int, string> = (#error, "five");
                 r?;
@@ -8559,7 +8560,7 @@ fn streams() {
     );
     let cases: &[(&str, &str)] = &[
         ("module U { export function f(a: stream<int>, b: stream<int>): bool { return a == b; } }", "streams cannot be compared with `==`"),
-        ("module U { export function f(a: stream<int> | (() => int)): int { return 1; } }", "cannot be told apart at run time"),
+        ("module U { export function f(a: stream<int> | Fn<int>): int { return 1; } }", "cannot be told apart at run time"),
         ("module U { export pure function f(a: stream<map<string, int>>): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
         ("extern module m { function g(s: stream<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("extern module m { unchecked function g(s: U.S): int; }\nmodule U { export type S = stream<int>; export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
@@ -8570,7 +8571,7 @@ fn streams() {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
-    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Stream.map(Stream.range(1, 3), (n) => n); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Stream.map(Stream.range(1, 3), (n) -> n); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     let warnings: Vec<String> = warned.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
     assert!(warnings.iter().any(|w| w.contains("this stream is thrown away")), "{warnings:?}");
 }
@@ -8665,7 +8666,7 @@ fn spawn_blocks() {
 
     // In a lambda; the process outlives the one that started it.
     export function orphan(to: pid<int>): void {
-        const start = (k: int) => spawn receives int {
+        const start = (k: int) -> spawn receives int {
             receive {
                 n -> send(to, n + k),
                 after 50 -> send(to, k),
@@ -8677,7 +8678,7 @@ fn spawn_blocks() {
 
     // `spawn` is still a name.
     export function named(): int {
-        const spawn = (x: int) => x + 1;
+        const spawn = (x: int) -> x + 1;
         return spawn(2);
     }
 }
@@ -8709,7 +8710,7 @@ fn spawn_blocks() {
         ("module U { export function f(): void { spawn { return 1; } } }", "a `spawn` block gives no value"),
         ("module U { export pure function f(): int { spawn { }; return 1; } }", "`spawn` can never be used in a pure function"),
         ("module U { function g(): void receives int { receive { x -> {} } } export function f(): void { spawn { g(); } } }", "call it from `spawn receives int { ... }`"),
-        ("module U { export function f(): void { spawn receives int { const h = () => self(); } } }", "`self()` cannot be used inside a lambda"),
+        ("module U { export function f(): void { spawn receives int { const h = () -> self(); } } }", "`self()` cannot be used inside a lambda"),
         ("module U { export function f<T>(x: T): void { spawn receives T { } } }", "`receives` needs a concrete type"),
         ("module U { export function f(): void { const p: pid<int> = spawn { }; } }", "expected `pid<int>`, found `pid<void>`"),
     ];
@@ -8745,7 +8746,7 @@ module T {
     // those before it are in), and the rest are stopped: 4 never tells
     // `log`.
     export function failing(log: pid<int>): Result<list<int>, Failure> {
-        return try Task.map([1, 2, 3, 4], (x) => {
+        return try Task.map([1, 2, 3, 4], (x) -> {
             if (x == 3) {
                 raise "three";
             }
@@ -8760,37 +8761,37 @@ module T {
         });
     }
 
-    export function limited(): list<int> -> Task.map_limit([60, 60, 60, 60], 2, (ms) => later(ms, ms));
+    export function limited(): list<int> -> Task.map_limit([60, 60, 60, 60], 2, (ms) -> later(ms, ms));
 
     // Fast answers of elements after the failing one: none left behind.
     export function divided(): Result<list<int>, Failure> {
-        return try Task.map([0, 1, 2, 3], (x) => 10 / x);
+        return try Task.map([0, 1, 2, 3], (x) -> 10 / x);
     }
 
     export function bad_limit(): Result<list<int>, Failure> {
-        return try Task.map_limit([1], 0, (x) => x);
+        return try Task.map_limit([1], 0, (x) -> x);
     }
 
-    export function empty(): list<int> -> Task.map([], (x: int) => x);
+    export function empty(): list<int> -> Task.map([], (x: int) -> x);
 
     // A result is taken once.
     export function twice(): (int, Result<int, Failure>) {
-        const t = Task.start(() => 5);
+        const t = Task.start(() -> 5);
         const first = Task.await(t);
         return (first, try Task.await(t));
     }
 
     // A late result does not come to the mailbox; the task is awaited again.
     export function late(): (Option<int>, int) {
-        const t = Task.start(() => later(30, 7));
+        const t = Task.start(() -> later(30, 7));
         const early = Task.await_within(t, 1);
         timer.sleep(50);
         return (early, Task.await(t));
     }
 
     export function stopped(): (Result<int, Failure>, Result<int, Failure>) {
-        const running = Task.start(() => later(1000, 1));
-        const finished = Task.start(() => 2);
+        const running = Task.start(() -> later(1000, 1));
+        const finished = Task.start(() -> 2);
         timer.sleep(10);
         Task.stop(running);
         Task.stop(finished);
@@ -8798,14 +8799,14 @@ module T {
     }
 
     export function nothing(): #ok {
-        const t = Task.start(() => {
+        const t = Task.start(() -> {
             timer.sleep(1);
         });
         Task.await(t);
         return #ok;
     }
 
-    export function start(ms: int): task<int> -> Task.start(() => later(ms, ms));
+    export function start(ms: int): task<int> -> Task.start(() -> later(ms, ms));
 
     export function await(t: task<int>): int -> Task.await(t);
 
@@ -8816,7 +8817,7 @@ module T {
 
     // An error nobody awaited is logged when the starter ends.
     export function unawaited(): void {
-        const t = Task.start(() => 1 / 0);
+        const t = Task.start(() -> 1 / 0);
         timer.sleep(10);
     }
 }
@@ -8853,15 +8854,15 @@ module T {
         ("module U { export function f(a: task<int> | pid<int>): int { return 1; } }", "cannot be told apart at run time"),
         ("extern module m { function g(s: task<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `task` in an `extern` declaration yet"),
         ("module U { export pure function f(a: task<int>): int64 { return 1; } }", "`task<int>` can never be used in a pure function"),
-        ("module U { export function f(): string { return Json.encode(Task.start(() => 1)); } }", "has no JSON form"),
-        ("module U { export function f(): string { const t = Task.start(() => {}); return Task.await_within(t, 1); } }", "found `#ok | #none`"),
+        ("module U { export function f(): string { return Json.encode(Task.start(() -> 1)); } }", "has no JSON form"),
+        ("module U { export function f(): string { const t = Task.start(() -> {}); return Task.await_within(t, 1); } }", "found `#ok | #none`"),
         ("extern module \"Potion.task@\" as R { function start(): int; }\nmodule U { export function f(): int { return 1; } }", "an extern module is named by its name, not a string"),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
-    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Task.start(() => 1); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Task.start(() -> 1); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     let warnings: Vec<String> = warned.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
     assert!(warnings.iter().any(|w| w.contains("use `spawn { ... }`")), "{warnings:?}");
 }
@@ -8981,7 +8982,7 @@ fn potion_test() {
     }
 
     test "assert in a task" {
-        const t = Task.start(() => check(4));
+        const t = Task.start(() -> check(4));
         assert Task.await(t) == 4;
     }
 
@@ -9356,7 +9357,7 @@ fn for_loops() {
         export function ranges(): (list<int>, list<int>, int) { return ([n in 3..1 -> n], [n in 2..2 -> n], List.length([n in 1..0 -> n])); }\n\
         export function dup(): map<int, string> { return {(k, v) in [(1, \"a\"), (1, \"b\")] -> [k]: v}; }\n\
         export function nested(): list<list<int>> { return [xs in [[1, 2], [3]] -> [x in xs -> x * 10]]; }\n\
-        export function lambdas(): list<list<int>> { return [f in [(x: int) => x + 1] -> List.map([1, 2], (y) => f(y))]; }\n\
+        export function lambdas(): list<list<int>> { return [f in [(x: int) -> x + 1] -> List.map([1, 2], (y) -> f(y))]; }\n\
         export function typed(): list<int> { let xs: list<int | string> = [1, \"a\", 2]; return [n: int in xs -> n]; }\n\
         export function names(): list<string> { return [{name} in [{name: \"ada\"}, {name: \"bob\"}] -> name]; }\n\
     }\n";
@@ -9380,7 +9381,7 @@ fn for_loops() {
         ("module U { function g(): Result<int, string> { return (#ok, 1); } export function f(): Result<list<int>, string> { return (#ok, [x in [1] -> g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in a comprehension"),
         ("module U { function g(): Result<list<int>, string> { return (#ok, [1]); } export function f(): Result<int, string> { for (const x in g()?) {} return (#ok, 1); } }", "`?` cannot be used in the head of a `for`"),
         ("module U { export function f() { break; } }", "`break` is only for a `for` statement, and there is none around it"),
-        ("module U { export function f() { for (const x in [1]) { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
+        ("module U { export function f() { for (const x in [1]) { let g = () -> { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
         ("module U { export function f() { for (const x in [1]) { break nope; } } }", "no loop around this `break` is labelled `nope`"),
         ("module U { export function f() { a: for (const x in [1]) { a: for (const y in [1]) {} } } }", "a loop around this one is already labelled `a`"),
         ("module U { export function f() { for (const x in [1]) { for (const y in [1]) { break 2; } } } }", "`break` takes a loop's label, not a number"),
@@ -9389,8 +9390,8 @@ fn for_loops() {
         ("module U { export function f(): list<int> { return [x in 1..\"a\" -> x]; } }", "a range goes over numbers (`int`), found `string`"),
         ("module U { export function f(): list<int> { return [x in [1] if x -> x]; } }", "expected `bool`"),
         ("module U { export function f(): list<int> { return [(#ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
-        ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
-        ("module U { export function f(): list<int> { return [for x in [1] => x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
+        ("module U { export function f() { let xs = for x in [1] -> x; } }", "expected an expression"),
+        ("module U { export function f(): list<int> { return [for x in [1] -> x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
         ("module U { export pure function f(): int64 { let m = {x in [1] -> [x]: x}; return 1; } }", "cannot use `{x in xs -> [key]: value}` in a pure function yet"),
         ("module U { export function f(): list<int> { return [x in [1] -> x] ; } export function g(): int { return x; } }", "unknown"),
     ];
@@ -9445,8 +9446,8 @@ fn assignment_and_loop_control() {
         ("module U { export function f(xs: list<int>): int { for (const x in xs) { x = 1; } return 0; } }", "`x` is a `const` and cannot be assigned"),
         ("module U { export function f(): atom { let s = #idle; s = #busy; return s; } }", "`s` holds `#idle` (the type of its first value), and this is a `#busy`: write the type when declaring it, as in `let s: #idle | #busy = ...;`"),
         ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
-        ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
-        ("module U { export function f(): int { let n = 1; let g = () => { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
+        ("module U { export function f(): int { let n = 1; let g = () -> n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
+        ("module U { export function f(): int { let n = 1; let g = () -> { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
         ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda, a `defer` or a `spawn` block reading a variable from outside it"),
     ];
     for (src, expected) in errors {
@@ -9454,7 +9455,7 @@ fn assignment_and_loop_control() {
         assert!(message.contains(expected), "{src}: {message}");
     }
     // A `let` never assigned, and a `const`, are read as they are.
-    let ok = "module V { export function f(): int { let n = 1; const m = 2; let g = () => n + m; return g(); } }";
+    let ok = "module V { export function f(): int { let n = 1; const m = 2; let g = () -> n + m; return g(); } }";
     let dir2 = out_dir("assignment_ok");
     build_files(&[("V.potion", ok)], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f() =:= 3"]);
@@ -9742,7 +9743,7 @@ fn try_and_raise() {
             monitor(spawn boom(), \"b\");\n\
             return receive { (#down, _, reason) -> (#ok, reason), after 1000 -> #none };\n\
         }\n\
-        export function in_lambda(): Result<int, Failure> { let f = (n: int) => try Try.withdraw(1, n); return f(-1); }\n\
+        export function in_lambda(): Result<int, Failure> { let f = (n: int) -> try Try.withdraw(1, n); return f(-1); }\n\
         export function head(): int { let n = 0; while (try Try.withdraw(1, n) != (#ok, -2)) { n = n + 1; } return n; }\n\
     }\n";
     let dir = out_dir("try");
@@ -10048,7 +10049,7 @@ fn recursive_types() {
         export type L<T> = (T, B.M<T>) | #none;\n\
         export type Json = int | string | list<Json> | map<string, Json>;\n\
         type Deep = list<Deep>;\n\
-        function count(j: Json): int { return match (j) { xs: list<Json> -> List.reduce(xs, 1, (n, x) => n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) => n + count(x)), _ -> 1 }; }\n\
+        function count(j: Json): int { return match (j) { xs: list<Json> -> List.reduce(xs, 1, (n, x) -> n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) -> n + count(x)), _ -> 1 }; }\n\
         function make(): Deep { return [[], [[]]]; }\n\
         export function f(l: L<int>): int { return match (l) { (n, (m, _)) -> n + m, #none -> 0 }; }\n\
         export function g(): (int, int, int) { let n = 0; for (const x in make()) { n = n + 1; } return (f((1, (2, #none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
@@ -10808,7 +10809,7 @@ fn migrate_converts_nested_struct_values_once() {
          struct Box(item: Item, n: int) { }\n\
          server Wallet(boxes: list<Box> = []) {\n\
              export cast add(w: Wallet, cents: int): Wallet { return {...w, boxes: [Box(item: Item(name: \"x\", cents: cents), n: 1), ...w.boxes]}; }\n\
-             export call cents(w: Wallet): list<int> { return List.map(w.boxes, (b) => b.item.cents); }\n\
+             export call cents(w: Wallet): list<int> { return List.map(w.boxes, (b) -> b.item.cents); }\n\
          }\n\
          module Main { export function go(): server<Wallet> { return Wallet.start_detached(); } }\n",
     );
@@ -10824,7 +10825,7 @@ fn migrate_converts_nested_struct_values_once() {
          }\n\
          struct Box(item: Item, n: int) { }\n\
          server Wallet(boxes: list<Box> = []) {\n\
-             export call euros(w: Wallet): list<float> { return List.map(w.boxes, (b) => b.item.euros); }\n\
+             export call euros(w: Wallet): list<float> { return List.map(w.boxes, (b) -> b.item.euros); }\n\
          }\n\
          module Main { export function go(): server<Wallet> { return Wallet.start_detached(); } }\n",
     );
@@ -11158,7 +11159,7 @@ fn counting_loops() {
             while (let [x, ...more] = xs) { return x; }\n\
             for (let y in xs) { return y; }\n\
             for (let i = 0; i < 2; i++) { }\n\
-            let g = (p: int) => { let q = p; return q; };\n\
+            let g = (p: int) -> { let q = p; return q; };\n\
             return file + a + b + c + d + g(1);\n\
         } }",
     );
@@ -11198,8 +11199,8 @@ fn counting_loops() {
         ("for (let i = 0; i < 3; f(i)) { }", "the step of `for` assigns a variable"),
         ("for (let i = 0; i < 3; i++) { } x = i;", "unknown variable `i`"),
         ("for (let i = 0; g()?; i++) { }", "`?` cannot be used in the head of a `for` or `while`"),
-        ("let ys = [for n in xs => n];", "a comprehension is written without `for`, with `->` before what it makes"),
-        ("let m = {for n in xs => [n]: 1};", "`{(k, v) in m -> [k]: v * 2}`"),
+        ("let ys = [for n in xs -> n];", "a comprehension is written without `for`, with `->` before what it makes"),
+        ("let m = {for n in xs -> [n]: 1};", "`{(k, v) in m -> [k]: v * 2}`"),
         ("let ys = [const n in xs -> n];", "a comprehension declares its names without `const` or `let`"),
         ("let ys = [n in xs -> n]; for (const z in [n2 in ys -> n2]) { z = 1; }", "`z` is a `const`"),
         ("let a = x++;", "`x++` gives no value: write it as a statement of its own, `x++;`"),
@@ -11304,7 +11305,7 @@ fn field_and_key_assignment() {
             q.age = 5;\n\
             q.age = 6;\n\
             let r = U(age: 1);\n\
-            const g = (x: int) => { let y = U(age: x); y.age = 2; return 0; };\n\
+            const g = (x: int) -> { let y = U(age: x); y.age = 2; return 0; };\n\
             p.age = 3;\n\
             return t + w.age + g(1) + r.age;\n\
         } }",
@@ -11340,8 +11341,8 @@ fn field_and_key_assignment() {
         ("let v = either(); v.age = 2;", "take the value apart with `match` first"),
         ("find().age = 5;", "the part assigned must be reached from a variable"),
         ("(1 + 2) = 3;", "only a variable, or a field or key of one, can be assigned"),
-        ("let u = User(age: 1); const f = () => { u.age = 2; };", "a lambda cannot assign `u`, a variable from outside it"),
-        ("let u = User(age: 1); const f = () => u.age; u.age = 3;", "`u` is assigned, so this lambda must say which value it reads: `u as const`"),
+        ("let u = User(age: 1); const f = () -> { u.age = 2; };", "a lambda cannot assign `u`, a variable from outside it"),
+        ("let u = User(age: 1); const f = () -> u.age; u.age = 3;", "`u` is assigned, so this lambda must say which value it reads: `u as const`"),
         ("let u = User(age: 1); const a = u.age++;", "`u.age++` gives no value: write it as a statement of its own, `u.age++;`"),
         ("let m = {\"a\": 1}; f(m[\"a\"] += 1);", "`+=` gives no value"),
         ("match (o) { (#ok, u) -> { u.age = 1; }, _ -> {} }", "`u` is bound by a pattern and cannot be assigned"),
@@ -11456,7 +11457,7 @@ fn defer_cleanup() {
         }\n\
         export function in_lambda(): (int, list<string>) {\n\
             erlang.put(#log, []);\n\
-            const f = (x: int) => { defer log(\"lambda\"); return x * 2; };\n\
+            const f = (x: int) -> { defer log(\"lambda\"); return x * 2; };\n\
             const v = f(4);\n\
             log(\"after\");\n\
             return (v, logged());\n\
@@ -11667,7 +11668,7 @@ module M {
             Json.encode({"b": [1, 2], "a": []}) == "{\"a\":[],\"b\":[1,2]}" || Json.encode({"b": [1, 2], "a": []}) == "{\"b\":[1,2],\"a\":[]}",
             Json.encode("ç\n\"") == "\"ç\\n\\\"\"", Json.encode(Date(2026, 1, 2)) == "\"2026-01-02\"",
             ("{\"x\": 2}" |> Json.decode<P>()) == (#ok, P(x: 2.0, at: #none)), [1] |> List.first<int>() == (#ok, 1),
-            List.first<int>([]) == #none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) => n * 1.5) == [1.5],
+            List.first<int>([]) == #none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) -> n * 1.5) == [1.5],
         ];
     }
 }
@@ -11684,7 +11685,7 @@ module M {
         ("function f(x: map<int, int>): string -> Json.encode(x);", "keys are strings"),
         ("function f(x: Option<Option<int>>): string -> Json.encode(x);", "`null` would mean two things"),
         ("function f(x: #open | string): string -> Json.encode(x);", "look alike in JSON (both strings)"),
-        ("function f(x: (int) => int): string -> Json.encode(x);", "has no JSON form"),
+        ("function f(x: Fn<int, int>): string -> Json.encode(x);", "has no JSON form"),
         ("function f(x: regex): string -> Json.encode(x);", "has no JSON form"),
         ("function f<T>(x: T): string -> Json.encode(x);", "cannot read or write a `T`, which may be any type: write `<T: json>`"),
         ("function f(): bool -> Json.decode(\"1\") == (#ok, 1);", "give it by hand, as in `Json.decode<...>(...)`"),
@@ -11806,6 +11807,175 @@ module M {
 }
 
 #[test]
+fn one_arrow() {
+    // `->` in lambdas and function types next to the other places it has.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("one_arrow");
+    let src = r#"module M {
+    type Step<T> = Fn<T, Option<T>>;
+    type Loop = Fn<int, Loop> | #done;
+    export function pair(n: int): (int, int) -> (n, n);
+    function adder(n: int): Fn<int, int> -> x -> x + n;
+    function grouped(n: int): ((int) -> int) -> x -> x + n;
+    function later(n: int): Fn<int> -> () -> n;
+    function curry(n: int): Fn<int, Fn<int, int>> -> x -> (y: int) -> n + x + y;
+    function four(n: int): ((int, int, int, int) -> int) -> (a, b, c, d) -> a + b + c + d + n;
+    function same(f: (int) -> int): Core.Fn<int, int> -> f;
+    function maybe(f: Fn<int, int> | #none): int -> match (f) { #none -> 0, g: Fn<int, int> -> g(1) };
+    function step(s: Step<int>): Option<int> -> s(1);
+    function on_pair(f: Fn<(int, int), int>): int -> f((1, 2));
+    function run(l: Loop): int -> match (l) { #done -> 1, f -> 1 + run(f(1)) };
+    function stop(n: int): Loop -> #done;
+    function calls(): list<int> {
+        const (a, b, c, d, e, f) = (adder(1), grouped(2), later(3), curry(1), four(1), same(adder(5)));
+        const d2 = d(2);
+        return [a(1), b(1), c(), d2(1), e(1, 1, 1, 1), f(1)];
+    }
+    export function values(): list<int> -> [
+        ...calls(),
+        maybe(#none) + 7, maybe(adder(7)), Option.unwrap_or(step(n -> Ok(n + 8)), 0), on_pair(p -> match (p) { (a, b) -> a + b + 7 }),
+        run(stop) + 9,
+    ];
+    export function guards(n: int, ok: bool, k: int): int -> match (n) {
+        1 if ok -> n + 1,
+        2 if (ok || k > 1) -> n + 2,
+        a if a == k -> a,
+        _ -> 0,
+    };
+    export function picked(n: int): int {
+        const f: Fn<int, int> = match (n) { 0 -> (x: int) -> x, _ -> (x: int): int -> { return x * 2; } };
+        return f(5);
+    }
+    export function lists(xs: list<int>, ok: bool): (list<int>, list<int>, list<int>, map<int, int>) -> (
+        [n in xs if ok -> n * 2],
+        [n in List.map(xs, x -> x + 1) if List.any(xs, x -> x == n) -> n],
+        List.map([n in xs -> (x: int) -> x + n], f -> f(1)),
+        {n in xs if (n > 1) -> [n]: n},
+    );
+    export function not_comprehensions(): (int, int) {
+        const fs = [(x: int) -> x + 1, (x: int) -> x * 2];
+        const m = {a: (x: int) -> x + 3};
+        const a = m.a;
+        return (List.sum(List.map(fs, f -> f(1))), a(1));
+    }
+    export function tuples(): (int, int) { const g = (x: int): (int, int) -> (x, x); return g(1); }
+    export function piped(xs: list<int>): string -> "${xs |> List.map(x -> x + 1) |> List.sum() |> t -> t * 2}";
+}
+"#;
+    build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir);
+    let m = |call: &str, want: &str| format!("'Potion.M':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &m("pair(1)", "{1, 1}"),
+            &m("values()", "[2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11]"),
+            &m("guards(1, true, 0)", "2"),
+            &m("guards(2, false, 2)", "4"),
+            &m("guards(2, false, 0)", "0"),
+            &m("guards(3, false, 3)", "3"),
+            &m("picked(0)", "5"),
+            &m("picked(1)", "10"),
+            &m("lists([1, 2], true)", "{[2, 4], [2], [2, 3], #{2 => 2}}"),
+            &m("not_comprehensions()", "{4, 4}"),
+            &m("tuples()", "{1, 1}"),
+            &m("piped([1, 2])", "<<\"10\">>"),
+        ],
+    );
+    for (body, want) in [
+        ("f(n: int): (int) -> int -> x -> x + n;", "a function type is written `Fn<int, int>`, or in parentheses: `((int) -> int)` here"),
+        ("f(n: int): (int, int) -> int { return (x, y) -> x + n; }", "written `Fn<int, int, int>`, or in parentheses"),
+        ("f(n: int): () -> int { return () -> n; }", "written `Fn<int>`, or in parentheses"),
+        ("f(g: Fn<int, int> | #none): int -> match (g) { q: (int) -> int -> q(1), #none -> 1 };", "written `Fn<int, int>`, or in parentheses"),
+        ("f(g: Fn<int, string, bool, float, int>): int -> 1;", "`Fn` takes at most 3 parameters: give this function type a name of its own, as in `type Handler = (int, string, bool, float) -> int;`"),
+        ("f(g: Fn): int -> 1;", "`Fn` needs the types of the function's parameters and, last, of its result: `Fn<Out>`, `Fn<In, Out>`"),
+        ("f(g: Fn<void, int>): int -> 1;", "a function cannot take a `void` parameter"),
+        ("f(g: Fn<int, ...>): int -> 1;", "its last type is the result"),
+        ("f(g: (int, int, int, int) -> int): Fn<int, int> -> g;", "expected `Fn<int, int>`, found `(int, int, int, int) -> int`"),
+        ("f(xs: list<int>): list<int> -> List.map(xs, (x) => x);", "`=>` is not used"),
+        ("f(xs: list<int>): string -> \"${List.sum(List.map(xs, x => x))}\";", "`=>` is not used"),
+    ] {
+        let message = compile_error(&[("Q.potion", &format!("module Q {{ export function {body} }}"))], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+#[test]
+fn types_of_one_name() {
+    // Told apart by their number of type arguments, in the same module and
+    // in another one.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("types_of_one_name");
+    let example = std::fs::read_to_string("examples/TypesOfOneName.potion").unwrap();
+    let paging = r#"module Paging {
+    export type Page<T> = Page<T, int>;
+    export type Page<T, Cursor> = (list<T>, Cursor);
+    export type Page = Page<string>;
+    export type Tree<T> = (T, list<Tree<T>>);
+    export type Tree<K, V> = (K, V, list<Tree<K, V>>, Option<Tree<V>>);
+    type Page<A, B, C, D> = (A, B, C, D);
+    export function leaves((n, ts): Tree<int>): int -> n + List.sum(List.map(ts, t -> leaves(t)));
+    export function deep((_, n, ts, o): Tree<string, int>): int -> n + List.sum(List.map(ts, t -> deep(t))) + match (o) { Ok(t) -> leaves(t), #none -> 0 };
+}
+"#;
+    let user = r#"module Use {
+    type R<T, E = string> = Result<T, E>;
+    type R = R<int>;
+    type Rose<T> = Paging.Tree<T, Rose<T>> | #end;
+    type Rose = Rose<int>;
+    type Fn<T> = list<T>;
+    export function pages(): (Paging.Page, Paging.Page<int>, Paging.Page<int, string>) -> ((["1"], 3), ([1], 2), ([1], "x"));
+    export function deep(): int -> Paging.deep(("a", 1, [("b", 2, [], #none)], Ok((3, [(4, [])]))));
+    export function results(): (R, R<string>, R<int, #bad>) -> (Ok(1), Error("x"), Error(#bad));
+    export function ended(r: Rose): bool -> r == #end;
+    export function read(x: unknown): Result<Paging.Tree<string, int>, string> -> Unknown.to<Paging.Tree<string, int>>(x);
+    export function own(xs: Fn<int>): int -> List.sum(xs);
+}
+"#;
+    build_files(&[("TypesOfOneName.potion", &example), ("Paging.potion", paging), ("Use.potion", user)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.TypesOfOneName':demo() =:= {{[<<\"black\">>, <<\"green\">>], 2}, {[<<\"black\">>, <<\"green\">>], {ok, <<\"white\">>}}, 3, [<<\"black\">>, <<\"green\">>]}",
+            "'Potion.Use':pages() =:= {{[<<\"1\">>], 3}, {[1], 2}, {[1], <<\"x\">>}}",
+            "'Potion.Use':deep() =:= 10",
+            "'Potion.Use':results() =:= {{ok, 1}, {error, <<\"x\">>}, {error, bad}}",
+            "'Potion.Use':ended('end')",
+            "'Potion.Use':read({<<\"a\">>, 1, [], none}) =:= {ok, {<<\"a\">>, 1, [], none}}",
+            "element(1, 'Potion.Use':read({<<\"a\">>, []})) =:= error",
+            "'Potion.Use':own([1, 2]) =:= 3",
+        ],
+    );
+    let error = |body: &str| compile_error(&[("Q.potion", &format!("module Q {{ {body} }}")), ("Paging.potion", paging)], &potion::Options::default());
+    for (body, want) in [
+        ("type S<T, E = string> = Result<T, E>; type S<T> = list<T>;", "type `S` with 1 type argument is defined twice"),
+        ("type S<A, B> = (A, B); type S<C, D> = (D, C);", "type `S` with 2 type arguments is defined twice"),
+        ("type S = int; type S = string;", "type `S` is defined twice"),
+        ("type S<A> = list<A>; type S<A, B, C = int> = (A, B, C); export function f(s: S): int -> 1;", "`S` needs type arguments: there is `S<A>`, `S<A, B, C = int>`"),
+        (
+            "type S<A> = list<A>; type S<A, B, C = int> = (A, B, C); export function f(s: S<int, int, int, int>): int -> 1;",
+            "`S` does not take 4 type arguments: there is `S<A>`, `S<A, B, C = int>`",
+        ),
+        (
+            "export function f(s: Paging.Page<int, int, int>): int -> 1;",
+            "`Paging.Page` does not take 3 type arguments: there is `Paging.Page`, `Paging.Page<T>`, `Paging.Page<T, Cursor>`",
+        ),
+        ("export function f(s: Paging.Page<int, int, int, int>): int -> 1;", "type `Page` of module `Paging` is not exported"),
+        ("type S<A> = S<A, A>; type S<A, B> = S<A>;", "type `S` refers to itself with nothing in between"),
+        ("type S<A> = list<S<A>>; type S<A, B> = (A, S<A, B>);", "type `S` has no values"),
+        ("export function f(s: Paging.Tree<int, int>): Paging.Tree<int> -> s;", "expected `Paging.Tree<int>`"),
+    ] {
+        let message = error(body);
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+#[test]
 fn default_type_arguments_of_interfaces() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -11893,7 +12063,7 @@ module M {
         for (const x in xs) {
             out = [Json.encode(x), ...out];
         }
-        return [...out, ...List.map(xs, (x) => Json.encode([x]))];
+        return [...out, ...List.map(xs, (x) -> Json.encode([x]))];
     }
 
     export function pick<T: json>(v: Option<T>, text: string): string {
@@ -12069,7 +12239,7 @@ fn iterables() {
         ("server Rows(rows: list<int> = []): Iterable<int> { export call iterate(s: Rows): stream<int> -> Stream.from(s.rows); }", "a server cannot implement `Iterable`"),
         ("module U { export function f(x: Iterable<int> | list<string>): int -> 1; }", "`Iterable<int>` and `list<string>` cannot be told apart at run time"),
         ("module U { export function f(x: Iterable<int> | stream<string>): int -> 1; }", "`Iterable<int>` and `stream<string>` cannot be told apart at run time"),
-        ("module U { export function f(x: Iterable<int> | (() => int)): int -> 1; }", "`() => int` and `Iterable<int>` cannot be told apart at run time"),
+        ("module U { export function f(x: Iterable<int> | Fn<int>): int -> 1; }", "`Fn<int>` and `Iterable<int>` cannot be told apart at run time"),
         ("module U { export function f(a: Iterable<int>, b: Iterable<int>): bool -> a == b; }", "`Iterable` values cannot be compared with `==`"),
         ("interface Iterable<X> for T { function iterate(c: T): list<X>; }", "`Iterable` is the lib's interface that `for` goes over"),
         ("struct Iterable(n: int);", "give this struct another name, or put it in a namespace"),
@@ -12131,7 +12301,7 @@ fn iterables() {
             unchecked function put(k: atom, v: int): void;
         }
         struct Naturals(from: int): Iterable<int> {
-            export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) => k + 1);
+            export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) -> k + 1);
         }
         // Counts the calls of its `iterate`.
         struct Counted(xs: list<int>): Iterable<int> {
@@ -12189,7 +12359,7 @@ fn iterables() {
             }
             export function streams(): list<list<int>> {
                 const its: list<Iterable<int>> = [[1, 2], Stream.range(1, 3), Naturals(7) |> Iterable.iterate() |> Stream.take(1), []];
-                return List.map(its, Iterable.iterate) |> List.map((s) => Stream.to_list(s));
+                return List.map(its, Iterable.iterate) |> List.map((s) -> Stream.to_list(s));
             }
             // Structs and Iterable values among several sources: each
             // `iterate` runs when its source is evaluated.
@@ -12316,7 +12486,7 @@ fn interfaces() {
         function name(e: Euro) -> \"E${e.cents}\";\n\
         function name(Lira(kurus)) -> \"L${kurus}\";\n\
         function name(_) -> \"?\";\n\
-        function pages(cs: list<Container<int>>): int -> List.reduce(cs, 0, (n, c) => n + c.size());\n\
+        function pages(cs: list<Container<int>>): int -> List.reduce(cs, 0, (n, c) -> n + c.size());\n\
         function kind(m: Money): int -> match (m) { _: Euro -> 1, other: Money -> 2 };\n\
         export function demo(): (list<string>, list<int>, bool, list<string>, Option<Money>, int, list<int>) {\n\
             const ms: list<Money> = [Euro(150), Lira(900)];\n\
@@ -12405,7 +12575,7 @@ fn constraints() {
             function twice<T: number>(x: T): T -> sum([x, x]);\n\
             export function larger<T: Shape>(a: T, b: T): T -> a.area() > b.area() ? a : b;\n\
             export function first<T: Bag<A>, A>(b: T): Option<A> -> List.first(b.items());\n\
-            export function areas<T: Shape>(xs: list<T>): list<float> -> List.map(xs, (x) => Shape.area(x));\n\
+            export function areas<T: Shape>(xs: list<T>): list<float> -> List.map(xs, (x) -> Shape.area(x));\n\
             export function demo(): (int, float, int, float, list<int>, int64, Shape, Option<int>, list<float>, int) {\n\
                 const a: Shape = Sq(side: 5.0);\n\
                 return (sum([1, 2]), sum([1.5], start: 2), half(5), half(5.0), List.map([1, 2], twice), sum<int64>([1, 2], 3), larger(a, Sq(side: 1.0)), first(Box(xs: [7])), areas([Sq(side: 2.0)]), (int) half(7.0));\n\
@@ -12451,7 +12621,7 @@ fn constraints() {
         inline function twice<T: number>(x: T): T -> x + x;\n\
         export function demo(): (int, float, bool, bool, int, int, list<int>, int, int) {\n\
             const all = List.map([Jars.some(), [Jar(5)]], Totals.total);\n\
-            return (sum([1, 2]), sum([1.5]), big(30), big(3.0), twice(4), Totals.total(Jars.some()).n, List.map(all, (j) => j.n), Jar(2).twice().n, Jar(5).fresh().n);\n\
+            return (sum([1, 2]), sum([1.5]), big(30), big(3.0), twice(4), Totals.total(Jars.some()).n, List.map(all, (j) -> j.n), Jar(2).twice().n, Jar(5).fresh().n);\n\
         }\n\
     }\n";
     let dir3 = out_dir("constraints_files");
@@ -12702,7 +12872,7 @@ fn defaults_and_named_arguments() {
         export function run(): (string, list<string>, int64, int64, string, float, list<int>, string) receives string {\n\
             const r = join3(c: mark(\"c\"), b: mark(\"b\"), a: mark(\"a\"));\n\
             const order = [receive { m -> m }, receive { m -> m }, receive { m -> m }];\n\
-            const f: (string, string, string) => string = join3;\n\
+            const f: Fn<string, string, string, string> = join3;\n\
             return (r, order, times(4), times(by: 3, x: 4), wrap(\"x\", right: \">\"), scale(3), lists.seq(to: 3, from: 1), f(\"x\", \"y\", \"z\"));\n\
         }\n\
     }\n";
@@ -12717,7 +12887,7 @@ fn defaults_and_named_arguments() {
         ("function f(a: int = g()): int { return a; } function g(): int { return 1; }".into(), "a parameter's default is a constant"),
         ("function f(a: int = \"x\"): int { return a; }".into(), "expected `int`, found `string`"),
         ("function f<T>(a: T = 1): int { return 0; }".into(), "has the type of type parameter `T`"),
-        ("function f(): void { const h = (s: string = \"a\") => s; }".into(), "a lambda's parameters have no defaults"),
+        ("function f(): void { const h = (s: string = \"a\") -> s; }".into(), "a lambda's parameters have no defaults"),
         (format!("{g} function f(): string {{ return g(\"a\", nme: \"x\"); }}"), "`g` has no parameter `nme`: it has the parameters `name`, `greeting`"),
         (format!("{g} function f(): string {{ return g(\"a\", name: \"x\"); }}"), "parameter `name` of `g` is given twice (by position and by name)"),
         (format!("{g} function f(): string {{ return g(name: \"a\", name: \"b\"); }}"), "parameter `name` of `g` is given twice"),
@@ -12725,7 +12895,7 @@ fn defaults_and_named_arguments() {
         (format!("{g} function f(): string {{ return g(greeting: \"x\"); }}"), "`g` needs a value for `name` (no default)"),
         (format!("{g} function f(): string {{ return g(\"a\", \"b\", \"c\"); }}"), "`g` takes 2 argument(s) but 3 were given"),
         (format!("{g} function f(): string {{ return \"a\" |> g(name: \"b\"); }}"), "given twice (by position and by name)"),
-        ("function f(): string { const h = (s: string) => s; return h(s: \"x\"); }".into(), "a function value takes its arguments by position"),
+        ("function f(): string { const h = (s: string) -> s; return h(s: \"x\"); }".into(), "a function value takes its arguments by position"),
     ];
     for (body, expected) in errors {
         let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
@@ -12994,7 +13164,7 @@ fn default_operator() {
     export PURE function lists(a: Option<list<int>>): list<int> { const xs = a ?? []; return [9, ...xs]; }
     export PURE function either<T>(a: Option<T>, b: T): T -> a ?? b;
     export PURE function used(a: Option<int>, b: Option<string>): (int, string) -> (either(a, 1), either(b, "b"));
-    export PURE function each(xs: list<Option<int>>): list<int> -> List.map(xs, (x) => x ?? -1);
+    export PURE function each(xs: list<Option<int>>): list<int> -> List.map(xs, (x) -> x ?? -1);
     export PURE function tried(x: Result<Option<int>, string>): Result<int, string> { const n = x? ?? 5; return Ok(n + (1)); }
     export PURE function big(a: Option<int>): int -> (a ?? 3) * 4611686018427387904;
     export PURE function text(n: Option<string>, m:int|#none): string -> "Hi ${n??"guest"} ${m??0}";
@@ -13023,7 +13193,7 @@ fn default_operator() {
         export function inlined(a: Option<int>, b: Option<int>): int -> b ?? or_one(a);\n\
         export function lazy(a: Option<int>): int -> a ?? price(9);\n\
         export function named(m: map<string, string>): string | #anonymous { const who = Map.get(m, \"name\") ?? #anonymous; return who; }\n\
-        export function called(f: Option<(int) => int>): int { const g = f ?? (x) => x + 1; return g(1); }\n\
+        export function called(f: Option<Fn<int, int>>): int { const g = f ?? (x) -> x + 1; return g(1); }\n\
         export function piped(s: string): int -> s |> Int.parse() ?? -1;\n\
         export function assigned(a: int | #none): int { let port = a; port = port ?? 80; return port ?? 1; }\n\
     }\n";
@@ -14032,8 +14202,8 @@ struct User(name: string, age: int = 36) {}
 let u = User(name: "Ada")
 u.age = u.age + 1
 u
-List.map([1, 2, 3], (x) => x * 10)
-let f = () => u.age
+List.map([1, 2, 3], (x) -> x * 10)
+let f = () -> u.age
 1 / 0
 f()
 if (true) {
@@ -14053,7 +14223,7 @@ tri(10)
 /type n
 /nope
 spawn_link { raise "boom"; }
-let t = Task.start(() => 6 * 7)
+let t = Task.start(() -> 6 * 7)
 Task.await(t)
 /help
 "#;
@@ -14073,13 +14243,13 @@ Task.await(t)
         "User(name: \"Ada\", age: 36) : User",
         "User(name: \"Ada\", age: 37) : User",
         "[10, 20, 30] : list<int>",
-        "<function> : () => int",
+        "<function> : Fn<int>",
         "37 : int",
         "line\nline",
         "\"çay ☕ 27\" : string",
         "(true, bytes[1, 255], (1,)) : (bool, bytes, (int,))",
         "55 : int64",
-        "(int64) => int64\nstring",
+        "Fn<int64, int64>\nstring",
         "42 : int",
     ];
     let mut rest = out.as_str();
@@ -14800,7 +14970,7 @@ module K {
         ("module U { export function g<T: number>(x: T): T -> x; export function f(v: unknown): unknown -> g(v); }", "here it is `unknown`"),
         ("module U { export function g<T: json>(x: T): string -> Json.encode(x); export function f(v: unknown): string -> g(v); }", "it has no JSON form"),
         ("module U { export function f(v: unknown): string -> Json.encode(v); }", "check it first, as in `Unknown.to<Json>(value)`"),
-        ("module U { export function f(v: unknown): Result<(int) => int, string> -> Unknown.to<(int) => int>(v); }", "`Unknown.to` cannot check a `(int) => int`: what a function takes and gives cannot be checked"),
+        ("module U { export function f(v: unknown): Result<Fn<int, int>, string> -> Unknown.to<Fn<int, int>>(v); }", "`Unknown.to` cannot check a `Fn<int, int>`: what a function takes and gives cannot be checked"),
         ("module U { export function f(v: unknown): Result<list<pid<int>>, string> -> Unknown.to<list<pid<int>>>(v); }", "what a process takes cannot be checked"),
         ("module U { export function f(v: unknown): Result<ref<#timer>, string> -> Unknown.to<ref<#timer>>(v); }", "what a `ref` is about cannot be checked"),
         ("module U { export function f(v: unknown): Result<task<int>, string> -> Unknown.to<task<int>>(v); }", "what a `task` is about cannot be checked"),
@@ -15140,7 +15310,7 @@ fn constant_errors() {
         ("module M { export const A = B; export const B = C; export const C = A; }", "a constant needs its own value: `A` -> `B` -> `C` -> `A`"),
         ("module M { export const KEY = Env.get(\"KEY\"); }", "a constant's value is computed when compiling, so it cannot call `Env.get`: write a function that gives the value"),
         ("module M { export const KEY = foo(); function foo(): int -> 1; }", "a constant's value is computed when compiling, so it cannot call `foo`: write a function that gives the value"),
-        ("module M { export const F = (x: int) => x; }", "a constant cannot hold a function: write a function"),
+        ("module M { export const F = (x: int) -> x; }", "a constant cannot hold a function: write a function"),
         ("module M { export const D = 1 / 0; }", "this divides by zero"),
         ("module M { export const D: int64 = 9223372036854775807; export const E = D + 1; }", "the result, 9223372036854775808, does not fit in an `int64`"),
         ("module M { export const D: int64 = 9223372036854775808; }", "the value of constant `D` does not fit in an `int64`"),
@@ -15211,49 +15381,49 @@ fn lambdas_in_pure_functions() {
         return;
     }
     let shared = r#"
-struct Op(name: string, run: (int) => int);
-struct Box<T>(value: T, show: (T) => string);
+struct Op(name: string, run: Fn<int, int>);
+struct Box<T>(value: T, show: Fn<T, string>);
 struct Scale(by: int) { export PURE function times(s: Scale, x: int): int -> x * s.by; }
 module NAME {
     type Tree = #leaf | (Tree, int, Tree);
-    type Step = #done | (#more, (int) => Step);
-    export pure function map_add(xs: list<int>, by: int): list<int> -> List.map(xs, (x) => x * by + 1);
-    export pure function sum_even(xs: list<int>): int -> xs |> List.filter((x) => x % 2 == 0) |> List.reduce(0, (a, x) => a + x);
-    export pure function apply(xs: list<int>, f: (int) => int): list<int> {
+    type Step = #done | (#more, Fn<int, Step>);
+    export pure function map_add(xs: list<int>, by: int): list<int> -> List.map(xs, (x) -> x * by + 1);
+    export pure function sum_even(xs: list<int>): int -> xs |> List.filter((x) -> x % 2 == 0) |> List.reduce(0, (a, x) -> a + x);
+    export pure function apply(xs: list<int>, f: Fn<int, int>): list<int> {
         let out: list<int> = [];
         for (const x in xs) { out = [f(x), ...out]; }
         return List.reverse(out);
     }
-    export pure function adder(n: int): (int) => int -> (x) => x + n;
+    export pure function adder(n: int): Fn<int, int> -> (x) -> x + n;
     export pure function named(xs: list<int>): list<string> -> List.map(List.map(apply(xs, adder(10)), twice), Int.to_string);
     pure function twice(x: int): int -> x * 2;
     export pure function deep(n: int): int {
-        let f: (int) => int = (x) => x;
-        for (const i in 1..n) { const g = f; f = (x) => g(x) + i; }
+        let f: Fn<int, int> = (x) -> x;
+        for (const i in 1..n) { const g = f; f = (x) -> g(x) + i; }
         return f(0);
     }
     export pure function ops(x: int): list<(string, int)> {
-        const all = [Op("add", (n) => n + 1), Op("big", (n) => n * 9_000_000_000), Op("adder", adder(5))];
+        const all = [Op("add", (n) -> n + 1), Op("big", (n) -> n * 9_000_000_000), Op("adder", adder(5))];
         return [o in all -> (o.name, o.run(x))];
     }
     export pure function texts(xs: list<string>): (list<string>, bool, bool, Option<string>, list<string>) ->
-        (List.sort_by(xs, (s) => Bytes.size(String.to_bytes(s))), List.any(xs, (s) => s == "b"), List.all(xs, (s) => s != ""), List.find(xs, (s) => s != "ccc"), List.flat_map(xs, (s) => [s, s]));
+        (List.sort_by(xs, (s) -> Bytes.size(String.to_bytes(s))), List.any(xs, (s) -> s == "b"), List.all(xs, (s) -> s != ""), List.find(xs, (s) -> s != "ccc"), List.flat_map(xs, (s) -> [s, s]));
     export pure function options(o: Option<int>, r: Result<int, string>): (Option<float>, Result<int, string>, Result<int, int>) ->
-        (Option.map(o, (n) => n / 2.0), Result.map(r, (n) => n + 1), Result.map_error(r, (_) => 7));
-    export pure function piped(x: float): float -> x |> ((y) => y * 2.0);
-    export pure function count(n: int, f: (int) => bool): int { if (n == 0) { return 0; } return count(n - 1, f) + (f(n) ? 1 : 0); }
-    export pure function counted(n: int): int -> count(n, (x) => x % 3 == 0);
+        (Option.map(o, (n) -> n / 2.0), Result.map(r, (n) -> n + 1), Result.map_error(r, (_) -> 7));
+    export pure function piped(x: float): float -> x |> ((y) -> y * 2.0);
+    export pure function count(n: int, f: Fn<int, bool>): int { if (n == 0) { return 0; } return count(n - 1, f) + (f(n) ? 1 : 0); }
+    export pure function counted(n: int): int -> count(n, (x) -> x % 3 == 0);
     export pure function captured(xs: list<string>, p: string): list<string> {
         let k = 0;
         k += 2;
-        const f = (s: string): string => { let t = "${p}${s}"; for (const i in 1..(k as const)) { t = "${t}${i}"; } return t; };
+        const f = (s: string): string -> { let t = "${p}${s}"; for (const i in 1..(k as const)) { t = "${t}${i}"; } return t; };
         k += 1;
         return List.map([...xs, "${k}"], f);
     }
     // `return` and `?` leave only the lambda; labels and blocks inside it.
     export pure function inner(xs: list<int>): list<Result<int, string>> {
-        const check = (n: int): Result<int, string> => n > 2 ? Error("${n}") : Ok(n);
-        return List.map(xs, (n: int): Result<int, string> => {
+        const check = (n: int): Result<int, string> -> n > 2 ? Error("${n}") : Ok(n);
+        return List.map(xs, (n: int): Result<int, string> -> {
             const m = check(n)?;
             outer: for (const i in 1..5) {
                 for (const j in 1..5) {
@@ -15265,58 +15435,58 @@ module NAME {
             return Ok(match (m) { 0 -> 100, k if k > 1 -> k * 7, _ -> 1 });
         });
     }
-    export pure function raises(xs: list<int>): list<int> -> List.map(xs, (x) => { if (x == 3) { raise "three"; } return 10 / x; });
+    export pure function raises(xs: list<int>): list<int> -> List.map(xs, (x) -> { if (x == 3) { raise "three"; } return 10 / x; });
     // A lambda in a lambda, names that hide others, and what a pattern binds.
-    export pure function nested(xs: list<(int, string)>): list<string> -> List.flat_map(xs, ((pair) => {
+    export pure function nested(xs: list<(int, string)>): list<string> -> List.flat_map(xs, ((pair) -> {
         const (x, s) = pair;
-        const more = (s: string) => List.map([x, x + 1], (x) => "${s}${x}");
+        const more = (s: string) -> List.map([x, x + 1], (x) -> "${s}${x}");
         return more("${s}-");
     }));
     // A lambda whose places give narrower types than its own, and one whose
     // type is written another way (`Tree` and its definition).
     export pure function wide(xs: list<int>): list<atom | int> {
-        const g: (int) => atom | int = (n) => n % 2 == 0 ? #even : n;
+        const g: Fn<int, atom | int> = (n) -> n % 2 == 0 ? #even : n;
         return List.map(xs, g);
     }
     export pure function trees(xs: list<int>): list<Tree> {
-        const leaf = (n: int): (Tree, int, Tree) | #leaf => (#leaf, n, #leaf);
-        const make: (int) => Tree = leaf;
+        const leaf = (n: int): (Tree, int, Tree) | #leaf -> (#leaf, n, #leaf);
+        const make: Fn<int, Tree> = leaf;
         return List.map(xs, make);
     }
     // In a union, a recursive type and a generic struct.
     export pure function maybe(x: int, on: bool): int {
-        const f: Option<(int) => int> = on ? Ok(adder(x)) : #none;
+        const f: Option<Fn<int, int>> = on ? Ok(adder(x)) : #none;
         return match (f) { Ok(g) -> g(g(1)), #none -> 0 };
     }
-    pure function countdown(n: int): Step -> n == 0 ? #done : (#more, (k: int): Step => countdown(n - k));
+    pure function countdown(n: int): Step -> n == 0 ? #done : (#more, (k: int): Step -> countdown(n - k));
     export pure function steps(n: int, by: int): int {
         let s = countdown(n);
         let i = 0;
         while (const (#more, next) = s) { s = next(by); i += 1; }
         return i;
     }
-    export pure function boxed(x: int): string { const b = Box(x, (n) => "<${n}>"); const show = b.show; return show(b.value); }
-    pure function fold(t: Tree, start: int, f: (int, int) => int): int -> match (t) { #leaf -> start, (l, n, r) -> fold(r, f(fold(l, start, f), n), f) };
-    export pure function folded(t: Tree): (int, int) -> (fold(t, 0, (a, n) => a + n), fold(t, 1, (a, n) => a * n));
+    export pure function boxed(x: int): string { const b = Box(x, (n) -> "<${n}>"); const show = b.show; return show(b.value); }
+    pure function fold(t: Tree, start: int, f: Fn<int, int, int>): int -> match (t) { #leaf -> start, (l, n, r) -> fold(r, f(fold(l, start, f), n), f) };
+    export pure function folded(t: Tree): (int, int) -> (fold(t, 0, (a, n) -> a + n), fold(t, 1, (a, n) -> a * n));
     // int64 arithmetic in a lambda overflows as anywhere.
-    export pure function narrow(xs: list<int64>): list<int64> -> List.map(xs, (x) => x * x);
-    export pure function floats(xs: list<float>): (float, list<float>) -> (List.reduce(xs, 0.0, (a, x) => a + x), List.map(xs, Math.sqrt));
+    export pure function narrow(xs: list<int64>): list<int64> -> List.map(xs, (x) -> x * x);
+    export pure function floats(xs: list<float>): (float, list<float>) -> (List.reduce(xs, 0.0, (a, x) -> a + x), List.map(xs, Math.sqrt));
     // A loop that calls itself, with the function going along.
-    export pure function until(x: int, f: (int) => int, stop: (int) => bool): int { if (stop(x)) { return x; } return until(f(x), f, stop); }
-    export pure function doubled(limit: int): int -> until(1, (x) => x * 2, (x) => x >= limit);
+    export pure function until(x: int, f: Fn<int, int>, stop: Fn<int, bool>): int { if (stop(x)) { return x; } return until(f(x), f, stop); }
+    export pure function doubled(limit: int): int -> until(1, (x) -> x * 2, (x) -> x >= limit);
     // `each` is there for what stops it.
     export pure function checked(xs: list<int>): int {
-        List.each(xs, (x) => { if (x < 0) { raise "negative ${x}"; } });
+        List.each(xs, (x) -> { if (x < 0) { raise "negative ${x}"; } });
         return List.length(xs);
     }
     // A struct's function as a value, and a named one in a list.
     export pure function scaled(xs: list<int>, by: int): list<int> {
         const s = Scale(by);
         const all = [s.times, twice, Int.abs];
-        return List.flat_map(all, (f) => List.map(xs, f));
+        return List.flat_map(all, (f) -> List.map(xs, f));
     }
     export pure function later(n: int): int {
-        const fs = [k in 1..n -> (x: int) => x * k];
+        const fs = [k in 1..n -> (x: int) -> x * k];
         let total = 0;
         for (const f in fs) { total += f(2); }
         return total;
@@ -15325,8 +15495,8 @@ module NAME {
 "#;
     let other = r#"
 module Other {
-    export pure function far(xs: list<int>): list<int> { const one = Pure.adder(1); return Pure.apply(xs, (x) => x - one(0)); }
-    export pure function big(xs: list<int>): list<int> -> Pure.apply(xs, (x) => x * 4_611_686_018_427_387_904);
+    export pure function far(xs: list<int>): list<int> { const one = Pure.adder(1); return Pure.apply(xs, (x) -> x - one(0)); }
+    export pure function big(xs: list<int>): list<int> -> Pure.apply(xs, (x) -> x * 4_611_686_018_427_387_904);
 }
 "#;
     let calls = [
@@ -15412,20 +15582,20 @@ module Other {
 fn lambdas_in_pure_functions_errors() {
     let mut wrong = Vec::new();
     for (src, want) in [
-        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, (x) => g(x)); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, (x) -> g(x)); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
         ("export pure function f(xs: list<int>): list<int> -> List.map(xs, g); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
         ("export pure function f(xs: list<list<int>>): list<int> -> List.map(xs, List.sum);", "in a pure function"),
-        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, (s) => String.upper(s));", "cannot use `String.upper` in a pure function yet"),
+        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, (s) -> String.upper(s));", "cannot use `String.upper` in a pure function yet"),
         ("export pure function f(xs: list<string>): list<string> -> List.map(xs, String.upper);", "in a pure function"),
-        ("export pure function f(xs: list<int>): int { List.each(xs, (x) => IO.println(\"${x}\")); return 1; }", "in a pure function"),
-        ("export pure function f(g: (map<int, int>) => int): int -> 1;", "cannot use `map<int, int>` in a pure function yet"),
-        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): bool -> a == b; }", "cannot compare `Op` values in a pure function: they hold functions"),
-        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): int -> match (a) { ==b -> 1, _ -> 2 }; }", "functions"),
-        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.unique(a); }", "cannot look for equal elements in a `list<Op>` in a pure function: its elements hold functions"),
-        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.sort(a); }", "cannot sort a `list<Op>` in a pure function: its elements hold functions"),
-        ("export pure function f(a: list<atom>): list<atom> -> List.sort_by(a, (x) => x);", "cannot sort a list by `atom` keys in a pure function yet: they hold `atom` values"),
-        ("export pure function f(g: (int) => int): int -> E.f(g); } extern rust module x as E { pure function f(g: (int) => int): int64;", "(int) => int"),
-        ("export pure function f(xs: list<int>): list<int> { let n = 1; n += 1; return List.map(xs, (x) => x + n); }", "n as const"),
+        ("export pure function f(xs: list<int>): int { List.each(xs, (x) -> IO.println(\"${x}\")); return 1; }", "in a pure function"),
+        ("export pure function f(g: Fn<map<int, int>, int>): int -> 1;", "cannot use `map<int, int>` in a pure function yet"),
+        ("struct Op(run: Fn<int, int>) {} module M { export pure function f(a: Op, b: Op): bool -> a == b; }", "cannot compare `Op` values in a pure function: they hold functions"),
+        ("struct Op(run: Fn<int, int>) {} module M { export pure function f(a: Op, b: Op): int -> match (a) { ==b -> 1, _ -> 2 }; }", "functions"),
+        ("struct Op(run: Fn<int, int>) {} module M { export pure function f(a: list<Op>): list<Op> -> List.unique(a); }", "cannot look for equal elements in a `list<Op>` in a pure function: its elements hold functions"),
+        ("struct Op(run: Fn<int, int>) {} module M { export pure function f(a: list<Op>): list<Op> -> List.sort(a); }", "cannot sort a `list<Op>` in a pure function: its elements hold functions"),
+        ("export pure function f(a: list<atom>): list<atom> -> List.sort_by(a, (x) -> x);", "cannot sort a list by `atom` keys in a pure function yet: they hold `atom` values"),
+        ("export pure function f(g: Fn<int, int>): int -> E.f(g); } extern rust module x as E { pure function f(g: Fn<int, int>): int64;", "Fn<int, int>"),
+        ("export pure function f(xs: list<int>): list<int> { let n = 1; n += 1; return List.map(xs, (x) -> x + n); }", "n as const"),
     ] {
         let src = if src.contains("module M") { src.to_string() } else { format!("module M {{ {src} }}") };
         let message = compile_error(&[("M.potion", &src)], &potion::Options::default());
@@ -15450,8 +15620,8 @@ extern rust module f64 as F64 {
 }
 module Roots {
     export pure function roots(xs: list<float>): list<float> -> List.map(xs, F64.sqrt);
-    export pure function with(f: (float) => float, x: float): float -> f(F64.sqrt(x));
-    export pure function twice(x: float): float -> with((y) => F64.sqrt(y), x);
+    export pure function with(f: Fn<float, float>, x: float): float -> f(F64.sqrt(x));
+    export pure function twice(x: float): float -> with((y) -> F64.sqrt(y), x);
 }
 "#;
     for mode in ALL_MODES {
@@ -15617,13 +15787,13 @@ struct NAMEBox<T>(value: T, tag: string) {
 module NAME {
     type Tree<T> = #leaf | (Tree<T>, T, Tree<T>);
 
-    export PURE function count_if<T>(xs: list<T>, test: (T) => bool): int {
+    export PURE function count_if<T>(xs: list<T>, test: Fn<T, bool>): int {
         let n = 0;
         for (const x in xs) { if (test(x)) { n += 1; } }
         return n;
     }
     export PURE function counts(xs: list<int>, ws: list<string>): (int, int, int) ->
-        (count_if(xs, (x) => x > 1), count_if(ws, (w) => w == "b"), count_if([1.5, 2.5], (f) => f > 2.0));
+        (count_if(xs, (x) -> x > 1), count_if(ws, (w) -> w == "b"), count_if([1.5, 2.5], (f) -> f > 2.0));
 
     // No function type: generic is enough.
     export PURE function pair_up<A, B>(a: A, b: B): list<(A, B)> -> [(a, b), (a, b)];
@@ -15638,18 +15808,18 @@ module NAME {
     export PURE function every_other(xs: list<int>, fs: list<float>): (list<int>, list<float>, int, float) ->
         (evens(xs), odds(fs), last(xs, -1), last(fs, 0.5));
 
-    PURE function insert<T>(t: Tree<T>, x: T, less: (T, T) => bool): Tree<T> -> match (t) {
+    PURE function insert<T>(t: Tree<T>, x: T, less: Fn<T, T, bool>): Tree<T> -> match (t) {
         #leaf -> (#leaf, x, #leaf),
         (l, y, r) -> less(x, y) ? (insert(l, x, less), y, r) : (l, y, insert(r, x, less)),
     };
     PURE function flat<T>(t: Tree<T>, rest: list<T>): list<T> -> match (t) { #leaf -> rest, (l, x, r) -> flat(l, [x, ...flat(r, rest)]) };
-    export PURE function tree_sort<T>(xs: list<T>, less: (T, T) => bool): list<T> {
+    export PURE function tree_sort<T>(xs: list<T>, less: Fn<T, T, bool>): list<T> {
         let t: Tree<T> = #leaf;
         for (const x in xs) { t = insert(t, x, less); }
         return flat(t, []);
     }
     export PURE function sorted(xs: list<int>, fs: list<float>): (list<int>, list<float>) ->
-        (tree_sort(xs, (a, b) => a < b), tree_sort(fs, (a, b) => a > b));
+        (tree_sort(xs, (a, b) -> a < b), tree_sort(fs, (a, b) -> a > b));
 
     // The wider of the types a parameter is given.
     PURE function same<T>(a: T, b: T): bool -> a == b;
@@ -15661,8 +15831,8 @@ module NAME {
     export PURE function firsts(xss: list<list<int>>): (list<Option<int>>, list<int>) -> (List.map(xss, head), List.map(xss, List.length));
     export PURE function head<T>(xs: list<T>): Option<T> -> match (xs) { [x, ..._] -> Ok(x), [] -> #none };
 
-    PURE function compose<A, B, C>(f: (A) => B, g: (B) => C): (A) => C -> (x) => g(f(x));
-    export PURE function composed(x: int): string { const f = compose((n: int) => n * 2.5, Float.to_string); return f(x); }
+    PURE function compose<A, B, C>(f: Fn<A, B>, g: Fn<B, C>): Fn<A, C> -> (x) -> g(f(x));
+    export PURE function composed(x: int): string { const f = compose((n: int) -> n * 2.5, Float.to_string); return f(x); }
 
     export PURE function boxes(x: int): (string, bool, int) {
         const b = NAMEBox(x, "t");
@@ -15678,17 +15848,17 @@ module NAME {
         return (xs == ys, first == o);
     }
     // `int` past 64 bits, where only the caller, or only the callee, has one.
-    PURE function twice<T>(x: T, f: (T) => T): T -> f(f(x));
-    export PURE function grown(x: int): int -> twice(x, (n) => n * n);
+    PURE function twice<T>(x: T, f: Fn<T, T>): T -> f(f(x));
+    export PURE function grown(x: int): int -> twice(x, (n) -> n * n);
     PURE function size<T>(xs: list<T>): int64 { let n: int64 = 0; for (const _ in xs) { n += 1; } return n; }
     export PURE function sizes(xs: list<string>): int64 -> size(xs) + size([xs, xs]);
     export PURE function sorts(xs: list<string>): list<string> -> order(xs);
     export PURE function order<T>(xs: list<T>): list<T> -> List.unique(List.sort(xs));
     export PURE function defaults<T>(x: T, times: int = 2): list<T> -> [_ in 1..times -> x];
     // A call of itself with other types is not a round of its loop.
-    PURE function laps<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string ->
+    PURE function laps<A, B>(a: A, b: B, sa: Fn<A, string>, sb: Fn<B, string>, n: int, out: string): string ->
         n == 0 ? out : laps(b, a, sb, sa, n - 1, "${out}${sa(a)}");
-    PURE function turns<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string {
+    PURE function turns<A, B>(a: A, b: B, sa: Fn<A, string>, sb: Fn<B, string>, n: int, out: string): string {
         if (n == 0) { return out; }
         if (n > 5) { return turns(a, b, sa, sb, n - 1, "${out}."); }
         return turns(b, a, sb, sa, n - 1, "${out}${sa(a)}");
@@ -15700,8 +15870,8 @@ module NAME {
     let other = r#"
 module Other {
     export pure function far(xs: list<string>): (int, string, list<string>) ->
-        (Pure.count_if(xs, (x) => x != ""), Pure.last(xs, "none"), Pure.defaults("x"));
-    export function ordinary(pids: list<pid<int>>): int -> Pure.count_if(pids, (p) => { send(p, 1); return true; });
+        (Pure.count_if(xs, (x) -> x != ""), Pure.last(xs, "none"), Pure.defaults("x"));
+    export function ordinary(pids: list<pid<int>>): int -> Pure.count_if(pids, (p) -> { send(p, 1); return true; });
     export function sorted(xs: list<atom>): list<atom> -> Pure.order(xs);
     export function wider(x: int): (string, bool, int | string) { const (t, b, same) = Pure.wider(x, PureBox(7, "t")); return (t, same, b.value); }
 }
@@ -15796,30 +15966,30 @@ struct NAMEPage<A>(rows: list<A>, number: int): Iterable<A> {
 }
 struct NAMEDown(from: int): Iterable<int> {
     export PURE function iterate(d: NAMEDown): stream<int> ->
-        Stream.iterate(d.from, (n) => n - 1) |> Stream.take_while((n) => n > 0);
+        Stream.iterate(d.from, (n) -> n - 1) |> Stream.take_while((n) -> n > 0);
 }
 module NAME {
     export PURE function evens(n: int): list<int> ->
-        Stream.range(1, n) |> Stream.filter((x) => x % 2 == 0) |> Stream.map((x) => x * x) |> Stream.to_list();
+        Stream.range(1, n) |> Stream.filter((x) -> x % 2 == 0) |> Stream.map((x) -> x * x) |> Stream.to_list();
     export PURE function every(xs: list<int>, n: int): list<list<int>> {
         const s = Stream.from(xs);
         return [
             s |> Stream.take(n) |> Stream.to_list(),
             s |> Stream.drop(n) |> Stream.to_list(),
-            s |> Stream.take_while((x) => x < n) |> Stream.to_list(),
-            s |> Stream.drop_while((x) => x < n) |> Stream.to_list(),
-            s |> Stream.flat_map((x) => [x, x + n]) |> Stream.to_list(),
-            Stream.unfold(n, (i) => i > 0 ? Ok((i, i - 2)) : #none) |> Stream.to_list(),
+            s |> Stream.take_while((x) -> x < n) |> Stream.to_list(),
+            s |> Stream.drop_while((x) -> x < n) |> Stream.to_list(),
+            s |> Stream.flat_map((x) -> [x, x + n]) |> Stream.to_list(),
+            Stream.unfold(n, (i) -> i > 0 ? Ok((i, i - 2)) : #none) |> Stream.to_list(),
         ];
     }
     export PURE function zips(xs: list<int>, ws: list<string>): (list<(int, string)>, Option<(int, string)>, Option<string>, int) {
         const z = Stream.zip(Stream.from(xs), Stream.from(ws));
-        return (Stream.to_list(z), Stream.first(z), Stream.find(Stream.from(ws), (w) => w == "b"), Stream.reduce(z, 0, (sum, p) => { const (a, _) = p; return sum + a; }));
+        return (Stream.to_list(z), Stream.first(z), Stream.find(Stream.from(ws), (w) -> w == "b"), Stream.reduce(z, 0, (sum, p) -> { const (a, _) = p; return sum + a; }));
     }
     export PURE function chunks(xs: list<int>, n: int): list<list<int>> -> Stream.from(xs) |> Stream.chunk(n) |> Stream.to_list();
     export PURE function loops(n: int): (int, list<int>, list<string>) {
         let sum = 0;
-        outer: for (const x in Stream.iterate(1, (x) => x * 2), y in [x, x + 1]) {
+        outer: for (const x in Stream.iterate(1, (x) -> x * 2), y in [x, x + 1]) {
             if (y > n) { break outer; }
             if (y % 3 == 0) { continue; }
             sum += y;
@@ -15834,14 +16004,14 @@ module NAME {
     }
     export PURE function long(n: int): (int, int, Option<int>) {
         let sum = 0;
-        for (const x in Stream.range(1, n) |> Stream.map((x) => x + 1)) { sum += x; }
-        return (sum, List.length(Stream.to_list(Stream.range(1, n))), Stream.range(1, n) |> Stream.drop(n - 1) |> Stream.find((x) => x > 0));
+        for (const x in Stream.range(1, n) |> Stream.map((x) -> x + 1)) { sum += x; }
+        return (sum, List.length(Stream.to_list(Stream.range(1, n))), Stream.range(1, n) |> Stream.drop(n - 1) |> Stream.find((x) -> x > 0));
     }
     export PURE function widened(n: int): list<int | string> {
         const s: stream<int | string> = n > 2 ? Stream.from([1, "a"]) : Stream.range(1, n);
         return Stream.to_list(s);
     }
-    export PURE function given(s: stream<int>): int -> Stream.reduce(s, 0, (a, b) => a + b);
+    export PURE function given(s: stream<int>): int -> Stream.reduce(s, 0, (a, b) -> a + b);
     export PURE function made(n: int): stream<int> -> Stream.range(1, n);
     export PURE function through(n: int): int -> given(made(n) |> Stream.take(3));
     export PURE function held(n: int): Option<int> {
@@ -15857,7 +16027,7 @@ module NAME {
         }
         return out;
     }
-    export PURE function none(n: int): list<int> { for (const x in Stream.iterate(n, (x) => x + 1)) { if (x > 5) { return [x]; } } return []; }
+    export PURE function none(n: int): list<int> { for (const x in Stream.iterate(n, (x) -> x + 1)) { if (x > 5) { return [x]; } } return []; }
     export PURE function last_of(xs: list<int>, or: int): int -> match (xs) {
         [] -> or,
         [x] -> x + 1,
@@ -15952,7 +16122,7 @@ fn generic_pure_functions_errors() {
         ("export pure function f<T>(x: T): T -> g(x); function g<T>(x: T): T -> x;", "cannot call `g` in a pure function"),
         ("export pure function f<T>(x: T, n: int): int -> n == 0 ? 0 : f([x], n - 1);", "`f` calls itself with ever larger types (`T` = `T`, then `T` = `list<T>`, ...)"),
         ("export pure function f<T>(x: T, n: int): int -> g((x, x), n); pure function g<T>(x: T, n: int): int -> n == 0 ? 0 : f(x, n - 1);", "with ever larger types"),
-        ("pure function eq<T>(a: T, b: T): bool -> a == b; export pure function f(): bool { const g = (x: int) => x; return eq(g, g); }", "cannot call `M.eq` with `T` = `(int) => int` in a pure function: it compares"),
+        ("pure function eq<T>(a: T, b: T): bool -> a == b; export pure function f(): bool { const g = (x: int) -> x; return eq(g, g); }", "cannot call `M.eq` with `T` = `Fn<int, int>` in a pure function: it compares"),
         ("pure function top<T>(xs: list<T>): list<T> -> List.sort(xs); export pure function f(xs: list<atom>): list<atom> -> top(xs);", "cannot call `M.top` with `T` = `atom` in a pure function yet: it sorts `atom` values"),
         ("pure function a<T>(xs: list<T>): Option<T> -> b(xs); pure function b<T>(xs: list<T>): Option<T> -> List.max(xs); export pure function f(xs: list<(atom, int)>): int -> match (a(xs)) { Ok(_) -> 1, _ -> 0 };", "in a pure function yet: it compares `(atom, int)` values (in `"),
     ] {
@@ -16209,14 +16379,14 @@ fn narrowing() {
         export function lambdas(n: int | #none): int {\n\
             let x = n;\n\
             if (x == #none) { x = 1; }\n\
-            const f = () => (x as const) + 1;\n\
+            const f = () -> (x as const) + 1;\n\
             x = #none;\n\
             const y: #none = x;\n\
             return y == #none ? f() : 0;\n\
         }\n\
         export function declared(): (list<int>, Option<int>, int) {\n\
             let r: Option<int> = #none;\n\
-            const mapped = Option.map(r, (n) => n + 1);\n\
+            const mapped = Option.map(r, (n) -> n + 1);\n\
             const count = Option.unwrap_or(r, 4);\n\
             r = Ok(3);\n\
             const Ok(n) = r;\n\
@@ -16347,7 +16517,7 @@ fn map_key_errors() {
         ("return match (k) { x if m[x] > 1 -> 1, _ -> 0 };", read("m[x]")),
         // Reads that may not run tell nothing.
         ("const b = Map.has_key(m, k) && unchecked m[j] > 1; return b ? 0 : m[j];", read("m[j]")),
-        ("const f = () => unchecked m[j]; return f() + m[j];", read("m[j]")),
+        ("const f = () -> unchecked m[j]; return f() + m[j];", read("m[j]")),
         // `unchecked` is for a read.
         ("return unchecked (m[\"a\"] + 1);", read("m[\"a\"]")),
         ("const s = unchecked k; return 1;", nothing.clone()),
@@ -16395,7 +16565,7 @@ fn narrowing_errors() {
         ("const y = match (p) { #none if 1 > 2 -> 0, n -> n + 1 };", wide),
         ("const y = match (p) { 0 -> 0, n -> n + 1 };", wide),
         ("p += 1;", wide),
-        ("let x = p; if (x == #none) { return; } const l = () => x + 1; x = #none;", "`x` is assigned, so this lambda must say which value it reads"),
+        ("let x = p; if (x == #none) { return; } const l = () -> x + 1; x = #none;", "`x` is assigned, so this lambda must say which value it reads"),
         ("if (p == #none) { return; } const y = match (p) { 1 -> 0 };", "this `match` does not cover every `int`"),
         // `??=`.
         ("let r: Option<int> = Ok(1); r ??= 3;", "`(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`"),

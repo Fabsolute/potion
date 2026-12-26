@@ -1,15 +1,15 @@
 extern module "Potion.task@" as Run {
-    unchecked function start<T>(work: () => T): task<T>;
+    unchecked function start<T>(work: Fn<T>): task<T>;
     unchecked function await<T>(t: task<T>): T;
     unchecked function await_within<T>(t: task<T>, ms: int): Option<T>;
     unchecked function stop<T>(t: task<T>): void;
-    unchecked function map<T, U>(xs: list<T>, f: (T) => U): list<U>;
-    unchecked function map_limit<T, U>(xs: list<T>, limit: int, f: (T) => U): list<U>;
+    unchecked function map<T, U>(xs: list<T>, f: Fn<T, U>): list<U>;
+    unchecked function map_limit<T, U>(xs: list<T>, limit: int, f: Fn<T, U>): list<U>;
 }
 
 /// Tasks: work run in another process, whose result is asked for later.
 ///
-///     const total = Task.start(() => slow_sum(xs));
+///     const total = Task.start(() -> slow_sum(xs));
 ///     ... // meanwhile, other work
 ///     const n = Task.await(total);
 ///
@@ -26,7 +26,7 @@ extern module "Potion.task@" as Run {
 /// else, use `spawn { ... send(me, ...) }` instead.
 module Task {
     /// Runs `work` in a new process.
-    export inline function start<T>(work: () => T): task<T> -> Run.start(work);
+    export inline function start<T>(work: Fn<T>): task<T> -> Run.start(work);
 
     /// Waits for the result, with no time limit.
     export inline function await<T>(t: task<T>): T -> Run.await(t);
@@ -42,9 +42,9 @@ module Task {
     /// `f` of each element, all in parallel; the results in order. The
     /// first element whose `f` fails (in list order) raises here, and the
     /// rest are stopped.
-    export inline function map<T, U>(xs: list<T>, f: (T) => U): list<U> -> Run.map(xs, f);
+    export inline function map<T, U>(xs: list<T>, f: Fn<T, U>): list<U> -> Run.map(xs, f);
 
     /// As `map`, with at most `limit` running at once; `limit < 1` raises
     /// `#badarg`.
-    export inline function map_limit<T, U>(xs: list<T>, limit: int, f: (T) => U): list<U> -> Run.map_limit(xs, limit, f);
+    export inline function map_limit<T, U>(xs: list<T>, limit: int, f: Fn<T, U>): list<U> -> Run.map_limit(xs, limit, f);
 }

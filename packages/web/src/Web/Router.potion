@@ -16,7 +16,7 @@ module Router {
     ///
     ///     Router.routes({"orders": Orders(db: App.Db), "users": Users()})
     export function routes(controllers: map<string, Controller>): Http.Handler {
-        return (req: Request): Http.Reply => route(controllers, req);
+        return (req: Request): Http.Reply -> route(controllers, req);
     }
 
     /// A handler that sends each request to the controller function whose
@@ -27,11 +27,11 @@ module Router {
     ///
     ///     Router.of([Orders(db: App.Db), Users()])
     export function of(controllers: list<unknown>): Http.Handler {
-        const routes = [c in controllers, r in annotations<Route, (..., Request) => Http.Reply>(c) -> (segments(r.value.path), r)];
-        return (req: Request): Http.Reply => dispatch(routes, req, false);
+        const routes = [c in controllers, r in annotations<Route, Fn<..., Request, Http.Reply>>(c) -> (segments(r.value.path), r)];
+        return (req: Request): Http.Reply -> dispatch(routes, req, false);
     }
 
-    function dispatch(routes: list<(list<string>, Annotated<Route, (map<string, string>, Request) => Option<Http.Reply>>)>, req: Request, other_method: bool): Http.Reply {
+    function dispatch(routes: list<(list<string>, Annotated<Route, Fn<map<string, string>, Request, Option<Http.Reply>>>)>, req: Request, other_method: bool): Http.Reply {
         return match (routes) {
             [] -> other_method ? not_allowed() : Http.not_found(),
             [(pattern, r), ...rest] -> match (params(pattern, req.path, {})) {

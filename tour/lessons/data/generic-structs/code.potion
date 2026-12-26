@@ -1,7 +1,7 @@
 struct Page<T>(items: list<T>, number: int = 1) {
     export function size<T>(page: Page<T>): int -> List.length(page.items);
 
-    export function map<T, U>(page: Page<T>, f: (T) => U): Page<U> {
+    export function map<T, U>(page: Page<T>, f: Fn<T, U>): Page<U> {
         return Page(List.map(page.items, f), page.number);
     }
 }

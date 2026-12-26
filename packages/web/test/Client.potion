@@ -107,7 +107,7 @@ module Client {
     export function send(method: string, port: int, path: string, body: string = "", headers: list<(string, string)> = [], type: string = "application/json"): (int, string, list<unknown>) {
         application.ensure_all_started(#inets);
         const url = erlang.binary_to_list("http://localhost:${port}${path}");
-        const sent = List.map(headers, (h) => match (h) {
+        const sent = List.map(headers, (h) -> match (h) {
             (k, v) -> (erlang.binary_to_list(k), erlang.binary_to_list(v)),
         });
         const verb = match (method) {

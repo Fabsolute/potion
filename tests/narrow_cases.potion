@@ -37,10 +37,10 @@ PURE module NAME {
         const Ok(n) = p;
         return n;
     }
-    export function lam(p: int | #none): () => int {
+    export function lam(p: int | #none): Fn<int> {
         let port = p;
         if (port == #none) { port = 80; }
-        const f = () => (port as const) + 1;
+        const f = () -> (port as const) + 1;
         port = #none;
         return f;
     }

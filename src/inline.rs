@@ -2,7 +2,7 @@
 //! itself is not compiled.
 //!
 //! After type checking, each call `f(a, b)` of an inline function becomes the
-//! body applied on the spot: a call of a lambda, `((x, y) => { body })(a, b)`.
+//! body applied on the spot: a call of a lambda, `((x, y) -> { body })(a, b)`.
 //! That keeps the meaning of an ordinary call: the arguments are evaluated
 //! once and in order, names in the body cannot clash with names at the call
 //! site, and `return` and `?` leave only the inlined body. The code generator

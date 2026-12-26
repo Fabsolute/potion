@@ -1,12 +1,12 @@
 module Main {
     export function main(): (int, int, list<int>) {
         let count = 1;
-        const before = () => count as const;
+        const before = () -> count as const;
         count = 10;
 
-        let makers: list<() => int> = [];
+        let makers: list<Fn<int>> = [];
         for (let i = 1; i <= 3; i++) {
-            makers = [() => (i as const) * 100, ...makers];
+            makers = [() -> (i as const) * 100, ...makers];
         }
         return (before(), count, [make in makers -> make()]);
     }

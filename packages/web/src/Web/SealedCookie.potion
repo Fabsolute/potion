@@ -73,7 +73,7 @@ struct SealedCookie<T>(name: string, secrets: list<string>, max_age: Duration = 
     }
 
     function checked<T>(c: SealedCookie<T>): list<string> {
-        if (c.secrets == [] || List.any(c.secrets, (s) => String.length(s) < 32)) {
+        if (c.secrets == [] || List.any(c.secrets, (s) -> String.length(s) < 32)) {
             raise "the cookie `${c.name}` needs a secret of at least 32 characters";
         }
         return c.secrets;

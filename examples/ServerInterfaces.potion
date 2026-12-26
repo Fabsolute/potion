@@ -35,7 +35,7 @@ module ServerInterfaces {
         return s.get("a");
     }
 
-    function names<T: Describe>(xs: list<T>): list<string> -> List.map(xs, (x) => x.describe());
+    function names<T: Describe>(xs: list<T>): list<string> -> List.map(xs, (x) -> x.describe());
 
     export function demo(): (Option<string>, int, list<string>, list<string>) {
         const memory = MemoryStore.start();

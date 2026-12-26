@@ -337,8 +337,12 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                 main.functions.push(f);
             }
             for t in part.types {
-                if let Some(prev) = main.types.iter().find(|u| u.name == t.name) {
-                    return Err(CompileError::new(format!("type `{}` is also defined in {}", t.name, place(files, prev.span)), t.span));
+                if let Some(prev) = main.types.iter().find(|u| u.clash(&t).is_some()) {
+                    let what = match t.clash(prev) {
+                        Some(n @ 1..) => format!(" with {n} type argument{}", if n == 1 { "" } else { "s" }),
+                        _ => String::new(),
+                    };
+                    return Err(CompileError::new(format!("type `{}`{what} is also defined in {}", t.name, place(files, prev.span)), t.span));
                 }
                 main.types.push(t);
             }

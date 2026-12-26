@@ -1,5 +1,5 @@
 module Main {
-    pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+    pure function count_if<T>(xs: list<T>, test: Fn<T, bool>): int {
         let n = 0;
         for (const x in xs) {
             if (test(x)) {
@@ -17,8 +17,8 @@ module Main {
 
     pure function report(marks: list<int>, names: list<string>): (int, int, string) {
         return (
-            count_if(marks, (mark) => mark >= 50),
-            count_if(names, (name) => name != "Ada"),
+            count_if(marks, (mark) -> mark >= 50),
+            count_if(names, (name) -> name != "Ada"),
             last(names, "nobody"),
         );
     }

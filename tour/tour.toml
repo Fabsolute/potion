@@ -33,6 +33,7 @@ lessons = [
     "pipes",
     "generics",
     "type-arguments",
+    "types-of-one-name",
     "inline",
 ]
 

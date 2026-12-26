@@ -406,7 +406,7 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
     // The definitions of the module's recursive types name other modules' types too.
     for d in &module.types {
         let full = format!("{}.{}", module.name, d.name);
-        if let Some((params, body)) = recursive_definition(&full).filter(|_| matches!(&d.ty, Type::Rec(n, _) if *n == full)) {
+        if let Some((params, body)) = recursive_definition(&full, d.params.len()).filter(|_| d.refers_to_itself(&full)) {
             if has_qualified(&body) {
                 let body = lenient(|| body.resolve(&|n, a| expand(&me, n, a, modules, &mut Vec::new()))).map_err(|m| CompileError::new(m, d.span))?;
                 finish_recursive(&full, params, body).map_err(|m| CompileError::new(m, d.span))?;
@@ -566,10 +566,7 @@ pub fn type_structs(module: &Module) -> Vec<String> {
 /// The definition of `d`, a recursive type of `module`, or `None`.
 fn own_definition(module: &Module, d: &TypeDecl) -> Option<Type> {
     let full = format!("{}.{}", module.name, d.name);
-    match &d.ty {
-        Type::Rec(n, _) if *n == full => recursive_definition(&full).map(|(_, b)| b),
-        _ => None,
-    }
+    recursive_definition(&full, d.params.len()).filter(|_| d.refers_to_itself(&full)).map(|(_, b)| b)
 }
 
 /// The modules named by other modules' types in `module`, with a position.
@@ -603,7 +600,7 @@ pub fn type_modules(module: &Module) -> Vec<(String, Span)> {
     out
 }
 
-fn qualified_names(t: &Type, out: &mut Vec<String>) {
+pub(crate) fn qualified_names(t: &Type, out: &mut Vec<String>) {
     match t {
         // After `parser::resolve_types` every name left is another module's
         // type or a struct.
@@ -745,7 +742,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     };
     note_use(from, &target.name, mref);
     let full = format!("{}.{tname}", target.name);
-    let Some(d) = target.types.iter().find(|d| d.name == tname) else {
+    let Some(d) = crate::parser::type_named(&target.types, tname, args.len()) else {
         return Err(format!("module `{}` has no type `{tname}`", target.name));
     };
     if !d.export && target.name != from.name {
@@ -760,15 +757,18 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         }
     }
     if d.params.len() != args.len() {
-        return Err(crate::parser::arity_error(&full, &d.params, &d.defaults).replacen(&format!("`{full}<"), &format!("`{name}<"), 1));
+        // (Those that can be written here.)
+        let forms: Vec<TypeDecl> = target.types.iter().filter(|e| e.name == d.name && (e.export || target.name == from.name)).cloned().collect();
+        return Err(crate::parser::wrong_arity(&forms, name, &args));
     }
-    if let Some((_, first)) = stack.iter().find(|(s, _)| *s == full) {
+    crate::parser::check_fn_arguments(d, &args)?;
+    if let Some((_, first)) = stack.iter().find(|(s, a)| *s == full && a.len() == args.len()) {
         // Types of two modules that refer to each other: kept by name.
         if *first != args {
             let first: Vec<String> = first.iter().map(|t| t.to_string()).collect();
             return Err(format!("`{name}` must refer to itself as `{name}<{}>`", first.join(", ")));
         }
-        mark_recursive(&full);
+        mark_recursive(&full, args.len());
         return Ok(Type::Rec(full, args));
     }
     // The definition may name types of further modules, written from its own module.
@@ -785,12 +785,12 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         t
     };
     let t = body(&args, stack)?;
-    if !take_mark(&full) {
+    if !take_mark(&full, args.len()) {
         return Ok(t);
     }
     let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
     let def = if own == args { t } else { body(&own, stack)? };
-    take_mark(&full);
+    take_mark(&full, args.len());
     finish_recursive(&full, d.params.clone(), def)?;
     Ok(Type::Rec(full, args))
 }

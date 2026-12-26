@@ -1,7 +1,7 @@
 /// `Result<T, E>` values: `Ok(value)` or `Error(reason)`.
 module Result {
     /// `Ok(f(value))`; an error stays as it is.
-    export portable function map<T, E, U>(r: Result<T, E>, f: (T) => U): Result<U, E> {
+    export portable function map<T, E, U>(r: Result<T, E>, f: Fn<T, U>): Result<U, E> {
         return match (r) {
             Ok(value) -> Ok(f(value)),
             Error(reason) -> Error(reason),
@@ -9,7 +9,7 @@ module Result {
     }
 
     /// `Error(f(reason))`; a value stays as it is.
-    export portable function map_error<T, E, F>(r: Result<T, E>, f: (E) => F): Result<T, F> {
+    export portable function map_error<T, E, F>(r: Result<T, E>, f: Fn<E, F>): Result<T, F> {
         return match (r) {
             Ok(value) -> Ok(value),
             Error(reason) -> Error(f(reason)),

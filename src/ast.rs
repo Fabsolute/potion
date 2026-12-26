@@ -43,9 +43,9 @@ pub enum Type {
     /// `Type::Struct`). On the BEAM a pid, or the name a supervisor
     /// registered it under (an atom).
     Server(Box<Type>),
-    /// `(int, string) => bool`: a function value (a lambda or a named function).
+    /// `Fn<int, string, bool>`, `(int, string) -> bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
-    /// `...` among the parameters of a function type (`(..., Request) =>
+    /// `...` among the parameters of a function type (`(..., Request) ->
     /// Reply`): any number of parameters of any type, also none. Only
     /// there, at most once; such a function cannot be called from Potion.
     Rest,
@@ -75,14 +75,15 @@ pub enum Type {
 
 thread_local! {
     /// The definitions of the recursive `type`s seen so far: type parameters
-    /// and the body, by full name.
-    static RECURSIVE: std::cell::RefCell<std::collections::HashMap<String, (Vec<String>, Type)>> = Default::default();
+    /// and the body, by full name and number of type arguments (several
+    /// `type`s may share a name).
+    static RECURSIVE: std::cell::RefCell<std::collections::HashMap<(String, usize), (Vec<String>, Type)>> = Default::default();
 }
 
 /// Records the definition of a recursive `type` (its body refers to itself
 /// as `Type::Rec`).
 pub fn define_recursive(name: &str, params: Vec<String>, body: Type) {
-    RECURSIVE.with(|r| r.borrow_mut().insert(name.to_string(), (params, body)));
+    RECURSIVE.with(|r| r.borrow_mut().insert((name.to_string(), params.len()), (params, body)));
 }
 
 thread_local! {
@@ -91,7 +92,7 @@ thread_local! {
     /// name types not defined yet. The result is checked again afterwards.
     static LENIENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The `type`s found to refer back to themselves while being expanded.
-    static MARKED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    static MARKED: std::cell::RefCell<std::collections::HashSet<(String, usize)>> = Default::default();
 }
 
 /// Runs `f` with union checks put off (see `LENIENT`).
@@ -102,14 +103,15 @@ pub fn lenient<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Notes that `type` `name` was reached again while being expanded.
-pub fn mark_recursive(name: &str) {
-    MARKED.with(|m| m.borrow_mut().insert(name.to_string()));
+/// Notes that `type` `name` of `args` type arguments was reached again while
+/// being expanded.
+pub fn mark_recursive(name: &str, args: usize) {
+    MARKED.with(|m| m.borrow_mut().insert((name.to_string(), args)));
 }
 
-/// Whether `name` was marked by [`mark_recursive`] (clears the mark).
-pub fn take_mark(name: &str) -> bool {
-    MARKED.with(|m| m.borrow_mut().remove(name))
+/// Whether the type was marked by [`mark_recursive`] (clears the mark).
+pub fn take_mark(name: &str, args: usize) -> bool {
+    MARKED.with(|m| m.borrow_mut().remove(&(name.to_string(), args)))
 }
 
 /// A type with every union rebuilt and checked again.
@@ -122,23 +124,23 @@ pub fn recheck(t: &Type) -> std::result::Result<Type, String> {
 pub fn finish_recursive(name: &str, params: Vec<String>, body: Type) -> std::result::Result<(), String> {
     // Only unions and other names between it and itself: no value can
     // ever be built by taking one apart.
-    fn bare(t: &Type, name: &str, seen: &mut Vec<String>) -> bool {
+    fn bare(t: &Type, me: (&str, usize), seen: &mut Vec<(String, usize)>) -> bool {
         match t {
-            Type::Rec(n, _) if n == name => true,
-            Type::Rec(n, args) if !seen.contains(n) => {
-                seen.push(n.clone());
-                match recursive_definition(n) {
+            Type::Rec(n, args) if (n.as_str(), args.len()) == me => true,
+            Type::Rec(n, args) if !seen.contains(&(n.clone(), args.len())) => {
+                seen.push((n.clone(), args.len()));
+                match recursive_definition(n, args.len()) {
                     Some((ps, b)) => b
                         .subst(&|v| ps.iter().position(|p| p == v).map(|i| args[i].clone()))
-                        .is_ok_and(|b| bare(&b, name, seen)),
+                        .is_ok_and(|b| bare(&b, me, seen)),
                     None => false,
                 }
             }
-            Type::Union(ms) => ms.iter().any(|m| bare(m, name, seen)),
+            Type::Union(ms) => ms.iter().any(|m| bare(m, me, seen)),
             _ => false,
         }
     }
-    if bare(&body, name, &mut Vec::new()) {
+    if bare(&body, (name, params.len()), &mut Vec::new()) {
         let short = name.rsplit('.').next().unwrap_or(name);
         return Err(format!(
             "type `{short}` refers to itself with nothing in between: \
@@ -151,14 +153,16 @@ pub fn finish_recursive(name: &str, params: Vec<String>, body: Type) -> std::res
     Ok(())
 }
 
-/// The full names of the recursive `type`s defined so far.
-pub fn recursive_names() -> Vec<String> {
+/// The full names of the recursive `type`s defined so far, with their
+/// numbers of type parameters.
+pub fn recursive_names() -> Vec<(String, usize)> {
     RECURSIVE.with(|r| r.borrow().keys().cloned().collect())
 }
 
-/// The definition of a recursive `type`, if known.
-pub fn recursive_definition(name: &str) -> Option<(Vec<String>, Type)> {
-    RECURSIVE.with(|r| r.borrow().get(name).cloned())
+/// The definition of the recursive `type` `name` of `args` type arguments, if
+/// known.
+pub fn recursive_definition(name: &str, args: usize) -> Option<(Vec<String>, Type)> {
+    RECURSIVE.with(|r| r.borrow().get(&(name.to_string(), args)).cloned())
 }
 
 /// How many times shallow run-time tests look into a recursive type (both
@@ -364,7 +368,7 @@ impl Type {
         // of recursive types counts as one level).
         for _ in 0..64 {
             let Type::Rec(name, args) = &t else { return Some(t) };
-            let (params, body) = recursive_definition(name)?;
+            let (params, body) = recursive_definition(name, args.len())?;
             // The definition was checked when it was made.
             t = lenient(|| body.subst(&|v| params.iter().position(|p| p == v).map(|i| args[i].clone()))).ok()?;
         }
@@ -483,8 +487,11 @@ impl std::fmt::Display for Type {
             Type::Pid(m) => return write!(f, "pid<{m}>"),
             Type::Server(m) => return write!(f, "server<{m}>"),
             Type::Fn(ps, r) => {
-                let ps: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
-                return write!(f, "({}) => {r}", ps.join(", "));
+                if ps.len() > MAX_FN_PARAMS {
+                    return f.write_str(&self.arrow_text());
+                }
+                let items: Vec<String> = ps.iter().chain([&**r]).map(|t| t.to_string()).collect();
+                return write!(f, "Fn<{}>", items.join(", "));
             }
             Type::Rest => "...",
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
@@ -506,9 +513,10 @@ impl std::fmt::Display for Type {
                 return write!(f, "{n}<{}>", args.join(", "));
             }
             Type::Union(ms) => {
-                // A function type in a union is grouped: `((int) => int) | #none`.
+                // A long function type in a union is grouped: `((int, int,
+                // int, int) -> int) | #none`.
                 let ms: Vec<String> =
-                    ms.iter().map(|t| if matches!(t, Type::Fn(..)) { format!("({t})") } else { t.to_string() }).collect();
+                    ms.iter().map(|t| if matches!(t, Type::Fn(ps, _) if ps.len() > MAX_FN_PARAMS) { format!("({t})") } else { t.to_string() }).collect();
                 return f.write_str(&ms.join(" | "));
             }
             Type::Tuple(items) if items.len() == 1 => return write!(f, "({},)", items[0]),
@@ -518,6 +526,20 @@ impl std::fmt::Display for Type {
             }
         };
         f.write_str(s)
+    }
+}
+
+/// How many parameters `Fn` takes (lib/Core.potion): a function type with
+/// more is shown with an arrow.
+pub const MAX_FN_PARAMS: usize = 3;
+
+impl Type {
+    /// A function type as `(int, string) -> bool`.
+    pub fn arrow_text(&self) -> String {
+        match self {
+            Type::Fn(ps, r) => format!("({}) -> {r}", ps.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
+            t => t.to_string(),
+        }
     }
 }
 
@@ -557,6 +579,27 @@ pub struct TypeDecl {
     pub native: bool,
     pub ty: Type,
     pub span: Span,
+}
+
+impl TypeDecl {
+    /// The numbers of type arguments a use of this declaration may have:
+    /// `type Response<T, E = string>` takes 1 or 2. Declarations of one name
+    /// are told apart by it.
+    pub fn takes(&self) -> std::ops::RangeInclusive<usize> {
+        self.defaults.iter().position(Option::is_some).unwrap_or(self.params.len())..=self.params.len()
+    }
+
+    /// Whether this declaration, `full` by its full name, was found to refer
+    /// to itself (not only to another one of its name).
+    pub fn refers_to_itself(&self, full: &str) -> bool {
+        matches!(&self.ty, Type::Rec(n, args) if n == full && args.len() == self.params.len())
+    }
+
+    /// The first number of type arguments both this and `other`, of the same
+    /// name, take.
+    pub fn clash(&self, other: &TypeDecl) -> Option<usize> {
+        self.takes().find(|n| self.name == other.name && other.takes().contains(n))
+    }
 }
 
 /// `export native sigil r: regex;`: a sigil the compiler implements
@@ -1831,15 +1874,15 @@ pub enum UnOp {
     BitNot,
 }
 
-/// A lambda: `(x: int, y) => x + y`.
+/// A lambda: `(x: int, y) -> x + y`.
 #[derive(Debug, Clone)]
 pub struct Lambda {
     /// Each parameter's name, type (if written) and position.
     pub params: Vec<(String, Option<Type>, Span)>,
-    /// `(x: int): string => ...`: the return type, if written; otherwise
+    /// `(x: int): string -> ...`: the return type, if written; otherwise
     /// inferred.
     pub ret: Option<Type>,
-    /// An expression body `=> x + 1` is `[return x + 1;]` (`expr_body` set).
+    /// An expression body `-> x + 1` is `[return x + 1;]` (`expr_body` set).
     pub body: Vec<Stmt>,
     pub expr_body: bool,
 }
@@ -1943,7 +1986,7 @@ pub enum ExprKind {
     /// what `self()` is in it, `void` without `receives`.
     /// Linked for `spawn_link { ... }` (true).
     SpawnBlock(Option<Type>, Box<Lambda>, bool),
-    /// `(x: int) => x * 2`, `(x) => { ... }`. The type checker also turns a
+    /// `(x: int) -> x * 2`, `x -> { ... }`. The type checker also turns a
     /// named function used as a value into one.
     Lambda(Box<Lambda>),
     /// `Shop.price` without `(`: another module's function as a value (the
@@ -1973,7 +2016,7 @@ pub enum ExprKind {
     /// A call of a function value: `f(x)` where `f` is a variable (the type
     /// checker turns such a `Call` into this).
     Apply(Box<Expr>, Vec<Expr>),
-    /// `[for n in xs => n * 2]`, `{for ... => [k]: v}`, or a `for` statement.
+    /// `[n in xs -> n * 2]`, `{... -> [k]: v}`, or a `for` statement.
     For(Box<For>),
     /// `n as const` in a lambda: the value the variable `n` has when the
     /// lambda is made (`n` is assigned later). Compiled as `n`.

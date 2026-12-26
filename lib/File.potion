@@ -99,7 +99,7 @@ module File {
     /// The names in a folder (not their paths), sorted.
     export function list(path: string): Result<list<string>, FileError> {
         return match (file.list_dir(path)) {
-            Ok(names) -> Ok(lists.sort(List.map(names, (n) => unicode.characters_to_binary(n)))),
+            Ok(names) -> Ok(lists.sort(List.map(names, (n) -> unicode.characters_to_binary(n)))),
             Error(reason) -> Error(error_of(reason)),
         };
     }

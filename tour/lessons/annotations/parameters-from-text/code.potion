@@ -18,11 +18,11 @@ struct Command(words: list<string>);
 
 module Chat {
     /// Answers a message such as "/add 1 2". The last parameter is the user.
-    @annotation<(..., string) => string>
+    @annotation<Fn<..., string, string>>
     export function command(text: string): Command -> Command(String.split(text, " "));
 
     export function answer(bot: unknown, user: string, text: string): string {
-        for (const found in annotations<Command, (..., string) => string>(bot)) {
+        for (const found in annotations<Command, Fn<..., string, string>>(bot)) {
             if (const Ok(names) = fit(found.value.words, String.split(text, " "))) {
                 return found.call(names, user) ?? "I do not understand ${text}";
             }

@@ -8,7 +8,7 @@
 /// is no `int` for an `int` parameter. For `Where` `Field`, `call` is the
 /// field.
 ///
-///     for (const route in annotations<Route, (..., Request) => Reply>(orders)) {
+///     for (const route in annotations<Route, Fn<..., Request, Reply>>(orders)) {
 ///         const reply = route.call({"id": "12"}, req);
 ///     }
 struct Annotated<V, F>(value: V, name: string, call: F);

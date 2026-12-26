@@ -389,7 +389,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |
 | `pid<T>` | pid (`pid()` in the spec) | pid |
-| `(A, B) => R` | fun of arity 2 (`fun((A, B) -> R)` in the spec) | function of arity 2 |
+| `Fn<A, B, R>` | fun of arity 2 (`fun((A, B) -> R)` in the spec) | function of arity 2 |
 
 Every function gets a `-spec` from its Potion types, so Dialyzer and the
 Elixir bridge see them. Generic functions get type variables:

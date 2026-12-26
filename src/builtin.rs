@@ -101,7 +101,7 @@ pub fn modules() -> &'static [Module] {
         let recursive = crate::ast::recursive_names()
             .into_iter()
             .filter(|n| !before.contains(n))
-            .filter_map(|n| crate::ast::recursive_definition(&n).map(|d| (n, d)))
+            .filter_map(|(n, args)| crate::ast::recursive_definition(&n, args).map(|d| (n, d)))
             .collect();
         (modules, recursive)
     });
@@ -109,7 +109,7 @@ pub fn modules() -> &'static [Module] {
     // uses the lib.
     if !DEFINED.with(|d| d.replace(true)) {
         for (name, (params, body)) in recursive {
-            if crate::ast::recursive_definition(name).is_none() {
+            if crate::ast::recursive_definition(name, params.len()).is_none() {
                 crate::ast::define_recursive(name, params.clone(), body.clone());
             }
         }
@@ -149,7 +149,7 @@ pub fn prelude() -> &'static [TypeDecl] {
             // Native types are known to the parser by name, but for the
             // capitalised ones (`Topic`), which a module may also define.
             for d in m.types.into_iter().filter(|d| d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
-                assert!(!out.iter().any(|o| o.name == d.name), "lib/{file}: type `{}` is exported twice in lib", d.name);
+                assert!(!out.iter().any(|o| o.clash(&d).is_some()), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }
         }
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "Result", "Option", "FileError", "Json", "SqlError"]);
+        assert_eq!(names, ["Fn", "Fn", "Fn", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "Result", "Option", "FileError", "Json", "SqlError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

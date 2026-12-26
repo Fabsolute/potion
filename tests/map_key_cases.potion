@@ -85,7 +85,7 @@ module Keys {
         };
     }
     export function piped(m: map<string, int>): string -> unchecked m["tea"] |> Int.to_string();
-    export function lambda(m: map<string, int>, ks: list<string>): list<int> -> List.map(ks, (k: string) => unchecked m[k] * 2);
+    export function lambda(m: map<string, int>, ks: list<string>): list<int> -> List.map(ks, (k: string) -> unchecked m[k] * 2);
     export function guard(m: map<string, int>, k: string): int {
         return match (k) {
             x if Map.has_key(m, x) && m[x] > 1 -> m[x],

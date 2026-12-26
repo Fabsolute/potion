@@ -49,11 +49,11 @@ extern server Postgres(
 
     /// What `App.Db.transaction` calls. A transaction in a transaction is a
     /// savepoint: its `Error` undoes its own work only.
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> ->
         Queries.transaction(connection, work);
 
     /// What `potion migrate` runs each file in: a transaction without the
     /// time limit.
-    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+    export function migration_transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> ->
         Queries.unlimited(connection, work);
 }

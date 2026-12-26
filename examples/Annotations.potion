@@ -13,7 +13,7 @@ module Shop {
 
     /// A route of a struct's function: its parameters before the request
     /// come from `{name}`s in the path.
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     /// The name a field has in a table.
@@ -29,7 +29,7 @@ module Shop {
     // and its reply to `{"id": "7", "line": "b"}`. A `{name}` missing from
     // the map, or no number for an `int`, gives `#none`.
     export function routes(): list<(string, string, Option<Reply>)> {
-        const found = annotations<Route, (..., Request) => Reply>(Orders("order"));
+        const found = annotations<Route, Fn<..., Request, Reply>>(Orders("order"));
         return [r in found -> (r.name, r.value.path, r.call({"id": "7", "line": "b"}, Request("/")))];
     }
 

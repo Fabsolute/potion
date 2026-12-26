@@ -20,8 +20,8 @@ module Recursive {
 
     export function size(j: Json): int {
         return match (j) {
-            items: list<Json> -> List.reduce(items, 1, (n, item) => n + size(item)),
-            fields: map<string, Json> -> List.reduce(Map.values(fields), 1, (n, v) => n + size(v)),
+            items: list<Json> -> List.reduce(items, 1, (n, item) -> n + size(item)),
+            fields: map<string, Json> -> List.reduce(Map.values(fields), 1, (n, v) -> n + size(v)),
             _ -> 1,
         };
     }
@@ -66,7 +66,7 @@ module Recursive {
     export function total(item: Item): int {
         return match (item) {
             (#file, _, size) -> size,
-            f: Folder -> List.reduce(f.items, 0, (n, i) => n + total(i)),
+            f: Folder -> List.reduce(f.items, 0, (n, i) -> n + total(i)),
         };
     }
 

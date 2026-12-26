@@ -33,6 +33,15 @@ module Core {
     /// an `Iterable<(K, V)>` of its `(key, value)` pairs.
     export native type map<K, V>: Iterable<(K, V)>;
 
+    /// A function: the types of its parameters, then of its result. `Fn<int,
+    /// string>` takes an `int` and gives a `string`, `Fn<int>` takes nothing.
+    /// A type with more than three parameters is written with an arrow and
+    /// gets a name: `type Handler = (int, string, bool, float) -> int;`.
+    export type Fn<Out> = () -> Out;
+    export type Fn<In, Out> = (In) -> Out;
+    export type Fn<In1, In2, Out> = (In1, In2) -> Out;
+    export type Fn<In1, In2, In3, Out> = (In1, In2, In3) -> Out;
+
     /// A process that takes messages of type `T`: what `spawn f(...)` and
     /// `self()` give, and what `send(pid, message)` sends to. `pid<void>`
     /// takes no messages.
@@ -56,12 +65,12 @@ module Core {
     /// without its first parameter, the struct). The annotation's value is
     /// the call's result; it never changes the function it is on.
     ///
-    ///     @annotation<(..., Request) => Reply>
+    ///     @annotation<Fn<..., Request, Reply>>
     ///     export function get(path: string): Route -> Route("GET", path);
     ///
     /// Without arguments the parentheses are left out. It works only after
     /// `@`, so a program may have a function of its own named `annotation`.
-    @annotation<(...) => unknown>
+    @annotation<Fn<..., unknown>>
     export native function annotation<Where>(): void;
 
     /// The annotations of the struct of `value` whose function returns a
@@ -73,7 +82,7 @@ module Core {
     /// gives `[]`. Only the annotations of a struct's functions and fields
     /// are there, not those of a module's functions.
     ///
-    ///     annotations<Route, (..., Request) => Reply>(orders)
+    ///     annotations<Route, Fn<..., Request, Reply>>(orders)
     export native function annotations<V, Where>(value: unknown): list<unknown>;
 
     /// Marks a function as one not to use anymore: each call of it warns
@@ -81,7 +90,7 @@ module Core {
     ///
     ///     @deprecated("use total_with_tax")
     ///     export function total(xs: list<int>): int -> List.sum(xs);
-    @annotation<(...) => unknown>
+    @annotation<Fn<..., unknown>>
     export native function deprecated(message: string): void;
 
     /// Sends `message` to the process `to`. The message must fit the type
@@ -143,7 +152,7 @@ module Core {
     export native type stream<T>: Iterable<T>;
 
     /// Work running in another process, whose result of type `T` is asked
-    /// for later (see lib/Task.potion): `Task.start(() => ...)`. Like a
+    /// for later (see lib/Task.potion): `Task.start(() -> ...)`. Like a
     /// `pid<T>`, two task types cannot form a union, and a task is not
     /// usable in pure functions.
     export native type task<T>;
@@ -303,7 +312,7 @@ extern module maps {
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
     unchecked function from_list(pairs: list<unknown>): map<unknown, unknown>;
     unchecked function merge(entries: map<unknown, unknown>, more: map<unknown, unknown>): map<unknown, unknown>;
-    unchecked function map(f: (unknown, unknown) => unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
+    unchecked function map(f: Fn<unknown, unknown, unknown>, entries: map<unknown, unknown>): map<unknown, unknown>;
     unchecked function find(key: unknown, entries: map<unknown, unknown>): unknown;
     unchecked function values(entries: map<unknown, unknown>): list<unknown>;
     unchecked function remove(key: unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
@@ -358,7 +367,7 @@ extern module ets {
     unchecked function tab2list(table: atom): list<unknown>;
 }
 extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
     unchecked function take_exit(process: unknown): unknown;
@@ -387,7 +396,7 @@ module "Potion.extern@" {
     // name in use is an error. Once started, a process without a name is
     // registered under `name`, unless the library registered `name` itself
     // (maybe for another of its processes).
-    export function start(name: atom, run: () => unknown): unknown {
+    export function start(name: atom, run: Fn<unknown>): unknown {
         const running = erlang.whereis(name);
         if (running != #undefined) {
             return (#error, (#already_started, running));
@@ -416,7 +425,7 @@ module "Potion.extern@" {
     }
 
     function registered(name: atom, process: pid<void>, started: unknown): unknown {
-        return match (Erl.attempt(() => erlang.register(name, process))) {
+        return match (Erl.attempt(() -> erlang.register(name, process))) {
             (#error, (#error, #badarg, _)) -> started,
             (#error, failure) -> Erl.reraise(failure),
             _ -> started,
@@ -431,7 +440,7 @@ module "Potion.extern@" {
 
     // `Database.start(...)`: started on its own, under `name` (one at a
     // time); gives the name, or raises if it cannot start.
-    export function alone(server: atom, name: atom, run: () => unknown): unknown {
+    export function alone(server: atom, name: atom, run: Fn<unknown>): unknown {
         return match (start(name, run)) {
             (#ok, _) -> name,
             (#error, reason) -> erlang.error((#server_start_failed, server, reason)),
@@ -568,7 +577,7 @@ module "Potion.topic@" {
     export function join(name: atom, key: unknown, member: pid<void>): unknown {
         const at = erlang.node_of(member);
         if (at != erlang.node() && everywhere(name)) {
-            return match (Erl.attempt(() => gen_server.call((name, at), (#join, key, member)))) {
+            return match (Erl.attempt(() -> gen_server.call((name, at), (#join, key, member)))) {
                 (#ok, answer) -> answer,
                 _ -> erlang.error((#topic_not_running, name, at)),
             };
@@ -585,7 +594,7 @@ module "Potion.topic@" {
             gen_server.cast((name, at), (#leave, key, member));
             return #ok;
         }
-        return quiet(Erl.attempt(() => left(name, key, member)), #ok);
+        return quiet(Erl.attempt(() -> left(name, key, member)), #ok);
     }
 
     function left(name: atom, key: unknown, member: pid<void>): unknown {
@@ -619,7 +628,7 @@ module "Potion.topic@" {
     }
 
     function publish_here(name: atom, key: unknown, message: unknown): unknown {
-        const looked = Erl.attempt(() => ets.lookup(name, key));
+        const looked = Erl.attempt(() -> ets.lookup(name, key));
         if (const (#ok, rows: list<unknown>) = looked) {
             for (const row in rows) {
                 if (const (_, member) = row) {
@@ -654,7 +663,7 @@ module "Potion.topic@" {
     }
 
     export function members_here(name: atom, key: unknown): unknown {
-        return match (Erl.attempt(() => ets.lookup(name, key))) {
+        return match (Erl.attempt(() -> ets.lookup(name, key))) {
             (#ok, rows: list<unknown>) -> pids(rows),
             failed -> quiet(failed, []),
         };
@@ -831,7 +840,7 @@ module "Potion.keyed@" {
 
     // The pool's entry, or `#none` when the pool is not running.
     function running(pool: atom): unknown {
-        return match (Erl.attempt(() => ets.lookup(pool, #entry))) {
+        return match (Erl.attempt(() -> ets.lookup(pool, #entry))) {
             (#ok, [(#entry, found)]) -> found,
             (#ok, _) -> #none,
             failed -> quiet(failed, #none),
@@ -860,7 +869,7 @@ module "Potion.keyed@" {
     // `#undefined` when that node cannot be reached.
     export function "lookup@"(name: unknown): unknown {
         return match (name) {
-            (pool: atom, key, at: atom) -> at == erlang.node() ? lookup(pool, key) : asked(Erl.attempt(() => erpc.call(at, #"Potion.keyed@", #"lookup@", [(pool, key)], 5000))),
+            (pool: atom, key, at: atom) -> at == erlang.node() ? lookup(pool, key) : asked(Erl.attempt(() -> erpc.call(at, #"Potion.keyed@", #"lookup@", [(pool, key)], 5000))),
             (pool: atom, key) -> lookup(pool, key),
             _ -> erlang.error(#function_clause),
         };
@@ -874,7 +883,7 @@ module "Potion.keyed@" {
     }
 
     function lookup(pool: atom, key: unknown): unknown {
-        return match (Erl.attempt(() => ets.lookup(pool, (#key, key)))) {
+        return match (Erl.attempt(() -> ets.lookup(pool, (#key, key)))) {
             (#ok, [(_, process: pid<void>)]) -> erlang.is_process_alive(process) ? process : #undefined,
             (#ok, _) -> #undefined,
             failed -> quiet(failed, #undefined),
@@ -906,7 +915,7 @@ module "Potion.keyed@" {
         const found = lookup(pool, key);
         if (found == #undefined && reopens(pool)) {
             // Opens the key's server, if it can.
-            Erl.attempt(() => open(pool, key));
+            Erl.attempt(() -> open(pool, key));
             return lookup(pool, key);
         }
         return found;
@@ -915,7 +924,7 @@ module "Potion.keyed@" {
     // `name` of this module on node `at`: what it gives there, or an
     // exit `(#nodedown, at)` when the node cannot be reached.
     function on(at: atom, name: atom, args: list<unknown>): unknown {
-        return match (Erl.attempt(() => erpc.call(at, #"Potion.keyed@", name, args, 5000))) {
+        return match (Erl.attempt(() -> erpc.call(at, #"Potion.keyed@", name, args, 5000))) {
             (#ok, found) -> found,
             (#error, (#error, (#erpc, #noconnection), _)) -> erlang.exit_with((#nodedown, at)),
             (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
@@ -926,7 +935,7 @@ module "Potion.keyed@" {
     // was not taken (the server was closed, or closing for being idle): it
     // is sent once more, which opens the server again unless `manual`.
     export function "call@"(handle: unknown, message: unknown, timeout: unknown): unknown {
-        return match (Erl.attempt(() => gen_server.call_within(handle, message, timeout))) {
+        return match (Erl.attempt(() -> gen_server.call_within(handle, message, timeout))) {
             (#ok, answer) -> answer,
             (#error, (#exit, (#noproc, _), _)) -> gen_server.call_within(handle, message, timeout),
             (#error, (#exit, (#normal, _), _)) -> gen_server.call_within(handle, message, timeout),
@@ -1009,7 +1018,7 @@ module "Potion.keyed@" {
     }
 
     function keys_here(pool: atom): unknown {
-        return match (Erl.attempt(() => ets.tab2list(pool))) {
+        return match (Erl.attempt(() -> ets.tab2list(pool))) {
             (#ok, rows: list<unknown>) -> lists.sort(alive_keys(rows)),
             failed -> quiet(failed, []),
         };
@@ -1028,7 +1037,7 @@ module "Potion.keyed@" {
     }
 
     function stop_here(pool: atom, key: unknown): unknown {
-        Erl.attempt(() => supervisor.terminate_child(pool, key));
+        Erl.attempt(() -> supervisor.terminate_child(pool, key));
         return #ok;
     }
 
@@ -1116,7 +1125,7 @@ module "Potion.iface@" {
     }
 
     function listed(items: list<unknown>): unknown {
-        return () => match (items) {
+        return () -> match (items) {
             [] -> #done,
             [item, ...rest] -> (item, listed(rest)),
         };
@@ -1186,15 +1195,15 @@ module "Potion.annotations@" {
     // A function of as many parameters as `call` takes, calling `f` on the
     // struct.
     function caller(self: unknown, m: atom, f: atom, before: int, holes: list<unknown>, after: int, rest: bool): unknown {
-        const run = (args: list<unknown>): unknown => rest ? fill(self, m, f, before, holes, args) : erlang.apply(m, f, lists.join_lists([self], args));
+        const run = (args: list<unknown>): unknown -> rest ? fill(self, m, f, before, holes, args) : erlang.apply(m, f, lists.join_lists([self], args));
         return match (rest ? before + 1 + after : before) {
-            0 -> () => run([]),
-            1 -> (a: unknown) => run([a]),
-            2 -> (a: unknown, b: unknown) => run([a, b]),
-            3 -> (a: unknown, b: unknown, c: unknown) => run([a, b, c]),
-            4 -> (a: unknown, b: unknown, c: unknown, d: unknown) => run([a, b, c, d]),
-            5 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => run([a, b, c, d, e]),
-            6 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown, g: unknown) => run([a, b, c, d, e, g]),
+            0 -> () -> run([]),
+            1 -> (a: unknown) -> run([a]),
+            2 -> (a: unknown, b: unknown) -> run([a, b]),
+            3 -> (a: unknown, b: unknown, c: unknown) -> run([a, b, c]),
+            4 -> (a: unknown, b: unknown, c: unknown, d: unknown) -> run([a, b, c, d]),
+            5 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) -> run([a, b, c, d, e]),
+            6 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown, g: unknown) -> run([a, b, c, d, e, g]),
             _ -> raise "an annotated function takes at most 6 parameters besides its struct",
         };
     }
@@ -1273,7 +1282,7 @@ module "Potion.monitor@" {
     // The process registered as `name` on node `at`, or `#undefined` (also
     // when the node cannot be reached).
     function whereis_on(at: atom, name: atom): unknown {
-        return match (Erl.attempt(() => erpc.call(at, #erlang, #whereis, [name], 5000))) {
+        return match (Erl.attempt(() -> erpc.call(at, #erlang, #whereis, [name], 5000))) {
             Ok(found) -> found,
             Error(_) -> #undefined,
         };
@@ -1347,7 +1356,7 @@ module "Potion.monitor@" {
     }
 
     function exception_text(exception: unknown): string {
-        return match (Erl.attempt(() => erlang.apply(#"Elixir.Exception", #message, [exception]))) {
+        return match (Erl.attempt(() -> erlang.apply(#"Elixir.Exception", #message, [exception]))) {
             Ok((message: string)) -> message,
             _ -> format(exception),
         };
@@ -1403,7 +1412,7 @@ module "Potion.migrate@" {
     // older version's fields, going down). Gives `(#ok, state)` or
     // `(#error, (#potion_migrate, why))`.
     export function convert(m: unknown, dir: unknown, from: unknown, to: unknown, state: unknown, target: unknown): unknown {
-        return match (Erl.attempt(() => converted(m, dir, from, to, state, target))) {
+        return match (Erl.attempt(() -> converted(m, dir, from, to, state, target))) {
             Ok(result) -> result,
             Error((#throw, (#potion_migrate, why), _)) -> (#error, (#potion_migrate, why)),
             Error((class, reason, _)) -> (#error, (#potion_migrate, (#failed, class, reason))),
@@ -1416,7 +1425,7 @@ module "Potion.migrate@" {
             // (`as_map` gives a map, or fails.)
             if (const start: map<unknown, unknown> = as_map(state)) {
                 const s = run_steps([(_, conversions: list<unknown>) in steps -> conversions], start);
-                const done = maps.map((f: unknown, v: unknown) => f == #"$potion_struct" ? v : inner(f, v, dir, from, to), s);
+                const done = maps.map((f: unknown, v: unknown) -> f == #"$potion_struct" ? v : inner(f, v, dir, from, to), s);
                 return (#ok, normalize(m, done, target));
             }
         }
@@ -1481,7 +1490,7 @@ module "Potion.migrate@" {
         return match (v) {
             entries: map<unknown, unknown> -> match (maps.find(#"$potion_struct", entries)) {
                 (#ok, struct_module) -> struct_value(f, v, struct_module, dir, from, to),
-                _ -> maps.map((k: unknown, x: unknown) => inner(f, x, dir, from, to), entries),
+                _ -> maps.map((k: unknown, x: unknown) -> inner(f, x, dir, from, to), entries),
             },
             items: list<unknown> -> inner_list(f, items, dir, from, to),
             _ -> erlang.is_tuple(v) ? erlang.list_to_tuple([x in erlang.tuple_to_list(v) -> inner(f, x, dir, from, to)]) : v,
@@ -1759,7 +1768,7 @@ module "Potion.migrate@" {
     }
 
     function id(i: string): unknown {
-        return match (Erl.attempt(() => erlang.binary_to_integer(i))) {
+        return match (Erl.attempt(() -> erlang.binary_to_integer(i))) {
             Ok(n) -> (0, n),
             Error((#error, #badarg, _)) -> (1, i),
             Error(failure) -> Erl.reraise(failure),

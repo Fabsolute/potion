@@ -2,11 +2,11 @@
 // Run: potion repl < examples/repl/session.txt   (or type them at `potion repl`)
 let prices = {"tea": 3, "coffee": 4}
 prices["tea"] = prices["tea"] + 1
-function total(m: map<string, int>): int -> List.reduce(Map.values(m), 0, (sum, n) => sum + n);
+function total(m: map<string, int>): int -> List.reduce(Map.values(m), 0, (sum, n) -> sum + n);
 total(prices)
 struct Order(item: string, count: int = 1) {}
 let orders = [Order(item: "tea"), Order(item: "coffee", count: 2)]
-List.map(orders, (o) => o.count * prices[o.item])
+List.map(orders, (o) -> o.count * prices[o.item])
 // A second `let` replaces the first; it can read the first.
 let orders = List.length(orders)
 let label = "${orders} orders"

@@ -11,13 +11,13 @@ struct Page<A>(rows: list<A>, number: int): Iterable<A> {
 
 /// The numbers from `from` down to 1, each made when it is asked for.
 struct Countdown(from: int): Iterable<int> {
-    export function iterate(c: Countdown): stream<int> -> Stream.unfold(c.from, (n) => n > 0 ? Ok((n, n - 1)) : #none);
+    export function iterate(c: Countdown): stream<int> -> Stream.unfold(c.from, (n) -> n > 0 ? Ok((n, n - 1)) : #none);
 }
 
 /// The numbers from `from` on, without end: a `for` over it needs a
 /// `break` or a `return`.
 struct Naturals(from: int): Iterable<int> {
-    export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) => k + 1);
+    export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) -> k + 1);
 }
 
 module Iterables {

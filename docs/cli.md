@@ -147,7 +147,7 @@ type:
 $ potion repl
 potion> let xs = [3, 1, 2]
 [3, 1, 2] : list<int>
-potion> List.sort(xs) |> List.map((x) => x * 10)
+potion> List.sort(xs) |> List.map((x) -> x * 10)
 [10, 20, 30] : list<int>
 potion> struct User(name: string, age: int = 36) {}
 potion> User(name: "Ada")
@@ -172,7 +172,8 @@ User(name: "Ada", age: 36) : User
   rules (the same type, no assigning a `const`). A lambda, a `spawn { }` or
   a call sees the value a variable has at that input, without `as const`.
 - A second declaration of a function, type, struct, module, ... replaces
-  the first. Functions declared at the prompt cannot use its variables, as
+  the first (a `type` with another number of type arguments stands beside
+  it). Functions declared at the prompt cannot use its variables, as
   in a file; their `pure` functions run as BEAM code (the project's stay
   native). `extern rust`, `partial`, `namespace`, `self()` and `receive`
   are for files (`self()` and `receive` work inside `spawn { }`), and so

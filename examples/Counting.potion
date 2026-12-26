@@ -92,9 +92,9 @@ module Counting {
 
     // A lambda made in the loop reads that round's counter.
     export function multipliers(): list<int> {
-        let fs: list<(int) => int> = [];
+        let fs: list<Fn<int, int>> = [];
         for (let i = 1; i <= 3; i++) {
-            fs = [(x: int) => x * i, ...fs];
+            fs = [(x: int) -> x * i, ...fs];
         }
         return [f in List.reverse(fs) -> f(10)];
     }

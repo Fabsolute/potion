@@ -33,6 +33,7 @@ Comments start with `//` and run to the end of the line.
 | `list<T>` | `[1, 2, 3]`, `[]` | list |
 | `(T1, T2, ...)` | `(#ok, 5)`, `(x,)` | tuple `{ok, 5}` |
 | `map<K, V>` | `{tea: 3}`, `{"tea": 3}`, `{}` | map `#{tea => 3}` |
+| `Fn<A, B, R>` | `(a, b) -> a + b`, see [lambdas](#lambdas-and-function-types) | function of two parameters |
 | `#ok` | only the atom `ok` | atom |
 | `A \| B` | a value of type `A` or `B` | either |
 | `unknown` | any value, see [`unknown`](#unknown) | the value as it is |
@@ -500,7 +501,7 @@ module Shapes {
 
     export function count(j: Json): int {
         return match (j) {
-            items: list<Json> -> List.reduce(items, 1, (n, item) => n + count(item)),
+            items: list<Json> -> List.reduce(items, 1, (n, item) -> n + count(item)),
             _ -> 1,
         };
     }
@@ -632,10 +633,10 @@ module Wrong {
 ```
 
 ```potion
-// error: `Unknown.to` cannot check a `(int) => int`: what a function takes and gives cannot be checked
+// error: `Unknown.to` cannot check a `Fn<int, int>`: what a function takes and gives cannot be checked
 module Wrong {
-    export function f(v: unknown): Result<(int) => int, string> {
-        return Unknown.to<(int) => int>(v);
+    export function f(v: unknown): Result<Fn<int, int>, string> {
+        return Unknown.to<Fn<int, int>>(v);
     }
 }
 ```
@@ -790,7 +791,7 @@ module Matching {
   which gives no value: when the `match` is used as a value, a block arm must
   leave the function with `return`. Block arms are allowed when the `match`
   is a statement or the whole value of `let` or `return`. A map is a value,
-  not a block: after `->` (and a lambda's `=>`), `{` starts a map when
+  not a block: after `->` (and a lambda's `->`), `{` starts a map when
   `...`, a key and `:`, `[key]:`, or a name and `,` or `}` follow it
   (`-> {...state, items: {}}`, `-> {tea: 3}`, `-> {tea}`); `{}` is an empty
   block, and `({})` an empty map.
@@ -1400,6 +1401,23 @@ module Boxes {
       }
   }
   ```
+- Several `type`s may have one name when they take different numbers of type
+  arguments; a use means the one that takes as many as it has. (The built-in
+  `Fn` is declared this way.) A default counts: `Response<T, E = string>`
+  takes one or two, so a `Response<T>` next to it is an error. Each is a
+  declaration of its own, with its own `export`, and may name the others.
+  A struct, a server or an interface has its name once.
+
+  ```potion
+  module Paging {
+      // `Page<string>` says with an `int` where the next page starts,
+      // `Page<string, string>` with a `string`.
+      export type Page<T> = Page<T, int>;
+      export type Page<T, Cursor> = (list<T>, Cursor);
+
+      export function next(page: Page<string>): int -> match (page) { (_, n) -> n };
+  }
+  ```
 - Type arguments are inferred at each call from the arguments, or given
   by hand after the function's name: `first<int>(xs)`,
   `Json.decode<list<User>>(text)`, `user.get<int>()`, also after a pipe:
@@ -1420,13 +1438,13 @@ module Boxes {
   `struct Page<T>(items: list<T>)`, a `Page<int>` a `Page<int | string>`.
   Where a type parameter also stands where values go in, in a function
   type, a `pid<T>`, an interface's type arguments, the type arguments must
-  be the same. With `struct Handler<T>(run: (T) => int)`, a
+  be the same. With `struct Handler<T>(run: Fn<T, int>)`, a
   `Handler<int>` is not a `Handler<int | string>`: its function would be
   given strings.
 
   ```potion
   // error: `Handler`'s `T` stands where values go in
-  struct Handler<T>(run: (T) => int);
+  struct Handler<T>(run: Fn<T, int>);
 
   module Handlers {
       function both(h: Handler<int | string>): int {
@@ -1435,14 +1453,14 @@ module Boxes {
       }
 
       export function demo(): int {
-          const h: Handler<int> = Handler((n: int) => n + 1);
+          const h: Handler<int> = Handler((n: int) -> n + 1);
           return both(h);
       }
   }
   ```
 
   A type parameter inferred from such a place takes that type: with
-  `apply<T>(f: (T) => int, x: T)` and `signal(s: #go | #stop): int`,
+  `apply<T>(f: Fn<T, int>, x: T)` and `signal(s: #go | #stop): int`,
   `apply(signal, #go)` makes `T` a `#go | #stop` (not an `atom`, which
   `signal` does not take), and `apply(signal, "a")` is an error at `"a"`.
 - Inside a generic function a value of type `T` can be stored, passed,
@@ -1478,7 +1496,7 @@ struct Square(side: float): Shape {
 
 module Drawing {
     export function total(shapes: list<Shape>): float {
-        return List.reduce(shapes, 0.0, (sum, s) => sum + s.area());
+        return List.reduce(shapes, 0.0, (sum, s) -> sum + s.area());
     }
 
     export function names(): list<string> {
@@ -1911,8 +1929,8 @@ module Prices {
     function price_of(item: string): int -> String.length(item) * 100;
 
     export function total(a: string, b: string): int {
-        const first = Task.start(() => price_of(a));      // task<int>
-        const second = Task.start(() => price_of(b));
+        const first = Task.start(() -> price_of(a));      // task<int>
+        const second = Task.start(() -> price_of(b));
         return Task.await(first) + Task.await(second);
     }
 
@@ -2163,7 +2181,8 @@ module Shapes {
   It ends with `;`, also after `-> match (x) { ... };`. After `->` comes a
   value, never a block: `-> {...state, count: 0};` is a map, and `-> {}` or
   `-> { return x; }` are errors. `?` works as in `return f()?;`, and
-  `-> raise "...";` raises. Lambdas keep `=>`.
+  `-> raise "...";` raises. The value may be a lambda:
+  `function adder(n: int): Fn<int, int> -> x -> x + n;`.
 - **Clauses under a signature.** A signature ending in `;` is followed
   directly (only comments between) by clauses: `function name(patterns)`,
   one pattern per parameter in order, then `if (guard)` if needed, then
@@ -2296,7 +2315,7 @@ Example: [examples/Inline.potion](../examples/Inline.potion).
 
 ```potion
 module Lambdas {
-    function twice(f: (int) => int, x: int): int {
+    function twice(f: Fn<int, int>, x: int): int {
         return f(f(x));
     }
 
@@ -2304,21 +2323,21 @@ module Lambdas {
         return x + 1;
     }
 
-    function multiply_by(by: int): (int) => int {
-        return x => x * by;             // uses `by` from around it
+    function multiply_by(by: int): Fn<int, int> {
+        return x -> x * by;             // uses `by` from around it
     }
 
     export function demo(prices: list<int>): (int, int, int, list<int>, int, list<string>) {
-        const double = (x: int) => x * 2;
-        const big = List.filter(prices, p => p > 100);
-        const total = List.reduce(prices, 0, (sum, p) => sum + p);
+        const double = (x: int) -> x * 2;
+        const big = List.filter(prices, p -> p > 100);
+        const total = List.reduce(prices, 0, (sum, p) -> sum + p);
         const labels = List.map(prices, Int.to_string);
         const triple = multiply_by(3);
         return (double(4), twice(double, 3), twice(add_one, 3), big, total + triple(1), labels);
     }
 
     export function sign(x: int): string {
-        const describe = (n: int) => {
+        const describe = (n: int) -> {
             if (n > 0) {
                 return "positive";      // leaves the lambda, not `sign`
             }
@@ -2328,28 +2347,42 @@ module Lambdas {
     }
 
     export function tea(): map<atom, int> {
-        const make = () => {tea: 3};      // a map, not a block
+        const make = () -> {tea: 3};      // a map, not a block
         return make();
     }
 }
 ```
 
-- A lambda is `(params) => expr` or `(params) => { statements }`. One
-  parameter that is only a name needs no parentheses: `p => p > 100`. With
+- A lambda is `(params) -> expr` or `(params) -> { statements }`. One
+  parameter that is only a name needs no parentheses: `p -> p > 100`. With
   a type, a written return type, or any other number of parameters they
-  stay: `(p: int) => p > 100`, `(a, b) => a + b`, `() => 1`. A function type
-  always has them: `(int) => bool`. A block
-  body gives its value with `return`; `return` and `?` leave the lambda, not
-  the function around it.
-- A function type is written `(int, string) => bool`, or `() => void`, and
-  can be used wherever a type can: parameters, return types, `let`, lists,
-  maps, tuples and generics (`function map<T, U>(xs: list<T>, f: (T) => U):
-  list<U>`). In a union it is put in parentheses: `((int) => int) | #none`.
+  stay: `(p: int) -> p > 100`, `(a, b) -> a + b`, `() -> 1`. A block body
+  gives its value with `return`; `return` and `?` leave the lambda, not the
+  function around it.
+- A function type is written with `Fn`: the types of its parameters, then
+  of its result. `Fn<int, string, bool>` takes an `int` and a `string` and
+  gives a `bool`, `Fn<int>` takes nothing and gives an `int`, and
+  `Fn<int, void>` gives nothing back. It can be used wherever a type can:
+  parameters, return types, `let`, lists, maps, tuples, unions
+  (`Fn<int, int> | #none`) and generics (`function map<T, U>(xs: list<T>,
+  f: Fn<T, U>): list<U>`).
+- `Fn` takes at most three parameters. A longer function type is written
+  with an arrow, and is best given a name of its own:
+  `type Handler = (int, string, bool, float) -> int;`. The arrow form is
+  the same type as `Fn` (`(int) -> int` is `Fn<int, int>`) and always has its
+  parentheses. As a member of a union it is grouped, `((int) -> int) |
+  #none`, and so it is after the `:` of a function's or a lambda's result
+  and of a pattern (`g: ((int) -> int) -> g(1)`), where an `->` starts the
+  body.
+- In the guard of a `match` arm, the source and the filter of a
+  comprehension and the time of `after`, the next `->` ends that part, so a
+  lambda does not stand there by itself. Inside a call or any other
+  brackets it does: `[x in xs if List.any(ys, y -> y > x) -> x]`.
 - A lambda's return type is inferred; it can also be written:
-  `(s: string): Result<int, string> => { ... }`. A lambda that uses `?` must
+  `(s: string): Result<int, string> -> { ... }`. A lambda that uses `?` must
   write it.
 - A parameter's type may be left out where the lambda's type is known from
-  where it is used: an argument (`List.filter(prices, p => p > 100)`), a
+  where it is used: an argument (`List.filter(prices, p -> p > 100)`), a
   `let` with a type, or a `return`. Elsewhere leaving it out is an error.
 - A lambda can use the variables around it (a closure), but not assign
   them. One that reads an outer variable which is assigned anywhere (a
@@ -2360,7 +2393,7 @@ module Lambdas {
   module Snap {
       export function demo(): (int, int) {
           let n = 1;
-          const first = () => n as const;   // 1, the value now
+          const first = () -> n as const;   // 1, the value now
           n = 10;
           return (first(), n);            // (1, 10)
       }
@@ -2374,15 +2407,15 @@ module Lambdas {
   function (`Int.to_string`, `Shop.price`) can be used as a value without
   `()`. A generic function takes its type parameters from the function
   type expected there: `List.map(xss, List.length)` uses `List.length` as
-  a `(list<int>) => int` when `xss` is a `list<list<int>>`; where nothing
+  a `Fn<list<int>, int>` when `xss` is a `list<list<int>>`; where nothing
   expects a function type (`let f = List.length;`) it is an error.
   `receives` functions and the built-in `send` and `self` cannot be used as
   values; wrap them in a lambda.
 - A variable holding a function is called like a function: `f(x)`. A
   variable hides a module function of the same name.
-- A function type is only the same function type: an `(int) => int` is not
-  an `(int | string) => int`, which may be given a string, nor is an
-  `() => int` an `() => int | string`.
+- A function type is only the same function type: a `Fn<int, int>` is not
+  a `Fn<int | string, int>`, which may be given a string, nor is an
+  `Fn<int>` a `Fn<int | string>`.
 - `==` and `!=` on functions are compile errors. Two function types cannot
   form a union (they cannot be told apart at run time), but a function type
   and other types can.
@@ -2399,7 +2432,7 @@ module Lambdas {
 ### Function types with `...`
 
 ```potion
-struct Route(path: string, handler: (..., string) => int);
+struct Route(path: string, handler: Fn<..., string, int>);
 
 module Routes {
     function size(text: string): int -> String.length(text);
@@ -2409,7 +2442,7 @@ module Routes {
         return [
             Route("/size", size),
             Route("/scaled", scaled),
-            Route("/twice", (n: int, flag: bool, text: string) => flag ? n * 2 : 0),
+            Route("/twice", (n: int, flag: bool, text: string) -> flag ? n * 2 : 0),
         ];
     }
 
@@ -2418,23 +2451,24 @@ module Routes {
 }
 
 extern module erlang {
-    function apply(f: (...) => unknown, args: list<unknown>): int;
+    function apply(f: Fn<..., unknown>, args: list<unknown>): int;
 }
 ```
 
 - `...` among a function type's parameters stands for any number of
-  parameters of any type, also none: `(..., string) => int`,
-  `(Request, ...) => Reply`, `(...) => unknown`. A type has at most one.
+  parameters of any type, also none: `Fn<..., string, int>`,
+  `Fn<Request, ..., Reply>`, `Fn<..., unknown>`. A type has at most one, and
+  it counts as one of the three parameters of `Fn`.
 - A function whose other parameters take those types and whose result fits
-  converts to it: `(string) => int` and `(int, string) => int` are both
-  `(..., string) => int`. Where the result is `unknown`, any result fits,
+  converts to it: `Fn<string, int>` and `Fn<int, string, int>` are both
+  `Fn<..., string, int>`. Where the result is `unknown`, any result fits,
   `void` too. A type with `...` fits another one whose `...` covers it
-  (`(..., string) => int` is a `(...) => unknown`).
+  (`Fn<..., string, int>` is a `Fn<..., unknown>`).
 - Such a value can be stored, passed on and given to Erlang or Elixir, but
   not called from Potion, because the type does not say what to pass. It
   does not convert back to a function type without `...`.
 - A lambda given for such a type writes the types of its parameters:
-  `(n: int, text: string) => ...`.
+  `(n: int, text: string) -> ...`.
 - Not in pure functions. On the BEAM it is checked with `is_function(F)`,
   without a number of parameters.
 
@@ -2448,7 +2482,7 @@ module Http {
     export type Reply = (int, string);
 
     /// A route: `@Http.get("/orders/{id}")` on a struct's function.
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     /// A column's name: `@Http.column("created_at")` on a field.
@@ -2475,8 +2509,8 @@ struct Orders(prefix: string) {
 - `Where` says what it goes on: `Field` for a struct's field, or a function
   type for a function. On a struct's function the type leaves out the
   struct, its first parameter: `show` above is a
-  `(int, Request) => Http.Reply`, which fits
-  `(..., Request) => Reply`. On a module's function it is the function's
+  `Fn<int, Request, Http.Reply>`, which fits
+  `Fn<..., Request, Reply>`. On a module's function it is the function's
   whole type. See [function types with `...`](#function-types-with-).
 - The parameters under a `...` of `Where` (`id` above) come from the
   annotation's text: each is a `{name}` in a string argument, and is a
@@ -2505,13 +2539,13 @@ struct Route(method: string, path: string);
 module Http {
     export type Reply = (int, string);
 
-    @annotation<(..., Request) => Reply>
+    @annotation<Fn<..., Request, Reply>>
     export function get(path: string): Route -> Route("GET", path);
 
     /// The path and the reply of each route of `controller`, called with
     /// `{"id": "12"}`.
     export function replies(controller: unknown): list<(string, Option<Reply>)> {
-        const routes = annotations<Route, (..., Request) => Reply>(controller);
+        const routes = annotations<Route, Fn<..., Request, Reply>>(controller);
         return [r in routes -> (r.value.path, r.call({"id": "12"}, Request("/")))];
     }
 }
@@ -2534,7 +2568,7 @@ struct Orders(prefix: string) {
   a `map<string, string>` in place of the `...`, each `{name}` with its
   text, and gives `Ok(result)`, or `#none` when a `{name}` is missing from
   the map or is not a number for an `int` parameter: here a
-  `(map<string, string>, Request) => Option<Reply>`. For a `Where` without
+  `Fn<map<string, string>, Request, Option<Reply>>`. For a `Where` without
   `...` it is `Where` itself; for `Field`, the field (`Field("created")`).
 - A field whose value is a function is called as `r.call(...)`, when the
   struct has no function of that name.
@@ -2699,8 +2733,9 @@ module Loops {
 
 - `[x in xs -> value]` makes a list and `{x in xs -> key: value}` a map
   (the key written as in a map literal: `[name]: v`, `tea: v`). Their
-  names take no `const` or `let`, and cannot be assigned. `=>` is only for
-  lambdas: `[for x in xs => v]` is an error that shows the spelling.
+  names take no `const` or `let`, and cannot be assigned. The value may be a
+  lambda (`[x in xs -> (y: int) -> x + y]`); brackets without an `in` before
+  the `->` hold a list with a lambda in it.
 - `for (const x in xs) { ... }` is a statement, with no value. `const` or
   `let` is required: with `const` the names cannot be assigned; with `let`
   they can, for that round (the next element comes fresh). `for (x in xs)`
@@ -2922,7 +2957,7 @@ module Shipping {
 - It has the lowest precedence, below `||`, and groups to the right:
   `a ? x : b ? y : z` is `a ? x : (b ? y : z)`. Inside a larger expression
   it needs parentheses: `1 + (c ? 2 : 3)`, `raise (c ? "a" : "b")`. A
-  lambda's body takes the whole conditional: `(x) => x > 0 ? 1 : 2`.
+  lambda's body takes the whole conditional: `(x) -> x > 0 ? 1 : 2`.
 - Its type is the expected type when there is one (a `let` with a type, a
   `return`, an argument); otherwise the type both sides fit in, as for the
   arms of a `match`: `#big | #small`, and `float` for an `int` and a `float`.
@@ -2998,7 +3033,7 @@ module Settings {
 
 ```potion
 extern module lists {
-    function map(f: (int) => int, xs: list<int>): list<int>;
+    function map(f: Fn<int, int>, xs: list<int>): list<int>;
 }
 
 module Pipes {
@@ -3008,7 +3043,7 @@ module Pipes {
 
     export function report(prices: list<int>, text: string): Option<(string, list<int>, int)> {
         const big = prices
-            |> List.filter((p) => p > 100)
+            |> List.filter((p) -> p > 100)
             |> List.map(Int.to_string)
             |> String.join(", ");
         const doubled = prices |> List.reverse() |> lists.map(double, _);
@@ -3031,12 +3066,12 @@ module Pipes {
   nearest `|>` around it: `a |> f(x |> g(y, _))` is `f(a, g(y, x))`, and
   `a |> f(x |> g(y, _), _)` is `f(g(y, x), a)`.
 - The right side can also be a lambda with one parameter, which names the
-  value: `price |> p => p * p + 1` (or `(p) =>`), or `total |> (limit) => prices |>
-  List.filter((p) => p > limit)` to use it inside another pipe. Nothing is
+  value: `price |> p -> p * p + 1`, or `total |> limit -> prices |>
+  List.filter(p -> p > limit)` to use it inside another pipe. Nothing is
   inserted into the calls in its body, and the pipe gives what the lambda
   returns. The parameter's type comes from the value (writing it is
-  optional). The body reaches as far right as any lambda's, so `a |> (v)
-  => f(v) |> g()` is `g(f(a))` with the last step inside the lambda. Block
+  optional). The body reaches as far right as any lambda's, so `a |> v
+  -> f(v) |> g()` is `g(f(a))` with the last step inside the lambda. Block
   bodies, `return` and `?` follow the rules of other lambdas, and as other
   lambdas it cannot be used in pure functions or guards.
 - `?` after a piped call applies to that call's result, and the chain can
@@ -3209,7 +3244,7 @@ module Accounts {
   field cannot share its name with a function that takes the struct first
   (`value.x` could not tell them apart); other functions may.
 - Without parentheses, `ada.with_title` is a function value with `ada`
-  filled in, here a `(string) => User`; `ada` is evaluated once, when the
+  filled in, here a `Fn<string, User>`; `ada` is evaluated once, when the
   value is made. `User.with_title` stays the plain function.
 - A pattern takes a struct apart like a construction: `User(name, active:
   false)` binds `name` and matches only inactive users; fields it leaves
@@ -3296,8 +3331,8 @@ module Shop {
     struct Item(name: string, price: int);
 
     export function total(prices: list<int>): int {
-        const items = List.map(prices, (p) => Item("thing", price: p));
-        return List.reduce(items, 0, (acc, i) => acc + i.price);
+        const items = List.map(prices, (p) -> Item("thing", price: p));
+        return List.reduce(items, 0, (acc, i) -> acc + i.price);
     }
 }
 ```
@@ -3353,7 +3388,7 @@ server Cache(items: map<string, string> = {}) {
     receive(state: Cache, message: #clean | (#drop, string)): Cache {
         return match (message) {
             #clean -> {...state, items: {}},
-            (#drop, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
+            (#drop, key) -> {...state, items: Map.filter(state.items, (k, _) -> k != key)},
         };
     }
 }
@@ -4173,7 +4208,7 @@ module LibTour {
 - Functions that may find no value return an `Option` instead of raising.
 - `List.nth` counts from 0; a negative or too large index gives `#none`.
 - `List.reduce(xs, start, f)` calls `f(acc, x)` for each element from the
-  first: `List.reduce([1, 2, 3], 0, (sum, x) => sum + x)` is `6`.
+  first: `List.reduce([1, 2, 3], 0, (sum, x) -> sum + x)` is `6`.
 - The data comes first in every function, so they chain with `|>`:
   `words |> List.sort_by(String.length) |> List.take(3)`.
 - `List.sort` and `List.sort_by` use the BEAM's term order and are stable
@@ -4469,14 +4504,14 @@ module Chat {
 ```potion
 module Numbers {
     // Endless: only what is asked for is made.
-    function powers(): stream<int> -> Stream.iterate(1, (n) => n * 2);
+    function powers(): stream<int> -> Stream.iterate(1, (n) -> n * 2);
 
     export function first_powers(n: int): list<int> {
         return powers() |> Stream.take(n) |> Stream.to_list();
     }
 
     export function first_big_square(over: int): Option<int> {
-        return Stream.range(1, 1_000_000_000) |> Stream.map((n) => n * n) |> Stream.find((n) => n > over);
+        return Stream.range(1, 1_000_000_000) |> Stream.map((n) -> n * n) |> Stream.find((n) -> n > over);
     }
 
     export function total(): int {

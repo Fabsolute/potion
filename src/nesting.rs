@@ -146,7 +146,7 @@ fn levels(tokens: &[Token], depth: &mut [usize; 4], found: &mut Vec<(Kind, Span)
                     top.next_element();
                 }
             }
-            Tok::Comma | Tok::Semi | Tok::Arrow => top.next_element(),
+            Tok::Comma | Tok::Semi => top.next_element(),
             Tok::Ellipsis => top.spreads += 1,
             Tok::Bang | Tok::Tilde | Tok::Try | Tok::Raise | Tok::Dot => top.operand += 1,
             // `spawn spawn f()`, `x as y as z`; `x?` is one name to the lexer.
@@ -205,7 +205,7 @@ fn operator(t: &Tok) -> bool {
     use Tok::*;
     matches!(
         t,
-        Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | AndAnd | Amp | OrOr | Pipe | Caret | PipeGt | FatArrow | Question | Default
+        Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | AndAnd | Amp | OrOr | Pipe | Caret | PipeGt | Arrow | Question | Default
     )
 }
 
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn chains() {
-        for link in ["a + ", "!", "- ", "try ", "a ? b : ", "(int) ", "(x: int) => ", "a && ", "f() |> ", "a.", "spawn ", "raise ", "if (a) {} else ", "a | ", "a ?? "] {
+        for link in ["a + ", "!", "- ", "try ", "a ? b : ", "(int) ", "(x: int) -> ", "x -> ", "a && ", "f() |> ", "a.", "spawn ", "raise ", "if (a) {} else ", "a | ", "a ?? "] {
             assert!(check(&lex(&format!("{}a", link.repeat(100))).unwrap()).is_ok(), "{link}");
             let e = check(&lex(&format!("{}a", link.repeat(MAX_CHAIN + 1))).unwrap()).expect_err(link);
             assert!(e.message.contains("more than 300 levels deep"), "{}", e.message);

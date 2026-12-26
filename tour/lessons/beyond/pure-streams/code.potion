@@ -1,6 +1,6 @@
 struct Collatz(start: int): Iterable<int> {
     export pure function iterate(c: Collatz): stream<int> {
-        return Stream.unfold(c.start, (n) => n == 0 ? #none : Ok((n, next(n))));
+        return Stream.unfold(c.start, (n) -> n == 0 ? #none : Ok((n, next(n))));
     }
 
     // The next number, or 0 at the end.
@@ -9,14 +9,14 @@ struct Collatz(start: int): Iterable<int> {
 
 module Main {
     pure function first_primes(count: int): list<int> {
-        return Stream.iterate(2, (n) => n + 1)
+        return Stream.iterate(2, (n) -> n + 1)
             |> Stream.filter(is_prime)
             |> Stream.take(count)
             |> Stream.to_list();
     }
 
     pure function is_prime(n: int): bool {
-        for (const d in Stream.iterate(2, (d) => d + 1)) {
+        for (const d in Stream.iterate(2, (d) -> d + 1)) {
             if (d * d > n) {
                 return true;
             }

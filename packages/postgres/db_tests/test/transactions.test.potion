@@ -67,19 +67,19 @@ module TransactionsTest {
 
     test "Ok commits; an Error rolls back" {
         db();
-        const kept = App.Db.transaction((tx): Result<int, SqlError> => {
+        const kept = App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             // `App.Db` is in the transaction too, in this process.
             const n = App.Db.one<int>(sql"select count(*) from users")?;
             return Ok(n ?? 0);
         });
         assert kept == Ok(1);
-        const undone = App.Db.transaction((tx): Result<int, SqlError | string> => {
+        const undone = App.Db.transaction((tx): Result<int, SqlError | string> -> {
             tx.run(sql"insert into users (name, age) values ('bob', 1)")?;
             return Error("changed my mind");
         });
         assert undone == Error("changed my mind");
-        const failed = App.Db.transaction((tx): Result<int, SqlError> => {
+        const failed = App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('bob', 1)")?;
             return Ok(tx.run(sql"insert into users (name, age) values ('eve', 0)")?);
         });
@@ -89,9 +89,9 @@ module TransactionsTest {
 
     test "another process does not see an open transaction" {
         db();
-        const seen = App.Db.transaction((tx): Result<list<string>, SqlError> => {
+        const seen = App.Db.transaction((tx): Result<list<string>, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
-            return Ok(Task.await(Task.start(() => names())));
+            return Ok(Task.await(Task.start(() -> names())));
         });
         assert seen == Ok([]);
         assert names() == ["ada"];
@@ -99,12 +99,12 @@ module TransactionsTest {
 
     test "a raise rolls back and goes on as it was" {
         db();
-        const ended = try App.Db.transaction((tx): Result<int, SqlError> => {
+        const ended = try App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             raise "a bug";
         });
         assert ended == Error((#error, "a bug"));
-        const broken = try App.Db.transaction((tx): Result<int, SqlError> => {
+        const broken = try App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             return tx.run(unchecked sql"select nope");
         });
@@ -115,7 +115,7 @@ module TransactionsTest {
 
     test "a constraint checked at the commit" {
         db();
-        const twice = App.Db.transaction((tx): Result<int, SqlError> => {
+        const twice = App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into seats (id, number) values (1, 7)")?;
             return tx.run(sql"insert into seats (id, number) values (2, 7)");
         });
@@ -125,7 +125,7 @@ module TransactionsTest {
 
     test "Ok after a failed query does not pass for a commit" {
         db();
-        const ended = try App.Db.transaction((tx): Result<int, SqlError> => {
+        const ended = try App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             tx.run(sql"insert into users (name, age) values ('bob', 0)");
             return Ok(1);
@@ -137,24 +137,24 @@ module TransactionsTest {
 
     test "a transaction in a transaction undoes its own work" {
         db();
-        const all = App.Db.transaction((tx): Result<int, SqlError | string> => {
+        const all = App.Db.transaction((tx): Result<int, SqlError | string> -> {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             // A constraint that fails, an `Error` and a raise: each inside
             // its own, so the outer one goes on.
-            const a = tx.transaction((t): Result<int, SqlError> => t.run(sql"insert into users (name, age) values ('bob', 0)"));
+            const a = tx.transaction((t): Result<int, SqlError> -> t.run(sql"insert into users (name, age) values ('bob', 0)"));
             assert a == Error((#check, "users_age_positive"));
-            const b = tx.transaction((t): Result<int, SqlError | string> => {
+            const b = tx.transaction((t): Result<int, SqlError | string> -> {
                 t.run(sql"insert into users (name, age) values ('bob', 1)")?;
-                t.transaction((u): Result<int, SqlError> => u.run(sql"insert into users (name, age) values ('cid', 1)"))?;
+                t.transaction((u): Result<int, SqlError> -> u.run(sql"insert into users (name, age) values ('cid', 1)"))?;
                 return Error("no");
             });
             assert b == Error("no");
-            const c = try tx.transaction((t): Result<int, SqlError> => {
+            const c = try tx.transaction((t): Result<int, SqlError> -> {
                 t.run(sql"insert into users (name, age) values ('bob', 1)")?;
                 raise "a bug";
             });
             assert c == Error((#error, "a bug"));
-            const d = tx.transaction((t): Result<int, SqlError> => t.run(sql"insert into users (name, age) values ('dan', 1)"))?;
+            const d = tx.transaction((t): Result<int, SqlError> -> t.run(sql"insert into users (name, age) values ('dan', 1)"))?;
             return Ok(d);
         });
         assert all == Ok(1);
@@ -183,7 +183,7 @@ module TransactionsTest {
 
     test "more callers than connections" {
         db();
-        const tasks = [n in 1..40 -> Task.start(() => add("user${n}"))];
+        const tasks = [n in 1..40 -> Task.start(() -> add("user${n}"))];
         for (const t in tasks) {
             assert const Ok(_) = Task.await(t);
         }
@@ -193,7 +193,7 @@ module TransactionsTest {
     test "on its own, without a supervisor" {
         const db = Postgres.start(url: Env.require("DATABASE_URL"), pool_size: 1);
         assert db.one<int>(sql"select 1 as n") == Ok(Ok(1));
-        assert db.transaction((tx): Result<int, SqlError> => Ok(2)) == Ok(2);
+        assert db.transaction((tx): Result<int, SqlError> -> Ok(2)) == Ok(2);
     }
 
     test "a URL that is wrong stops the start, and does not show the password" {

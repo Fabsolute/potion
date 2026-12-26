@@ -8,7 +8,7 @@ extern module lists {
 
 // A generic struct holding a function of its `T`. A `Handler<int>` is not a
 // `Handler<int | string>`: its function would be given strings.
-struct Handler<T>(run: (T) => int);
+struct Handler<T>(run: Fn<T, int>);
 
 module Generics {
     // A generic type of this module.

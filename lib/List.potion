@@ -1,16 +1,16 @@
 extern module lists {
     unchecked function reverse<T>(xs: list<T>): list<T>;
     unchecked function member<T>(x: T, xs: list<T>): bool;
-    unchecked function map<T, U>(f: (T) => U, xs: list<T>): list<U>;
-    unchecked function filter<T>(keep: (T) => bool, xs: list<T>): list<T>;
-    unchecked function foldl<T, A>(f: (T, A) => A, start: A, xs: list<T>): A;
-    function foreach<T>(f: (T) => void, xs: list<T>): void;
-    unchecked function any<T>(test: (T) => bool, xs: list<T>): bool;
+    unchecked function map<T, U>(f: Fn<T, U>, xs: list<T>): list<U>;
+    unchecked function filter<T>(keep: Fn<T, bool>, xs: list<T>): list<T>;
+    unchecked function foldl<T, A>(f: Fn<T, A, A>, start: A, xs: list<T>): A;
+    function foreach<T>(f: Fn<T, void>, xs: list<T>): void;
+    unchecked function any<T>(test: Fn<T, bool>, xs: list<T>): bool;
     unchecked function sort<T>(xs: list<T>): list<T>;
     unchecked function keysort<K, T>(n: int, xs: list<(K, T)>): list<(K, T)>;
-    unchecked function flatmap<T, U>(f: (T) => list<U>, xs: list<T>): list<U>;
+    unchecked function flatmap<T, U>(f: Fn<T, list<U>>, xs: list<T>): list<U>;
     unchecked function uniq<T>(xs: list<T>): list<T>;
-    unchecked function all<T>(test: (T) => bool, xs: list<T>): bool;
+    unchecked function all<T>(test: Fn<T, bool>, xs: list<T>): bool;
     unchecked function min<T>(xs: list<T>): T;
     unchecked function max<T>(xs: list<T>): T;
 }
@@ -61,38 +61,38 @@ module List {
         return lists.member(x, xs);
     }
 
-    /// `f` of each element, in order: `map([1, 2], (x) => x * 10)` is `[10, 20]`.
-    export portable inline function map<T, U>(xs: list<T>, f: (T) => U): list<U> {
+    /// `f` of each element, in order: `map([1, 2], (x) -> x * 10)` is `[10, 20]`.
+    export portable inline function map<T, U>(xs: list<T>, f: Fn<T, U>): list<U> {
         return lists.map(f, xs);
     }
 
     /// The elements for which `keep` is true, in order.
-    export portable inline function filter<T>(xs: list<T>, keep: (T) => bool): list<T> {
+    export portable inline function filter<T>(xs: list<T>, keep: Fn<T, bool>): list<T> {
         return lists.filter(keep, xs);
     }
 
-    /// Combines the elements from the first: `reduce([1, 2, 3], 0, (sum, x) => sum + x)` is 6.
-    export portable inline function reduce<T, A>(xs: list<T>, start: A, f: (A, T) => A): A {
-        return lists.foldl((x, acc) => f(acc, x), start, xs);
+    /// Combines the elements from the first: `reduce([1, 2, 3], 0, (sum, x) -> sum + x)` is 6.
+    export portable inline function reduce<T, A>(xs: list<T>, start: A, f: Fn<A, T, A>): A {
+        return lists.foldl((x, acc) -> f(acc, x), start, xs);
     }
 
     /// Calls `f` with each element, in order.
-    export portable inline function each<T>(xs: list<T>, f: (T) => void) {
+    export portable inline function each<T>(xs: list<T>, f: Fn<T, void>) {
         lists.foreach(f, xs);
     }
 
     /// Whether `test` is true for some element (false for an empty list).
-    export portable inline function any<T>(xs: list<T>, test: (T) => bool): bool {
+    export portable inline function any<T>(xs: list<T>, test: Fn<T, bool>): bool {
         return lists.any(test, xs);
     }
 
     /// Whether `test` is true for every element (true for an empty list).
-    export portable inline function all<T>(xs: list<T>, test: (T) => bool): bool {
+    export portable inline function all<T>(xs: list<T>, test: Fn<T, bool>): bool {
         return lists.all(test, xs);
     }
 
     /// The first element for which `test` is true, or `#none`.
-    export portable function find<T>(xs: list<T>, test: (T) => bool): Option<T> {
+    export portable function find<T>(xs: list<T>, test: Fn<T, bool>): Option<T> {
         match (xs) {
             [] -> {
                 return #none;
@@ -114,9 +114,9 @@ module List {
 
     /// The elements in increasing order of `key(x)`; elements with equal keys
     /// keep their order: `sort_by(words, String.length)`.
-    export portable function sort_by<T, K>(xs: list<T>, key: (T) => K): list<T> {
-        const keyed = lists.keysort(1, lists.map((x) => (key(x), x), xs));
-        return lists.map((pair: (K, T)) => {
+    export portable function sort_by<T, K>(xs: list<T>, key: Fn<T, K>): list<T> {
+        const keyed = lists.keysort(1, lists.map((x) -> (key(x), x), xs));
+        return lists.map((pair: (K, T)) -> {
             const (_, x) = pair;
             return x;
         }, keyed);
@@ -137,9 +137,9 @@ module List {
         return reverse(pairs);
     }
 
-    /// The lists `f` gives for each element, joined: `flat_map([1, 2], (x) => [x, x])`
+    /// The lists `f` gives for each element, joined: `flat_map([1, 2], (x) -> [x, x])`
     /// is `[1, 1, 2, 2]`.
-    export portable inline function flat_map<T, U>(xs: list<T>, f: (T) => list<U>): list<U> {
+    export portable inline function flat_map<T, U>(xs: list<T>, f: Fn<T, list<U>>): list<U> {
         return lists.flatmap(f, xs);
     }
 

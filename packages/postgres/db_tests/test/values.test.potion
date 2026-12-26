@@ -103,11 +103,11 @@ module ValuesTest {
         const Ok(late) = App.Db.one<DateTime>(unchecked sql"select '2026-12-25 18:30:00.123999+03'::timestamptz") else {
             raise "no";
         };
-        assert Option.map(late, (t) => t.to_string()) == Ok("2026-12-25T15:30:00.123Z");
+        assert Option.map(late, (t) -> t.to_string()) == Ok("2026-12-25T15:30:00.123Z");
         const Ok(early) = App.Db.one<DateTime>(unchecked sql"select '1960-01-01 00:00:00.123999Z'::timestamptz") else {
             raise "no";
         };
-        assert Option.map(early, (t) => t.to_string()) == Ok("1960-01-01T00:00:00.123Z");
+        assert Option.map(early, (t) -> t.to_string()) == Ok("1960-01-01T00:00:00.123Z");
         assert const Error((#read, _)) = App.Db.one<DateTime>(unchecked sql"select 'infinity'::timestamptz as t");
         assert const Error((#read, _)) = App.Db.one<Date>(unchecked sql"select '-infinity'::date as d");
         assert const Error((#read, _)) = App.Db.one<Date>(unchecked sql"select '0044-03-15 BC'::date as d");
@@ -156,7 +156,7 @@ module ValuesTest {
         // after its length. The pool knows it is `bytes` from `extern sql`.
         const pair = bytes[i32(1), i32(1), "a", i32(2), "bc"];
         assert App.Db.run(sql"update places set extra = ${pair}, extras = ${[pair]}") == Ok(1);
-        assert App.Db.one<string>(unchecked sql"select extra::text || extras::text from places") == Ok(Ok("\"a\"=>\"bc\"{\"\\\"a\\\"=>\\\"bc\\\"\"}"));
+        assert App.Db.one<string>(unchecked sql"select extra::text || extras::text from places") == Ok(Ok("\"a\"->\"bc\"{\"\\\"a\\\"->\\\"bc\\\"\"}"));
         assert App.Db.one<Option<bytes>>(sql"select extra from places") == Ok(Ok(Ok(pair)));
         assert App.Db.one<Option<list<bytes>>>(sql"select extras from places") == Ok(Ok(Ok([pair])));
         // Arrays of arrays, and one whose first index is not 1.
@@ -198,7 +198,7 @@ module ValuesTest {
     test "no columns, and types Potion does not name" {
         db();
         assert App.Db.run(unchecked sql"select from generate_series(1, 3)") == Ok(3);
-        assert App.Db.run(unchecked sql"select pg_sleep(0), row(1, 'a'), '[1,2)'::int4range, 'a=>1'::text, now()::time, 1::money") == Ok(1);
+        assert App.Db.run(unchecked sql"select pg_sleep(0), row(1, 'a'), '[1,2)'::int4range, 'a->1'::text, now()::time, 1::money") == Ok(1);
         assert App.Db.one<string>(unchecked sql"select row(1, 'a')") == Ok(Ok("(1,a)"));
         assert App.Db.one<string>(unchecked sql"select localtimestamp - localtimestamp") == Ok(Ok("00:00:00"));
     }

@@ -1,0 +1,13 @@
+module Main {
+    type Page<T> = Page<T, int>;
+    type Page<T, Cursor> = (list<T>, Cursor);
+
+    function first(teas: list<string>): Page<string> -> (List.take(teas, 2), 2);
+
+    function first_by_name(teas: list<string>): Page<string, string> -> (List.take(teas, 2), List.nth(teas, 2) ?? "");
+
+    export function main(): (Page<string>, Page<string, string>) {
+        const teas = ["black", "green", "white"];
+        return (first(teas), first_by_name(teas));
+    }
+}

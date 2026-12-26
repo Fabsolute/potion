@@ -26,7 +26,7 @@ extern module records {
     unchecked function get_module(record: unknown): atom;
 }
 extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
 }
@@ -147,8 +147,8 @@ module "Potion.db@" {
         return Ok(result.count);
     }
 
-    export function transaction(db: atom, name: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
-        return erlang.call_transaction(db, #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> => inside(name, conn, work)]);
+    export function transaction(db: atom, name: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
+        return erlang.call_transaction(db, #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> -> inside(name, conn, work)]);
     }
 
     // The connection queries on `name` go through: the transaction's, in
@@ -162,10 +162,10 @@ module "Potion.db@" {
 
     // Runs `work` with the transaction's connection kept for `name`, and
     // puts back what was there before (a transaction it is inside).
-    function inside(name: unknown, conn: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    function inside(name: unknown, conn: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         const key = (#"$potion_tx", name);
         const before = erlang.put(key, conn);
-        const result = Erl.attempt(() => work(name));
+        const result = Erl.attempt(() -> work(name));
         match (before) {
             #undefined -> erlang.erase(key),
             _ -> erlang.put(key, before),
@@ -399,7 +399,7 @@ module "Potion.dbmigrate@" {
             }
         }
         for (const gone in Map.keys(applied)) {
-            if (!List.any(files, (f) => name_of(f) == gone)) {
+            if (!List.any(files, (f) -> name_of(f) == gone)) {
                 IO.println("note: ${gone} was applied to `${label}` and is no longer in the schema");
             }
         }
@@ -412,7 +412,7 @@ module "Potion.dbmigrate@" {
     // whether this run applied it.
     function call_transaction(db: atom, name: atom, file: (string, string, list<(int, string)>)): Result<bool, string> {
         const (file_name, _, statements) = file;
-        const result = erlang.call_transaction(db, #migration_transaction, [name, (conn: unknown): Result<unknown, unknown> => {
+        const result = erlang.call_transaction(db, #migration_transaction, [name, (conn: unknown): Result<unknown, unknown> -> {
             done(query(db, conn, "lock table potion_migrations in exclusive mode", []), "locking potion_migrations")?;
             const found = must(query(db, conn, "select checksum from potion_migrations where name = $1", [file_name]), "reading potion_migrations")?;
             if (const [row, ..._] = found.rows) {

@@ -37,7 +37,7 @@ struct Digits(): Bag<int> {
 
 module Interfaces {
     // Any shape: the call finds the struct's own function.
-    function total(shapes: list<Shape>): float -> List.reduce(shapes, 0.0, (sum, s) => sum + s.area());
+    function total(shapes: list<Shape>): float -> List.reduce(shapes, 0.0, (sum, s) -> sum + s.area());
 
     // A `match` on a shape picks structs, and needs `_`.
     function corners(s: Shape): int;

@@ -63,11 +63,13 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
         signature(text(m.span), m.span, false)
     };
     let mut items = Vec::new();
-    for t in m.types.iter().filter(|t| t.export) {
+    for (i, t) in m.types.iter().enumerate().filter(|(_, t)| t.export) {
+        // (Links by name lead to the first of several of one name.)
+        let first = !m.types[..i].iter().any(|e| e.export && e.name == t.name);
         items.push((t.span, Item {
             name: t.name.clone(),
             kind: "type",
-            anchor: format!("type.{}", t.name),
+            anchor: if first { format!("type.{}", t.name) } else { format!("type.{}.{}", t.name, t.params.len()) },
             signature: signature(text(t.span), t.span, false),
             doc: m.doc(t.span),
         }));

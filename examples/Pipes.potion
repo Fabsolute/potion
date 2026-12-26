@@ -1,7 +1,7 @@
 // The pipe `|>`: `x |> f(a)` is `f(x, a)`, so a chain of calls reads in
 // the order it runs.
 extern module lists {
-    function map(f: (int) => int, xs: list<int>): list<int>;
+    function map(f: Fn<int, int>, xs: list<int>): list<int>;
 }
 
 module Pipes {
@@ -12,7 +12,7 @@ module Pipes {
     // The value on the left becomes the first argument of the call.
     export function big_prices(prices: list<int>): string {
         return prices
-            |> List.filter((p) => p > 100)
+            |> List.filter((p) -> p > 100)
             |> List.map(Int.to_string)
             |> String.join(", ");
     }
@@ -32,8 +32,8 @@ module Pipes {
     // inside another pipe. Its body reaches as far right as any lambda's,
     // so the last `|>` here belongs to it.
     export function named(total: int, prices: list<int>): (int, list<int>) {
-        const squared = total + 1 |> (t) => t * t;
-        const above = total |> (limit) => prices |> List.filter((p) => p > limit) |> List.reverse();
+        const squared = total + 1 |> (t) -> t * t;
+        const above = total |> (limit) -> prices |> List.filter((p) -> p > limit) |> List.reverse();
         return (squared, above);
     }
 
@@ -43,7 +43,7 @@ module Pipes {
             |> List.unique()
             |> List.sort_by(String.length)
             |> List.take(2)
-            |> (top) => List.zip(List.map(top, String.length), top);
+            |> (top) -> List.zip(List.map(top, String.length), top);
     }
 
     // `|>` binds looser than `+` and tighter than comparisons.

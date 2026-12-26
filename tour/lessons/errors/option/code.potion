@@ -2,7 +2,7 @@ module Main {
     export function main(): (Option<int>, Option<int>, int, string) {
         const numbers = [4, 8, 15];
         const none: list<int> = [];
-        const found = match (List.find(numbers, (n) => n > 5)) {
+        const found = match (List.find(numbers, (n) -> n > 5)) {
             Ok(n) -> "found ${n}",
             #none -> "nothing",
         };

@@ -15,7 +15,7 @@ struct Form(fields: map<string, list<string>> = {}, errors: map<string, string> 
             return Form(errors: {"": "the form was not sent as application/x-www-form-urlencoded"});
         };
         return match (uri_string.dissect_query(req.body)) {
-            pairs: list<(string, string | #true)> -> Form(fields: collected(pairs, {}) |> Map.map((texts) => List.reverse(texts))),
+            pairs: list<(string, string | #true)> -> Form(fields: collected(pairs, {}) |> Map.map((texts) -> List.reverse(texts))),
             _ -> Form(errors: {"": "the form could not be read"}),
         };
     }

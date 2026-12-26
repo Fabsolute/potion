@@ -504,7 +504,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
-        // `(..., Request) => Reply`: any number of parameters.
+        // `Fn<..., Request, Reply>`: any number of parameters.
         Type::Fn(ps, ret) if ps.contains(&Type::Rest) => format!("{{type,{l},'fun',[{{type,{l},any}},{}]}}", type_spec(l, ret)),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();

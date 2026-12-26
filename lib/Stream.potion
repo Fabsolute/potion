@@ -2,10 +2,10 @@
 // stream of the rest)`. (Rust code of pure functions has the same: see
 // `stream_step` in src/rusttypes.rs.)
 extern module erlang as Wrap {
-    unchecked function element<T>(n: int, box: (() => Stream.Step<T>,)): stream<T>;
+    unchecked function element<T>(n: int, box: (Fn<Stream.Step<T>>,)): stream<T>;
 }
 extern module erlang as Unwrap {
-    unchecked function element<T>(n: int, box: (stream<T>,)): () => Stream.Step<T>;
+    unchecked function element<T>(n: int, box: (stream<T>,)): Fn<Stream.Step<T>>;
 }
 extern module erlang {
     unchecked function error(reason: #badarg): void;
@@ -17,7 +17,7 @@ extern module erlang {
 /// makes each element when it is asked for, and running it again makes
 /// them all again. The stream comes first, so the functions chain with `|>`:
 ///
-///     Stream.iterate(1, (n) => n * 2) |> Stream.take(10) |> Stream.to_list()
+///     Stream.iterate(1, (n) -> n * 2) |> Stream.take(10) |> Stream.to_list()
 ///
 /// An error in a function given to a stream is raised where the stream
 /// runs, not where it was built. A stream that never ends never ends
@@ -27,11 +27,11 @@ module Stream {
     /// What a stream gives when asked for its next element.
     type Step<T> = #done | (T, stream<T>);
 
-    portable inline function wrap<T>(next: () => Step<T>): stream<T> -> Wrap.element(1, (next,));
+    portable inline function wrap<T>(next: Fn<Step<T>>): stream<T> -> Wrap.element(1, (next,));
 
     portable inline function next<T>(s: stream<T>): Step<T> -> run(Unwrap.element(1, (s,)));
 
-    portable inline function run<T>(next: () => Step<T>): Step<T> -> next();
+    portable inline function run<T>(next: Fn<Step<T>>): Step<T> -> next();
 
     /// The end, after `last` (which says the type).
     portable function ended<T>(last: T): Step<T> -> #done;
@@ -39,69 +39,69 @@ module Stream {
     // ---- Making a stream ----
 
     /// The elements of `xs`, in order.
-    export portable function from<T>(xs: list<T>): stream<T> -> wrap(() => listed(xs));
+    export portable function from<T>(xs: list<T>): stream<T> -> wrap(() -> listed(xs));
 
     portable function listed<T>(xs: list<T>): Step<T> {
         return match (xs) {
             [] -> #done,
-            [x, ...rest] -> (x, wrap(() => listed(rest))),
+            [x, ...rest] -> (x, wrap(() -> listed(rest))),
         };
     }
 
     /// The numbers from `from` to `to`, both included; none if `to < from`.
-    export portable function range(from: int, to: int): stream<int> -> wrap(() => counted(from, to));
+    export portable function range(from: int, to: int): stream<int> -> wrap(() -> counted(from, to));
 
     portable function counted(i: int, to: int): Step<int> {
         if (i > to) {
             return #done;
         }
-        return (i, wrap(() => counted(i + 1, to)));
+        return (i, wrap(() -> counted(i + 1, to)));
     }
 
     /// `start`, `next(start)`, `next(next(start))`, ... without end.
-    export portable function iterate<T>(start: T, next: (T) => T): stream<T> -> wrap(() => iterated(start, next));
+    export portable function iterate<T>(start: T, next: Fn<T, T>): stream<T> -> wrap(() -> iterated(start, next));
 
-    portable function iterated<T>(x: T, next: (T) => T): Step<T> -> (x, wrap(() => iterated(next(x), next)));
+    portable function iterated<T>(x: T, next: Fn<T, T>): Step<T> -> (x, wrap(() -> iterated(next(x), next)));
 
     /// The elements `step` gives from a state: `Ok((element, next
     /// state))`, or `#none` to end.
-    export portable function unfold<S, T>(start: S, step: (S) => Option<(T, S)>): stream<T> -> wrap(() => unfolded(start, step));
+    export portable function unfold<S, T>(start: S, step: Fn<S, Option<(T, S)>>): stream<T> -> wrap(() -> unfolded(start, step));
 
-    portable function unfolded<S, T>(state: S, step: (S) => Option<(T, S)>): Step<T> {
+    portable function unfolded<S, T>(state: S, step: Fn<S, Option<(T, S)>>): Step<T> {
         return match (step(state)) {
             #none -> #done,
-            Ok((x, after)) -> (x, wrap(() => unfolded(after, step))),
+            Ok((x, after)) -> (x, wrap(() -> unfolded(after, step))),
         };
     }
 
     // ---- New streams from a stream (they run nothing themselves) ----
 
     /// `f` of each element.
-    export portable function map<T, U>(s: stream<T>, f: (T) => U): stream<U> -> wrap(() => mapped(next(s), f));
+    export portable function map<T, U>(s: stream<T>, f: Fn<T, U>): stream<U> -> wrap(() -> mapped(next(s), f));
 
-    portable function mapped<T, U>(step: Step<T>, f: (T) => U): Step<U> {
+    portable function mapped<T, U>(step: Step<T>, f: Fn<T, U>): Step<U> {
         return match (step) {
             #done -> #done,
-            (x, rest) -> (f(x), wrap(() => mapped(next(rest), f))),
+            (x, rest) -> (f(x), wrap(() -> mapped(next(rest), f))),
         };
     }
 
     /// The elements `keep` gives `true` for.
-    export portable function filter<T>(s: stream<T>, keep: (T) => bool): stream<T> -> wrap(() => kept(next(s), keep));
+    export portable function filter<T>(s: stream<T>, keep: Fn<T, bool>): stream<T> -> wrap(() -> kept(next(s), keep));
 
-    portable function kept<T>(step: Step<T>, keep: (T) => bool): Step<T> {
+    portable function kept<T>(step: Step<T>, keep: Fn<T, bool>): Step<T> {
         const (x, rest) = step else {
             return #done;
         };
         if (keep(x)) {
-            return (x, wrap(() => kept(next(rest), keep)));
+            return (x, wrap(() -> kept(next(rest), keep)));
         }
         return kept(next(rest), keep);
     }
 
     /// The first `n` elements (all of them if there are fewer, none if
     /// `n <= 0`). It never asks for element `n + 1`.
-    export portable function take<T>(s: stream<T>, n: int): stream<T> -> wrap(() => started(s, n));
+    export portable function take<T>(s: stream<T>, n: int): stream<T> -> wrap(() -> started(s, n));
 
     portable function started<T>(s: stream<T>, n: int): Step<T> {
         if (n <= 0) {
@@ -113,13 +113,13 @@ module Stream {
     portable function taken<T>(step: Step<T>, n: int): Step<T> {
         return match (step) {
             #done -> #done,
-            (x, _) if n == 1 -> (x, wrap(() => ended(x))),
-            (x, rest) -> (x, wrap(() => taken(next(rest), n - 1))),
+            (x, _) if n == 1 -> (x, wrap(() -> ended(x))),
+            (x, rest) -> (x, wrap(() -> taken(next(rest), n - 1))),
         };
     }
 
     /// The elements after the first `n` (all of them if `n <= 0`).
-    export portable function drop<T>(s: stream<T>, n: int): stream<T> -> wrap(() => dropped(next(s), n));
+    export portable function drop<T>(s: stream<T>, n: int): stream<T> -> wrap(() -> dropped(next(s), n));
 
     portable function dropped<T>(step: Step<T>, n: int): Step<T> {
         if (n <= 0) {
@@ -132,22 +132,22 @@ module Stream {
     }
 
     /// The elements up to the first that `test` gives `false` for.
-    export portable function take_while<T>(s: stream<T>, test: (T) => bool): stream<T> -> wrap(() => taken_while(next(s), test));
+    export portable function take_while<T>(s: stream<T>, test: Fn<T, bool>): stream<T> -> wrap(() -> taken_while(next(s), test));
 
-    portable function taken_while<T>(step: Step<T>, test: (T) => bool): Step<T> {
+    portable function taken_while<T>(step: Step<T>, test: Fn<T, bool>): Step<T> {
         const (x, rest) = step else {
             return #done;
         };
         if (test(x)) {
-            return (x, wrap(() => taken_while(next(rest), test)));
+            return (x, wrap(() -> taken_while(next(rest), test)));
         }
         return #done;
     }
 
     /// The elements from the first that `test` gives `false` for on.
-    export portable function drop_while<T>(s: stream<T>, test: (T) => bool): stream<T> -> wrap(() => dropped_while(next(s), test));
+    export portable function drop_while<T>(s: stream<T>, test: Fn<T, bool>): stream<T> -> wrap(() -> dropped_while(next(s), test));
 
-    portable function dropped_while<T>(step: Step<T>, test: (T) => bool): Step<T> {
+    portable function dropped_while<T>(step: Step<T>, test: Fn<T, bool>): Step<T> {
         const (x, rest) = step else {
             return #done;
         };
@@ -158,31 +158,31 @@ module Stream {
     }
 
     /// The elements of the lists `f` gives for each element, in order.
-    export portable function flat_map<T, U>(s: stream<T>, f: (T) => list<U>): stream<U> -> wrap(() => flat_mapped(next(s), f));
+    export portable function flat_map<T, U>(s: stream<T>, f: Fn<T, list<U>>): stream<U> -> wrap(() -> flat_mapped(next(s), f));
 
-    portable function flat_mapped<T, U>(step: Step<T>, f: (T) => list<U>): Step<U> {
+    portable function flat_mapped<T, U>(step: Step<T>, f: Fn<T, list<U>>): Step<U> {
         return match (step) {
             #done -> #done,
             (x, rest) -> spread(f(x), rest, f),
         };
     }
 
-    portable function spread<T, U>(ys: list<U>, rest: stream<T>, f: (T) => list<U>): Step<U> {
+    portable function spread<T, U>(ys: list<U>, rest: stream<T>, f: Fn<T, list<U>>): Step<U> {
         return match (ys) {
             [] -> flat_mapped(next(rest), f),
-            [y, ...more] -> (y, wrap(() => spread(more, rest, f))),
+            [y, ...more] -> (y, wrap(() -> spread(more, rest, f))),
         };
     }
 
     /// Pairs of the elements of `a` and `b`, in order, until either ends.
-    export portable function zip<A, B>(a: stream<A>, b: stream<B>): stream<(A, B)> -> wrap(() => zipped(next(a), b));
+    export portable function zip<A, B>(a: stream<A>, b: stream<B>): stream<(A, B)> -> wrap(() -> zipped(next(a), b));
 
     portable function zipped<A, B>(step: Step<A>, b: stream<B>): Step<(A, B)> {
         return match (step) {
             #done -> #done,
             (x, rest) -> match (next(b)) {
                 #done -> #done,
-                (y, more) -> ((x, y), wrap(() => zipped(next(rest), more))),
+                (y, more) -> ((x, y), wrap(() -> zipped(next(rest), more))),
             },
         };
     }
@@ -193,7 +193,7 @@ module Stream {
         if (n < 1) {
             erlang.error(#badarg);
         }
-        return wrap(() => chunked(next(s), n));
+        return wrap(() -> chunked(next(s), n));
     }
 
     portable function chunked<T>(step: Step<T>, n: int): Step<list<T>> -> gathered(step, n, n, []);
@@ -203,8 +203,8 @@ module Stream {
     portable function gathered<T>(step: Step<T>, n: int, left: int, got: list<T>): Step<list<T>> {
         return match (step) {
             #done if got == [] -> #done,
-            #done -> (List.reverse(got), wrap(() => ended(got))),
-            (x, rest) if left == 1 -> (List.reverse([x, ...got]), wrap(() => chunked(next(rest), n))),
+            #done -> (List.reverse(got), wrap(() -> ended(got))),
+            (x, rest) if left == 1 -> (List.reverse([x, ...got]), wrap(() -> chunked(next(rest), n))),
             (x, rest) -> gathered(next(rest), n, left - 1, [x, ...got]),
         };
     }
@@ -222,9 +222,9 @@ module Stream {
     }
 
     /// `f(... f(f(start, e1), e2) ..., en)`.
-    export portable function reduce<T, A>(s: stream<T>, start: A, f: (A, T) => A): A -> reduced(next(s), start, f);
+    export portable function reduce<T, A>(s: stream<T>, start: A, f: Fn<A, T, A>): A -> reduced(next(s), start, f);
 
-    portable function reduced<T, A>(step: Step<T>, acc: A, f: (A, T) => A): A {
+    portable function reduced<T, A>(step: Step<T>, acc: A, f: Fn<A, T, A>): A {
         return match (step) {
             #done -> acc,
             (x, rest) -> reduced(next(rest), f(acc, x), f),
@@ -232,7 +232,7 @@ module Stream {
     }
 
     /// Calls `f` with each element, in order.
-    export portable function each<T>(s: stream<T>, f: (T) => void) {
+    export portable function each<T>(s: stream<T>, f: Fn<T, void>) {
         let step = next(s);
         while (true) {
             const (x, rest) = step else {
@@ -252,9 +252,9 @@ module Stream {
     }
 
     /// The first element `test` gives `true` for, or `#none`.
-    export portable function find<T>(s: stream<T>, test: (T) => bool): Option<T> -> found(next(s), test);
+    export portable function find<T>(s: stream<T>, test: Fn<T, bool>): Option<T> -> found(next(s), test);
 
-    portable function found<T>(step: Step<T>, test: (T) => bool): Option<T> {
+    portable function found<T>(step: Step<T>, test: Fn<T, bool>): Option<T> {
         const (x, rest) = step else {
             return #none;
         };

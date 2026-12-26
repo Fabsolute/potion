@@ -104,7 +104,7 @@ timeout, a lost connection.
 ## Transactions
 
 ```potion
-App.Db.transaction((tx): Result<int, SqlError> => {
+App.Db.transaction((tx): Result<int, SqlError> -> {
     tx.run(sql"update accounts set balance = balance - ${n} where id = ${from}")?;
     return tx.run(sql"update accounts set balance = balance + ${n} where id = ${to}");
 });

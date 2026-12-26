@@ -10,7 +10,7 @@ module Schedule {
 
     // The days from `first` to `last`, as "month/day".
     export function days(first: Day, last: Day): list<string> {
-        return List.map(Enum.days(ExDate.range(first, last)), (d) => "${d.month}/${d.day}");
+        return List.map(Enum.days(ExDate.range(first, last)), (d) -> "${d.month}/${d.day}");
     }
 
     export function third(range: DateRange): int {

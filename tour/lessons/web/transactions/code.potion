@@ -6,7 +6,7 @@ module Main {
     type Moved = Result<int, SqlError | string>;
 
     function move(from: int, to: int, amount: int): Moved {
-        return App.Db.transaction((tx): Moved => {
+        return App.Db.transaction((tx): Moved -> {
             tx.run(sql"update accounts set money = money - ${amount} where id = ${from}")?;
             const found = tx.run(sql"update accounts set money = money + ${amount} where id = ${to}")?;
             if (found == 0) {
@@ -46,7 +46,7 @@ extern server Database(): SqlDatabase {
         return Ok(SqlRows([], [], changed));
     }
 
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         IO.println("begin");
         const result = work(connection);
         IO.println(match (result) {

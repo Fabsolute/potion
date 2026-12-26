@@ -113,9 +113,9 @@ a route is exported; the compiler checks that it fits the route: its
   message}`.
 - `Http.Reply = Response | (#error, HttpError)`: what a handler gives. A
   `Result<T, HttpError>` fits it, so `?` on one returns its error.
-- `Http.Handler = (Request) => Http.Reply`: a router, or any function.
+- `Http.Handler = Fn<Request, Http.Reply>`: a router, or any function.
 - `Route(method, path)`: what `@Http.get(path)` and the others give;
-  `annotations<Route, (..., Request) => Http.Reply>(controller)` reads a
+  `annotations<Route, Fn<..., Request, Http.Reply>>(controller)` reads a
   controller's routes, as `Router.of` does.
 
 ## Helpers

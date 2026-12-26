@@ -40,7 +40,7 @@ module Conditional {
 
     // In a lambda's body, and in `${...}`.
     export function labels(xs: list<int>): list<string> {
-        return List.map(xs, (x) => "${x} is ${x % 2 == 0 ? "even" : "odd"}");
+        return List.map(xs, (x) -> "${x} is ${x % 2 == 0 ? "even" : "odd"}");
     }
 
     // Pure functions can use it too.

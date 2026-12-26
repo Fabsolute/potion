@@ -134,7 +134,7 @@ module C {
 
     export function called(xs: list<int>): list<(int, int)> {
         let t: list<(int, int)> = [];
-        for (const x in xs, y in List.map(xs, (z) => z * x)) {
+        for (const x in xs, y in List.map(xs, (z) -> z * x)) {
             if (y == 6) {
                 break;
             }
@@ -145,7 +145,7 @@ module C {
 
     export function stream(n: int): int {
         let t = 0;
-        for (const x in Stream.iterate(1, (x) => x * 2)) {
+        for (const x in Stream.iterate(1, (x) -> x * 2)) {
             if (x > n) {
                 break;
             }
@@ -357,7 +357,7 @@ module C {
     }
 
     export function lam(xs: list<int>, k: int): list<int> {
-        return List.map(xs, (x) => {
+        return List.map(xs, (x) -> {
             let t = k;
             for (const y in xs) {
                 if (y > x) {

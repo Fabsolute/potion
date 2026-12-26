@@ -1,4 +1,4 @@
-struct Command(name: string, run: (..., string) => string);
+struct Command(name: string, run: Fn<..., string, string>);
 
 module Main {
     function repeat(times: int, text: string): string {
@@ -9,7 +9,7 @@ module Main {
         const commands = [
             Command("shout", String.upper),
             Command("repeat", repeat),
-            Command("wrap", (left: string, right: string, text: string) => "${left}${text}${right}"),
+            Command("wrap", (left: string, right: string, text: string) -> "${left}${text}${right}"),
         ];
         const inputs: list<list<unknown>> = [["tea"], [3, "tea"], ["<", ">", "tea"]];
         return [(c, input) in List.zip(commands, inputs) -> "${c.name}: ${erlang.apply(c.run, input)}"];
@@ -18,5 +18,5 @@ module Main {
 
 // file: externs.potion
 extern module erlang {
-    export function apply(f: (...) => unknown, args: list<unknown>): string;
+    export function apply(f: Fn<..., unknown>, args: list<unknown>): string;
 }

@@ -45,14 +45,14 @@ extern server Canned(): SqlDatabase {
 
     // `potion migrate` runs each file in this one: a package drops its time
     // limit here (without it, `transaction` is used).
-    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    export function migration_transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         IO.println("  (a migration: no time limit)");
         return transaction(connection, work);
     }
 
     // Runs `work` in a transaction: `Ok` commits, an `Error` or a raise
     // rolls back.
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         IO.println("  begin");
         const result = work(connection);
         IO.println(match (result) {
@@ -93,7 +93,7 @@ module Accounts {
     /// Both statements or neither: the order is placed and the customer
     /// moved to `pro`, in a transaction.
     export function upgrade(user: int, total: int): Result<int, SqlError | string> {
-        return App.Db.transaction((tx): Result<int, SqlError | string> => {
+        return App.Db.transaction((tx): Result<int, SqlError | string> -> {
             const moved = tx.run(sql"update users set tier = 'pro' where id = ${user}")?;
             if (moved == 0) {
                 return Error("no such customer");

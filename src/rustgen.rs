@@ -2152,7 +2152,7 @@ fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
             ps.iter().zip(qs).for_each(|(x, y)| unify(x, y, out));
             unify(r, s, out);
         }
-        (Type::Rec(n, a), Type::Rec(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
+        (Type::Rec(n, a), Type::Rec(m, b)) if n == m && a.len() == b.len() => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::Union(ws), _) => {
             // Each member of the value against the member of its shape.
             for g in crate::rusttypes::members(got) {

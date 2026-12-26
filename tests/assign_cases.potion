@@ -60,7 +60,7 @@ module A {
     }
     export function lam(): (int, int) {
         let n = 1;
-        const f = () => n as const;
+        const f = () -> n as const;
         n = 10;
         return (f(), n);
     }
@@ -74,7 +74,7 @@ module A {
     // an inner block.
     export function hide(r: Option<int>, c: bool): (int, int) {
         const x = 1;
-        const h = (x: int) => {
+        const h = (x: int) -> {
             if (c) { }
             return x;
         };

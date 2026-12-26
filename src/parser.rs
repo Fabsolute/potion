@@ -22,7 +22,7 @@
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
 //!           | "map" "<" type "," type ">" | "(" type "," (type ("," type)* ","?)? ")"
 //!           | ":" IDENT | type "|" type | path ("<" type ("," type)* ">")?   (atom literal, union, named; `Shop.Price`)
-//!           | "(" (type ("," type)*)? ")" "=>" type      (function type; `((int) => int) | #none` groups)
+//!           | "(" (type ("," type)*)? ")" "->" type      (function type, the same as `Fn<...>`; `((int) -> int) | #none` groups)
 //! block    := "{" stmt* "}"
 //! stmt     := "let" IDENT (":" type)? "=" expr ";"
 //!           | "let" pattern "=" expr ";"
@@ -47,10 +47,10 @@
 //! entry    := key ":" expr | IDENT | "..." expr     (`{tea}` is `{tea: tea}`; `...m` copies m, later wins)
 //! key      := IDENT (an atom) | literal | "[" expr "]"
 //! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[#tea]`)
-//! lambda   := (IDENT | "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)?) "=>" (block | expr)   (a primary)
+//! lambda   := (IDENT | "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)?) "->" (block | expr)   (a primary)
 //! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
 //! expr     := precedence climbing over || && == != < <= > >= |> + - * / % and unary - !
-//! pipe     := expr "|>" (call "?"? | lambda)   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; `x |> (v) => e`; between `+` and comparisons)
+//! pipe     := expr "|>" (call "?"? | lambda)   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; `x |> v -> e`; between `+` and comparisons)
 //! ```
 
 use crate::ast::*;
@@ -646,6 +646,14 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
     }
     let required = defaults.iter().position(Option::is_some).unwrap_or(params.len());
     let count = if required == params.len() { params.len().to_string() } else { format!("{required} to {}", params.len()) };
+    format!("`{name}` takes {count} type argument(s): `{}`", form(name, params, defaults))
+}
+
+/// `Response<T, E = string>`, as a declaration has it.
+fn form(name: &str, params: &[String], defaults: &[Option<Type>]) -> String {
+    if params.is_empty() {
+        return name.to_string();
+    }
     let shown: Vec<String> = params
         .iter()
         .zip(defaults.iter().map(Some).chain(std::iter::repeat(None)))
@@ -654,7 +662,67 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
             None => p.clone(),
         })
         .collect();
-    format!("`{name}` takes {count} type argument(s): `{name}<{}>`", shown.join(", "))
+    format!("{name}<{}>", shown.join(", "))
+}
+
+/// The type `name` for this many type arguments, or any of that name when
+/// none takes so many.
+pub fn type_named<'a>(decls: &'a [TypeDecl], name: &str, args: usize) -> Option<&'a TypeDecl> {
+    decls.iter().find(|d| d.name == name && d.takes().contains(&args)).or_else(|| decls.iter().find(|d| d.name == name))
+}
+
+/// `d` and an earlier `type` of its name both take `args` type arguments.
+pub fn defined_twice(d: &TypeDecl, args: Option<usize>) -> String {
+    match args {
+        Some(1) => format!("type `{}` with 1 type argument is defined twice", d.name),
+        Some(n) if n > 1 => format!("type `{}` with {n} type arguments is defined twice", d.name),
+        _ => format!("type `{}` is defined twice", d.name),
+    }
+}
+
+/// The type `shown`, declared as `forms`, given `args`: a number none of
+/// them takes.
+pub fn wrong_arity(forms: &[TypeDecl], shown: &str, args: &[Type]) -> String {
+    if let [d] = forms {
+        return arity_error(shown, &d.params, &d.defaults);
+    }
+    if !(shown.rsplit('.').next() == Some("Fn") && forms.iter().all(|d| matches!(d.ty, Type::Fn(..)))) {
+        let mut forms: Vec<&TypeDecl> = forms.iter().collect();
+        forms.sort_by_key(|d| d.params.len());
+        let list: Vec<String> = forms.iter().map(|d| format!("`{}`", form(shown, &d.params, &d.defaults))).collect();
+        return match args.len() {
+            0 => format!("`{shown}` needs type arguments: there is {}", list.join(", ")),
+            n => format!("`{shown}` does not take {n} type argument{}: there is {}", if n == 1 { "" } else { "s" }, list.join(", ")),
+        };
+    }
+    if let Some((ret, params)) = args.split_last() {
+        let f = Type::Fn(params.to_vec(), Box::new(ret.clone()));
+        return format!(
+            "`{shown}` takes at most {} parameters: give this function type a name of its own, as in `type Handler = {};`",
+            forms.iter().map(|e| e.params.len()).max().unwrap_or(1) - 1,
+            f.arrow_text()
+        );
+    }
+    let forms: Vec<String> = forms.iter().map(|e| format!("`{shown}<{}>`", e.params.join(", "))).collect();
+    format!("`{shown}` needs the types of the function's parameters and, last, of its result: {}", forms.join(", "))
+}
+
+/// The arguments of a type that is a function type of its parameters
+/// (`Fn<In, Out>`): `void` and `...` only have a place on one side.
+pub fn check_fn_arguments(d: &TypeDecl, args: &[Type]) -> std::result::Result<(), String> {
+    let Type::Fn(ps, r) = &d.ty else { return Ok(()) };
+    let given = |t: &Type, wrong: &Type| match t {
+        Type::Named(n, a) if a.is_empty() => d.params.iter().position(|p| p == n).is_some_and(|i| args[i] == *wrong),
+        Type::Var(n) => d.params.iter().position(|p| p == n).is_some_and(|i| args[i] == *wrong),
+        _ => false,
+    };
+    if ps.iter().any(|p| given(p, &Type::Void)) {
+        return Err("a function cannot take a `void` parameter".to_string());
+    }
+    if given(r, &Type::Rest) {
+        return Err("`...` stands for parameters of a function type, as in `Fn<..., Request, Reply>`: its last type is the result".to_string());
+    }
+    Ok(())
 }
 
 /// `-> value;` as a body: `return value;`, or the value as a statement in a
@@ -686,7 +754,7 @@ fn equal_in(p: &Pattern) -> Option<Span> {
 pub fn unknown_type(name: &str) -> String {
     format!(
         "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-         (T1, T2, ...), #atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, \
+         (T1, T2, ...), #atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, Fn<In, Out>, \
          Topic<K, M>, names declared with `type Name = ...;` in this module, \
          structs, and `Module.Name` for a type another module exports){}",
         // Outside a `potion.toml` project, another file's struct or server
@@ -728,14 +796,17 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
             return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
         }
-        if decls[..i].iter().any(|e| e.name == d.name) {
-            return Err(CompileError::new(format!("type `{}` is defined twice", d.name), d.span));
+        // Several of one name are told apart by their numbers of type
+        // arguments (a native type is one).
+        if let Some(e) = decls[..i].iter().find(|e| e.name == d.name && (e.native || d.native || d.clash(e).is_some())) {
+            return Err(CompileError::new(defined_twice(d, d.clash(e)), d.span));
         }
     }
     // The `lib` modules' exported types (`Result`, `Option`) exist in every
     // module, unless it defines its own.
+    let own = decls.len();
     for d in prelude {
-        if !decls.iter().any(|e| e.name == d.name) {
+        if !decls[..own].iter().any(|e| e.name == d.name) {
             decls.push(d.clone());
         }
     }
@@ -752,7 +823,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             // Another module's type: resolved once the modules are known.
             return Ok(Type::Named(name.to_string(), args));
         }
-        let Some(d) = decls.iter().find(|d| d.name == name) else {
+        let Some(d) = type_named(decls, name, args.len()) else {
             if name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 // Maybe a struct: resolved once the modules are known.
                 return Ok(Type::Named(name.to_string(), args));
@@ -779,17 +850,18 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             }
         }
         if d.params.len() != args.len() {
-            return Err(arity_error(name, &d.params, &d.defaults));
+            return Err(wrong_arity(&decls.iter().filter(|e| e.name == name).cloned().collect::<Vec<_>>(), name, &args));
         }
+        check_fn_arguments(d, &args)?;
         let full = format!("{me}.{name}");
-        if let Some((_, first)) = stack.iter().find(|(s, _)| *s == full) {
+        if let Some((_, first)) = stack.iter().find(|(s, a)| *s == full && a.len() == args.len()) {
             // It refers to itself: kept by name. Only with the arguments it
             // was reached with (its own parameters, in its definition).
             if *first != args {
                 let first: Vec<String> = first.iter().map(|t| t.to_string()).collect();
                 return Err(format!("`{name}` must refer to itself as `{name}<{}>`", first.join(", ")));
             }
-            mark_recursive(&full);
+            mark_recursive(&full, args.len());
             return Ok(Type::Rec(full, args));
         }
         // In the definition, its own parameters stand for the arguments.
@@ -806,13 +878,13 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             t
         };
         let t = body(&args, stack)?;
-        if !take_mark(&full) {
+        if !take_mark(&full, args.len()) {
             return Ok(t);
         }
         // A recursive type: its definition, with its own parameters.
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
         let def = if own == args { t } else { body(&own, stack)? };
-        take_mark(&full);
+        take_mark(&full, args.len());
         finish_recursive(&full, d.params.clone(), def)?;
         Ok(Type::Rec(full, args))
     }
@@ -1058,6 +1130,13 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
 }
 
 struct Parser {
+    /// Bracket depth before each token.
+    depths: Vec<u32>,
+    /// At this depth an `->` belongs to what is around the expression (a
+    /// guard, a filter, a source, `after`), so no lambda starts there.
+    no_lambda: Option<u32>,
+    /// The same for a type: a `->` after it starts a body.
+    no_fn_type: Option<u32>,
     tokens: Vec<Token>,
     pos: usize,
     /// Inside a `server`: `call`, `cast` and `receive(` start handlers.
@@ -1143,7 +1222,21 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        let mut depth = 0u32;
+        let depths = tokens
+            .iter()
+            .map(|t| {
+                if matches!(t.tok, Tok::RParen | Tok::RBracket | Tok::RBrace) {
+                    depth = depth.saturating_sub(1);
+                }
+                let d = depth;
+                if matches!(t.tok, Tok::LParen | Tok::LBracket | Tok::LBrace) {
+                    depth += 1;
+                }
+                d
+            })
+            .collect();
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1158,6 +1251,7 @@ impl Parser {
         self.tokens[self.pos].tok = Tok::Ident(base);
         for _ in 0..extra {
             self.tokens.insert(self.pos + 1, Token { tok: Tok::Question, span: q, doc: None });
+            self.depths.insert(self.pos + 1, self.depths[self.pos]);
         }
         let at = self.pos;
         let memo = std::mem::take(&mut self.cond_memo);
@@ -1346,7 +1440,7 @@ impl Parser {
                 if let Some(p) = params.iter().find(|p| p.default.is_some()) {
                     return Err(CompileError::new("the parameters of a SQL function have no defaults here: declare it once for each number of arguments it takes", p.span));
                 }
-                let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+                let ret = if self.eat(&Tok::Colon) { self.ty_before_arrow(false)? } else { Type::Void };
                 if *self.peek() == Tok::LBrace {
                     return Err(CompileError::new("a SQL function declared in `extern sql` has no body: end it with `;` (a function of the schema is made in its files, with `create function`)", self.span()));
                 }
@@ -2608,7 +2702,7 @@ impl Parser {
             if let Some(p) = params.iter().find(|p| p.default.is_some()) {
                 return Err(CompileError::new("an extern function's parameters have no defaults: the function is not Potion's", p.span));
             }
-            let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+            let ret = if self.eat(&Tok::Colon) { self.ty_before_arrow(false)? } else { Type::Void };
             // `pure function hypot(...): float { ... }`: a Potion body for
             // when the Rust function cannot be used.
             let body = if *self.peek() == Tok::LBrace {
@@ -2952,7 +3046,7 @@ impl Parser {
             }
         }
         // No return type means `void`.
-        let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+        let ret = if self.eat(&Tok::Colon) { self.ty_before_arrow(true)? } else { Type::Void };
         // `call reload(...): (int, Cache) timeout 30000`: `timeout` is contextual.
         if self.word("timeout") && matches!(self.tok_at(1), Some(Tok::Int(_))) {
             let tspan = self.advance().span;
@@ -2965,7 +3059,7 @@ impl Parser {
         // `receives T`: `receives` is contextual.
         let receives = if self.word("receives") && *self.tok_at(1).unwrap_or(&Tok::Eof) != Tok::LBrace {
             self.advance();
-            let t = self.ty()?;
+            let t = self.ty_before_arrow(true)?;
             if t == Type::Void {
                 return Err(CompileError::new("a process cannot take `void` messages", span));
             }
@@ -3441,8 +3535,61 @@ impl Parser {
         CompileError::new(format!("atoms are written with `#`: `#{quoted}`, not `:{old}`"), self.span())
     }
 
+    fn depth(&self) -> Option<u32> {
+        self.depths.get(self.pos).copied()
+    }
+
+    /// An expression with an `->` of something else after it.
+    fn expr_before_arrow(&mut self) -> Result<Expr> {
+        let depth = self.depth();
+        let before = std::mem::replace(&mut self.no_lambda, depth);
+        let e = self.expr();
+        self.no_lambda = before;
+        e
+    }
+
+    /// A type which an `->` and a body or value may follow (with `body`; the
+    /// declaration of an extern function ends with its type).
+    fn ty_before_arrow(&mut self, body: bool) -> Result<Type> {
+        let (start, span, levels) = (self.pos, self.span(), self.type_depth);
+        let depth = self.depth();
+        let before = std::mem::replace(&mut self.no_fn_type, depth);
+        let t = self.ty();
+        self.no_fn_type = before;
+        self.type_depth = levels;
+        if self.tokens[start].tok != Tok::LParen || (t.is_ok() && *self.peek() != Tok::Arrow) {
+            return t;
+        }
+        // `function adder(n: int): (int) -> int -> ...`: was a function type
+        // meant? (Not in `(int, int) -> (n, n);`: `n` is no type.)
+        let end = self.pos;
+        self.pos = start;
+        let read = self.ty();
+        self.type_depth = levels;
+        if let Ok(f @ Type::Fn(..)) = read {
+            let mut names = Vec::new();
+            crate::resolve::qualified_names(&f, &mut names);
+            let more = matches!(self.peek(), Tok::Arrow | Tok::LBrace) || (!body && *self.peek() == Tok::Semi);
+            if (t.is_err() || more) && names.iter().all(|n| n.starts_with(|c: char| c.is_ascii_uppercase())) {
+                let arrow = f.arrow_text();
+                let short = f.to_string();
+                let how = if short == arrow { format!("in parentheses: `({arrow})`") } else { format!("`{short}`, or in parentheses: `({arrow})`") };
+                return Err(CompileError::new(format!("a function type is written {how} here, where an `->` may start the body"), span));
+            }
+        }
+        self.pos = end;
+        t
+    }
+
     /// A type: `T`, or a union `T1 | T2 | ...` (checked when names are resolved).
     fn ty(&mut self) -> Result<Type> {
+        // Inside `<...>` a function type needs no parentheses.
+        if self.no_fn_type.is_some() && self.pos > 0 && matches!(self.tokens[self.pos - 1].tok, Tok::Lt | Tok::Comma) {
+            let before = self.no_fn_type.take();
+            let t = self.ty();
+            self.no_fn_type = before;
+            return t;
+        }
         let span = self.span();
         if self.type_depth == crate::nesting::MAX {
             return Err(crate::nesting::too_deep(crate::nesting::Kind::Type, span));
@@ -3519,12 +3666,12 @@ impl Parser {
         }
         if self.eat(&Tok::LParen) {
             // A tuple type: `(atom, int)`, `(int,)` for one element; a function
-            // type `(int, string) => bool`; `((int) => int)` groups.
+            // type `(int, string) -> bool`; `((int) -> int)` groups.
             let mut items = Vec::new();
             let mut comma = false;
             let mut rest = None;
             while *self.peek() != Tok::RParen {
-                // `(..., Request) => Reply`: any further parameters.
+                // `(..., Request) -> Reply`: any further parameters.
                 if *self.peek() == Tok::Ellipsis {
                     let at = self.advance().span;
                     if rest.is_some() {
@@ -3541,10 +3688,12 @@ impl Parser {
                 }
             }
             self.expect(Tok::RParen)?;
-            if let (Some(at), false) = (rest, *self.peek() == Tok::FatArrow) {
-                return Err(CompileError::new("`...` stands for parameters of a function type, as in `(..., Request) => Reply`", at));
+            let is_fn = *self.peek() == Tok::Arrow && (self.no_fn_type.is_none() || self.no_fn_type != self.depth());
+            if let (Some(at), false) = (rest, is_fn) {
+                return Err(CompileError::new("`...` stands for parameters of a function type, as in `Fn<..., Request, Reply>`", at));
             }
-            if self.eat(&Tok::FatArrow) {
+            if is_fn {
+                self.advance();
                 if items.contains(&Type::Void) {
                     return Err(CompileError::new("a function cannot take a `void` parameter", span));
                 }
@@ -3671,7 +3820,13 @@ impl Parser {
                 let mut args = Vec::new();
                 if self.eat(&Tok::Lt) {
                     loop {
-                        args.push(self.ty()?);
+                        // `Fn<..., Request, Reply>`: any further parameters.
+                        let at = self.span();
+                        let rest = name == "Fn" && self.eat(&Tok::Ellipsis);
+                        if rest && args.contains(&Type::Rest) {
+                            return Err(CompileError::new("a function type has at most one `...`", at));
+                        }
+                        args.push(if rest { Type::Rest } else { self.ty()? });
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -4274,7 +4429,7 @@ impl Parser {
                 }
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
                 if self.eat(&Tok::Colon) {
-                    let ty = self.ty()?;
+                    let ty = self.ty_before_arrow(true)?;
                     return Ok(Pattern::Typed(Box::new(p), ty, start));
                 }
                 Ok(p)
@@ -4368,7 +4523,7 @@ impl Parser {
                 receive && self.word("after") && !matches!(self.tok_at(1), Some(Tok::Arrow | Tok::If | Tok::Comma) | None) && !self.word_at(1, "as");
             if at_after {
                 self.advance();
-                let time = self.expr()?;
+                let time = self.expr_before_arrow()?;
                 let aspan = time.span;
                 value.kind = ExprKind::Receive(Some(Box::new(time)));
                 self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the time of `after`"))?;
@@ -4380,8 +4535,12 @@ impl Parser {
                 }
                 break;
             }
-            let pattern = self.pattern()?;
-            let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+            let depth = self.depth();
+            let before = std::mem::replace(&mut self.no_lambda, depth);
+            let pattern = self.pattern();
+            self.no_lambda = before;
+            let pattern = pattern?;
+            let guard = if self.eat(&Tok::If) { Some(self.expr_before_arrow()?) } else { None };
             self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the pattern of a `match` arm"))?;
             if self.at_block() {
                 let body = self.block()?;
@@ -4405,10 +4564,6 @@ impl Parser {
     /// The `(` of a head, with an error naming the right spelling.
     fn head_open(&mut self, word: &str) -> Result<()> {
         if self.eat(&Tok::LParen) {
-            // `if (n => 3)`
-            if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
-                return Err(CompileError::new(format!("the condition of `{word}` is a `bool`, and `=>` makes a lambda: \"at least\" is `>=`"), self.span()));
-            }
             return Ok(());
         }
         let message = match word {
@@ -4877,10 +5032,16 @@ impl Parser {
         self.tok_at(k) == Some(&Tok::LParen)
     }
 
-    /// `(` type-name `)`: the start of a cast.
-    /// Whether a lambda starts here: `(` ... `)` followed by `=>`, or by `:`
+    /// Whether a lambda starts here: a name, or `(` ... `)`, followed by
+    /// `->`, or by `:`
     /// and a return type.
     fn at_lambda(&self) -> bool {
+        if self.no_lambda.is_some() && self.no_lambda == self.depth() {
+            return false;
+        }
+        if matches!(self.peek(), Tok::Ident(_)) {
+            return self.tok_at(1) == Some(&Tok::Arrow);
+        }
         let mut depth = 0usize;
         let mut k = self.pos;
         while let Some(t) = self.tokens.get(k).map(|t| &t.tok) {
@@ -4890,11 +5051,11 @@ impl Parser {
                     depth -= 1;
                     if depth == 0 {
                         return match self.tokens.get(k + 1).map(|t| &t.tok) {
-                            Some(Tok::FatArrow) => true,
-                            // `(x): int => ...`, but not `c ? (a) : b`.
+                            Some(Tok::Arrow) => true,
+                            // `(x): int -> ...`, but not `c ? (a) : b`.
                             Some(Tok::Colon) => {
                                 let mut p = Parser::new(self.tokens[k + 2..].to_vec(), self.in_server);
-                                p.ty().is_ok() && *p.peek() == Tok::FatArrow
+                                p.ty_before_arrow(true).is_ok() && *p.peek() == Tok::Arrow
                             }
                             _ => false,
                         };
@@ -4908,8 +5069,8 @@ impl Parser {
         false
     }
 
-    /// `(x: int, y) => x + y`, `(x): string => { ... }`, `() => ...`; one
-    /// parameter without a type needs no parentheses: `x => x + 1`.
+    /// `(x: int, y) -> x + y`, `(x): string -> { ... }`, `() -> ...`; one
+    /// parameter without a type needs no parentheses: `x -> x + 1`.
     fn lambda(&mut self) -> Result<Expr> {
         let span = self.span();
         let mut params: Vec<(String, Option<Type>, Span)> = Vec::new();
@@ -4936,13 +5097,13 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen)?;
-        let ret = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+        let ret = if self.eat(&Tok::Colon) { Some(self.ty_before_arrow(true)?) } else { None };
         self.lambda_body(params, ret, span)
     }
 
-    /// From a lambda's `=>` on.
+    /// From a lambda's `->` on.
     fn lambda_body(&mut self, params: Vec<(String, Option<Type>, Span)>, ret: Option<Type>, span: Span) -> Result<Expr> {
-        self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` after the parameters of a lambda"))?;
+        self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the parameters of a lambda"))?;
         let (body, expr_body) = if self.at_block() {
             (self.block()?, false)
         } else {
@@ -4953,6 +5114,7 @@ impl Parser {
         Ok(Expr::new(ExprKind::Lambda(Box::new(Lambda { params, ret, body, expr_body })), span))
     }
 
+    /// `(` type-name `)`: the start of a cast.
     fn at_cast(&self) -> bool {
         let tok = |k: usize| self.tokens.get(self.pos + k).map(|t| &t.tok);
         matches!(tok(0), Some(Tok::LParen))
@@ -4994,7 +5156,7 @@ impl Parser {
     /// A map literal: `{}`, `{tea: 3, "x": 1, [k]: 2, coffee}`, with spreads
     /// `{...m, tea: 4, ...other}` (later entries win). Spreads become
     /// `MapUpdate` (entries onto a map) and `MapMerge` (map onto map).
-    /// After `->` or `=>`: whether a `{` starts a block rather than a map.
+    /// After `->`: whether a `{` starts a block rather than a map.
     /// It is a map when what follows `{` is `...`, a name or literal and
     /// `:` (`{items: {}}`, `{"tea": 1}`), `[key]:`, or a name and `,` or `}`
     /// (`{tea}`, `{tea, coffee}`). `{}` is an empty block.
@@ -5038,7 +5200,7 @@ impl Parser {
     }
 
     /// `for pattern in source (, pattern in source)* (if filter)?` and then
-    /// `=> value` (`close` is `]`), `=> key: value` (`}`), or a block (a
+    /// `-> value` (`close` is `]`), `-> key: value` (`}`), or a block (a
     /// statement, `close` is `None`).
     /// A `for` statement: `for (const x in xs if c) { ... }` (an
     /// `ExprKind::For`), or `for (let i = 0; i < n; i++) { ... }` (a
@@ -5132,14 +5294,14 @@ impl Parser {
                 return Err(self.unexpected(&format!("`in` after the pattern: {example}")));
             }
             self.advance();
-            let from = self.expr()?;
-            let to = if self.eat(&Tok::DotDot) { Some(self.expr()?) } else { None };
+            let from = if head { self.expr()? } else { self.expr_before_arrow()? };
+            let to = if self.eat(&Tok::DotDot) { Some(if head { self.expr()? } else { self.expr_before_arrow()? }) } else { None };
             sources.push(ForSource { pattern, from, to, span: sspan });
             if !self.eat(&Tok::Comma) {
                 break;
             }
         }
-        let filter = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+        let filter = if self.eat(&Tok::If) { Some(if head { self.expr()? } else { self.expr_before_arrow()? }) } else { None };
         Ok((sources, filter))
     }
 
@@ -5148,13 +5310,16 @@ impl Parser {
     fn at_comprehension(&self) -> bool {
         let mut depth = 0usize;
         let mut k = self.pos + 1;
+        let mut has_in = false;
         loop {
             match self.tokens.get(k).map(|t| &t.tok) {
+                // `pattern in`: two names, or a bracket and a name, side by side.
+                Some(Tok::Ident(n)) if n == "in" && depth == 0 && k > self.pos + 1 && !matches!(self.tokens[k - 1].tok, Tok::Comma) => has_in = true,
                 None | Some(Tok::Eof) => return false,
                 Some(Tok::LParen | Tok::LBracket | Tok::LBrace) => depth += 1,
                 Some(Tok::RParen | Tok::RBracket | Tok::RBrace) if depth == 0 => return false,
                 Some(Tok::RParen | Tok::RBracket | Tok::RBrace) => depth -= 1,
-                Some(Tok::Arrow) if depth == 0 => return true,
+                Some(Tok::Arrow) if depth == 0 => return has_in,
                 Some(Tok::Semi) => return false,
                 _ => {}
             }
@@ -5204,11 +5369,6 @@ impl Parser {
         let span = self.expect(Tok::LBrace)?;
         let mut items = Vec::new();
         while *self.peek() != Tok::RBrace {
-            // `{tea => 3}`
-            if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
-                self.advance();
-                return Err(self.unexpected("`:` after a map key"));
-            }
             // `{m | k: v}` (not a bit or: a key in brackets would be one).
             if items.is_empty() && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Pipe) {
                 return Err(CompileError::new("a map update is written `{...m, key: value}`", span));
@@ -5356,12 +5516,12 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Expr> {
         let span = self.span();
+        if matches!(self.peek(), Tok::Ident(_)) && self.at_lambda() {
+            return self.lambda();
+        }
         if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
             let segs = self.segments(false, |p| p.expr(), |e| e)?;
             return Ok(Expr::new(ExprKind::Bytes(segs), span));
-        }
-        if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
-            return self.lambda();
         }
         match self.peek().clone() {
             Tok::Int(s) => {
@@ -5706,7 +5866,7 @@ mod tests {
             assert_eq!(got, want, "{src}");
         }
         // A lambda's body takes the whole conditional.
-        let e = parse_expr("(x) => x > 0 ? 1 : 2");
+        let e = parse_expr("(x) -> x > 0 ? 1 : 2");
         let ExprKind::Lambda(l) = &e.kind else { panic!() };
         assert!(matches!(&l.body[0], Stmt::Return { value: Some(Expr { kind: ExprKind::Cond(..), .. }), .. }), "{:?}", l.body);
         // Deeply nested tries stay linear.
@@ -6087,7 +6247,7 @@ mod tests {
         assert!(matches!(&body[1], Stmt::LetPattern { else_body: Some(_), .. }));
         assert!(matches!(&body[2], Stmt::Expr { .. }));
         for (bad, want) in [
-            ("module M { function f() { let x = match (1) { 1 => 2 }; } }", "`->`"),
+            ("module M { function f() { let x = match (1) { 1 : 2 }; } }", "`->`"),
             ("module M { function f() { let x = g() else { return; }; } }", "needs a pattern"),
             ("module M { function f() { let x = match (1) { {a, ...r, b} -> 1 }; } }", "goes last"),
         ] {

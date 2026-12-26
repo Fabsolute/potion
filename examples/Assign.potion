@@ -63,7 +63,7 @@ module Assign {
     // the lambda is made.
     export function snapshot(): (int, int) {
         let n = 1;
-        const first = () => n as const;
+        const first = () -> n as const;
         n = 10;
         return (first(), n);
     }

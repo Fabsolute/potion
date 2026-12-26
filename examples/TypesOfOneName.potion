@@ -1,0 +1,36 @@
+// Several `type`s may have one name when they take different numbers of
+// type arguments: a use means the one that takes as many as it has.
+module TypesOfOneName {
+    // A page of a list, and where the next one starts: a number, unless
+    // another type is given.
+    export type Page<T> = Page<T, int>;
+    export type Page<T, Cursor> = (list<T>, Cursor);
+
+    // A tree of values, and one of keys and values. Each refers to itself.
+    type Tree<T> = #leaf | (Tree<T>, T, Tree<T>);
+    type Tree<K, V> = #leaf | (Tree<K, V>, K, V, Tree<K, V>);
+
+    function by_number(xs: list<string>): Page<string> -> (List.take(xs, 2), 2);
+
+    function by_name(xs: list<string>): Page<string, Option<string>> -> (List.take(xs, 2), List.nth(xs, 2));
+
+    function sum(tree: Tree<int>): int -> match (tree) {
+        #leaf -> 0,
+        (left, n, right) -> sum(left) + n + sum(right),
+    };
+
+    function keys(tree: Tree<string, int>): list<string> -> match (tree) {
+        #leaf -> [],
+        (left, key, _, right) -> [...keys(left), key, ...keys(right)],
+    };
+
+    export function demo(): (Page<string>, Page<string, Option<string>>, int, list<string>) {
+        const teas = ["black", "green", "white"];
+        return (
+            by_number(teas),
+            by_name(teas),
+            sum(((#leaf, 1, #leaf), 2, #leaf)),
+            keys((#leaf, "black", 3, (#leaf, "green", 5, #leaf))),
+        );
+    }
+}

@@ -11,7 +11,7 @@ module Names {
             label("cube", third_power(x)),
             F.label("legacy", Old.Math.square(x)),
             x |> third_power() |> label("piped", _),
-            ...List.map([1, 2], (n) => label("each", n)),
+            ...List.map([1, 2], (n) -> label("each", n)),
         ];
     }
 }

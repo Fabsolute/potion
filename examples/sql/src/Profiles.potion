@@ -7,7 +7,7 @@ struct Taste(sweet: float, salty: float, sour: float): SqlValue<string> {
     /// A stored vector as a `Taste`, or why it is not one.
     export function from_sql(raw: string): Result<Taste, string> {
         const numbers = match (Regex.captures(raw, r"^\[([^,]*),([^,]*),([^,]*)\]$")) {
-            Ok(parts) -> List.map(parts, (p) => Float.parse(p)),
+            Ok(parts) -> List.map(parts, (p) -> Float.parse(p)),
             #none -> [],
         };
         return match (numbers) {

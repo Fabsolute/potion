@@ -655,7 +655,7 @@ server has four calls:
 extern module pool {
     unchecked function start_link(name: atom, url: string): Result<pid<void>, string>;
     unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
-    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+    unchecked function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown>;
 }
 
 extern server Database(url: string): SqlDatabase {
@@ -664,7 +664,7 @@ extern server Database(url: string): SqlDatabase {
     export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> ->
         pool.query(connection, text, params);
 
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> ->
         pool.transaction(connection, work);
 }
 
@@ -725,13 +725,13 @@ module Users {
 extern module pool {
     unchecked function start_link(name: atom): Result<pid<void>, string>;
     unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
-    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+    unchecked function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown>;
 }
 
 extern server Database(): SqlDatabase {
     function start(state: Database, name: atom): Result<pid<void>, string> -> pool.start_link(name);
     export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> pool.query(connection, text, params);
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> pool.transaction(connection, work);
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> pool.transaction(connection, work);
 }
 
 struct User(id: int, name: string, email: Option<string>);
@@ -749,18 +749,18 @@ module Wrong {
 extern module pool {
     unchecked function start_link(name: atom): Result<pid<void>, string>;
     unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
-    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+    unchecked function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown>;
 }
 
 extern server Database(): SqlDatabase {
     function start(state: Database, name: atom): Result<pid<void>, string> -> pool.start_link(name);
     export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> pool.query(connection, text, params);
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> pool.transaction(connection, work);
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> pool.transaction(connection, work);
 }
 
 module Accounts {
     export function birthday(db: server<Database>, id: int): Result<int, SqlError | string> {
-        return db.transaction((tx): Result<int, SqlError | string> => {
+        return db.transaction((tx): Result<int, SqlError | string> -> {
             const n = tx.run(sql"update users set age = age + 1 where id = ${id}")?;
             if (n == 0) {
                 return Error("no such user");    // rolled back
@@ -776,7 +776,7 @@ module Accounts {
   `Error` rolls back, as does a `raise`, which goes on after it.
 - The call gives `Result<T, E | SqlError>`: a commit can fail on a
   constraint too. `?` needs the lambda's return type, as in
-  `(tx): Result<int, SqlError> => ...`.
+  `(tx): Result<int, SqlError> -> ...`.
 - In the transaction, every query on that server in the same process runs
   in it, `App.Db.all(...)` too: the process keeps the transaction's
   connection while `work` runs. A process that `work` starts does not.
@@ -805,8 +805,8 @@ server, with the library's pool as the server's process:
 ```text
 interface SqlDatabase for T {
     function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
-    function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
-    function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> T.transaction(connection, work);
+    function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown>;
+    function migration_transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> T.transaction(connection, work);
 }
 struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
 ```

@@ -138,9 +138,9 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Unknowns.potion](examples/Unknowns.potion) | `unknown`, a value of any type: a process that `receives unknown` and takes messages apart with `match`, an Erlang function that gives `unknown`, `Unknown.to<list<int>>` and `Unknown.to<Tagged<float>>` checking values all the way down |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
-| [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas (`(a, b) => a + b`, `p => p > 100`), function types, closures, `List.map` / `filter` / `reduce` |
-| [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `(..., string) => string` holds functions with different parameters, called by Erlang (`erlang.apply`) |
-| [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<(..., Request) => Reply>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, (..., Request) => Reply>(controller)`, each route's `r.value.path` and `r.call({"id": "7"}, req)` |
+| [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas (`(a, b) -> a + b`, `p -> p > 100`), function types (`Fn<int, int>`, a named arrow type for four parameters), closures, `List.map` / `filter` / `reduce` |
+| [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `Fn<..., string, string>` holds functions with different parameters, called by Erlang (`erlang.apply`) |
+| [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<Fn<..., Request, Reply>>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, Fn<..., Request, Reply>>(controller)`, each route's `r.value.path` and `r.call({"id": "7"}, req)` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
 | [examples/Fallbacks.potion](examples/Fallbacks.potion) | `a ?? b`: a default for `#none` or an `Error`, chains, `raise` on the right, `try f() ?? 0`, in a pure function |
@@ -148,6 +148,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Narrowing.potion](examples/Narrowing.potion) | narrowing: after `if (port == #none) { ... }` `port` is an `int`; fields, `match` arms, comprehensions, `port ??= 80;` |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |
+| [examples/TypesOfOneName.potion](examples/TypesOfOneName.potion) | several `type`s of one name, told apart by their number of type arguments: `Page<T>` and `Page<T, Cursor>` |
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |
 | [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, copies with `as`, paths (`App.PaymentsEu.Ledger`), siblings, strategies, restarts |
 | [examples/Carts.potion](examples/Carts.potion) | servers a supervisor opens per key: `Cart(user_id: _)`, `App.Cart(42)`, `find`, `keys`, `start`, `stop`, `manual` |

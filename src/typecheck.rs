@@ -2013,7 +2013,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         let core = m == "Core";
         if core && f == "annotation" {
             if a.type_args.len() != 1 || !a.args.is_empty() {
-                return Err(CompileError::new("`@annotation` takes what it goes on, and nothing else: `@annotation<Field>`, or a function type such as `@annotation<(..., Request) => Reply>`", a.span));
+                return Err(CompileError::new("`@annotation` takes what it goes on, and nothing else: `@annotation<Field>`, or a function type such as `@annotation<Fn<..., Request, Reply>>`", a.span));
             }
             let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
             if !ok {
@@ -2106,7 +2106,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                     let what = if own { format!("`{name}` without its struct is a `{ty}`") } else { format!("`{name}` is a `{ty}`") };
                     return Err(CompileError::new(format!("`@{shown}` goes on a function of type `{place}`, but {what}"), a.span));
                 }
-                // `(..., Request) => Reply`: the parameters under `...` are
+                // `Fn<..., Request, Reply>`: the parameters under `...` are
                 // the `{name}`s of the annotation's text.
                 // (Core's `annotation` and `deprecated` go on any function.)
                 let Type::Fn(ps, _) = &place else { continue };
@@ -2883,14 +2883,14 @@ thread_local! {
 /// struct's type argument that may widen itself). Where its values also go
 /// in, in a function type, a `pid`, a `server`, an interface or another
 /// type that takes exactly its type arguments, it may not: an
-/// `H<int>` holding an `(int) => int` is not an `H<int | string>`, whose
+/// `H<int>` holding an `Fn<int, int>` is not an `H<int | string>`, whose
 /// function takes strings. Every parameter may widen until a use says
 /// otherwise, again until nothing changes (types hold each other).
 fn widening(structs: &HashMap<String, (Vec<String>, Vec<Type>)>) -> HashMap<String, Vec<bool>> {
     let mut types: Vec<(String, Vec<String>, Vec<Type>)> = structs.iter().map(|(n, (ps, fs))| (n.clone(), ps.clone(), fs.clone())).collect();
-    for name in crate::ast::recursive_names() {
-        if let Some((params, body)) = crate::ast::recursive_definition(&name) {
-            types.push((format!("type {name}"), params, vec![body]));
+    for (name, args) in crate::ast::recursive_names() {
+        if let Some((params, body)) = crate::ast::recursive_definition(&name, args) {
+            types.push((rec_key(&name, args), params, vec![body]));
         }
     }
     let mut out: HashMap<String, Vec<bool>> = types.iter().map(|(n, ps, _)| (n.clone(), vec![true; ps.len()])).collect();
@@ -2921,7 +2921,7 @@ fn widens_through(t: &Type, p: &str, free: bool, known: &HashMap<String, Vec<boo
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(|t| widens_through(t, p, free, known)),
         Type::Native(n, ts) if n == "stream" || n == "task" => ts.iter().all(|t| widens_through(t, p, free, known)),
         Type::Struct(s, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(s, i), known)),
-        Type::Rec(r, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(&format!("type {r}"), i), known)),
+        Type::Rec(r, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(&rec_key(r, args.len()), i), known)),
         Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).all(|t| widens_through(t, p, false, known)),
         Type::Pid(t) | Type::Server(t) => widens_through(t, p, false, known),
         Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) | Type::Pattern(_, ts) => ts.iter().all(|t| widens_through(t, p, false, known)),
@@ -3043,13 +3043,20 @@ fn implemented(s: &str, args: &[Type], iface: &str) -> Option<Vec<Type>> {
     })
 }
 
+/// A recursive `type` among the structs, by name: several of one name differ
+/// in their number of type arguments.
+fn rec_key(name: &str, args: usize) -> String {
+    format!("type {name}/{args}")
+}
+
 /// Recursive types and structs need a value that can be built without
 /// another one of them inside (`| #none`, a list): an error for `module` (a
 /// struct) or one of its `type`s that has none.
 fn buildable(module: &Module) -> Result<()> {
     use std::collections::HashSet;
     let structs: Vec<(String, Vec<Type>)> = STRUCTS.with(|s| s.borrow().iter().map(|(n, (_, ts))| (n.clone(), ts.clone())).collect());
-    let recs: Vec<(String, Type)> = crate::ast::recursive_names().into_iter().filter_map(|n| crate::ast::recursive_definition(&n).map(|(_, b)| (n, b))).collect();
+    let recs: Vec<(String, Type)> =
+        crate::ast::recursive_names().into_iter().filter_map(|(n, args)| crate::ast::recursive_definition(&n, args).map(|(_, b)| (rec_key(&n, args), b))).collect();
     let known: HashSet<&str> = structs.iter().map(|(n, _)| n.as_str()).collect();
     let mut ok: HashSet<String> = HashSet::new();
     fn can(t: &Type, ok: &HashSet<String>, known: &HashSet<&str>) -> bool {
@@ -3057,7 +3064,7 @@ fn buildable(module: &Module) -> Result<()> {
             Type::Tuple(ts) => ts.iter().all(|t| can(t, ok, known)),
             Type::Union(ms) => ms.iter().any(|m| can(m, ok, known)),
             Type::Struct(n, _) => ok.contains(n) || !known.contains(n.as_str()),
-            Type::Rec(n, _) => ok.contains(n),
+            Type::Rec(n, args) => ok.contains(&rec_key(n, args.len())),
             // An empty list or map, a function, a process.
             _ => true,
         }
@@ -3090,7 +3097,7 @@ fn buildable(module: &Module) -> Result<()> {
     }
     for d in &module.types {
         let full = format!("{}.{}", module.name, d.name);
-        if matches!(&d.ty, Type::Rec(n, _) if *n == full) && !ok.contains(&full) {
+        if d.refers_to_itself(&full) && !ok.contains(&rec_key(&full, d.params.len())) {
             return Err(CompileError::new(
                 format!(
                     "type `{}` has no values: every value would need another one inside; \
@@ -4640,12 +4647,12 @@ impl FnCtx<'_> {
                     };
                     let Some([v, place]) = given.map(<[Type; 2]>::try_from).and_then(|r| r.ok()) else {
                         return Err(CompileError::new(
-                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, (..., Request) => Reply>(value)`",
+                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, Fn<..., Request, Reply>>(value)`",
                             span,
                         ));
                     };
                     if args.len() != 1 {
-                        return Err(CompileError::new("`annotations` takes the value whose struct has the annotations: `annotations<Route, (..., Request) => Reply>(orders)`", span));
+                        return Err(CompileError::new("`annotations` takes the value whose struct has the annotations: `annotations<Route, Fn<..., Request, Reply>>(orders)`", span));
                     }
                     if { let mut vs = Vec::new(); v.vars(&mut vs); place.vars(&mut vs); !vs.is_empty() } {
                         return Err(CompileError::new("the type arguments of `annotations` are concrete types, not type parameters", span));
@@ -5045,7 +5052,7 @@ impl FnCtx<'_> {
                 }
                 None if crate::builtin::native_function(name).is_some() => {
                     return Err(CompileError::new(
-                        format!("built-in `{name}` cannot be used as a value yet: wrap it in a lambda, as in `(p, m) => {name}(p, m)`"),
+                        format!("built-in `{name}` cannot be used as a value yet: wrap it in a lambda, as in `(p, m) -> {name}(p, m)`"),
                         span,
                     ))
                 }
@@ -5384,7 +5391,7 @@ impl FnCtx<'_> {
         // the concrete type (and not a function value, which has no type).
         if let ExprKind::FnRef(m, f) = &e.kind {
             if m == "Unknown" && f == "to" && self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib) {
-                return Err(CompileError::new("`Unknown.to` checks against the type of each call, so it is called, not used as a value: write `(v) => Unknown.to<int>(v)`", span));
+                return Err(CompileError::new("`Unknown.to` checks against the type of each call, so it is called, not used as a value: write `(v) -> Unknown.to<int>(v)`", span));
             }
         }
         if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
@@ -5668,7 +5675,7 @@ impl FnCtx<'_> {
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
-                    format!("`transaction` takes one function, which runs in the transaction and gives a `Result`: `{shown_recv}.transaction((tx) => {{ ... return Ok(...); }})`"),
+                    format!("`transaction` takes one function, which runs in the transaction and gives a `Result`: `{shown_recv}.transaction((tx) -> {{ ... return Ok(...); }})`"),
                     span,
                 ));
             }
@@ -6561,7 +6568,7 @@ impl FnCtx<'_> {
 
     /// `ada.with_value` (no parentheses): the function with `ada` as its first
     /// argument, `ada` evaluated once:
-    /// `((recv@) => (arg@1, ...) => S.f(recv@, arg@1, ...))(ada)`.
+    /// `((recv@) -> (arg@1, ...) -> S.f(recv@, arg@1, ...))(ada)`.
     fn method_value(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let ExprKind::Field(recv, f) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
@@ -7019,7 +7026,7 @@ impl FnCtx<'_> {
     fn try_expr(&self, inner: &mut Expr, scopes: &Scopes, span: Span) -> Result<Type> {
         if self.infer.is_some() {
             return Err(CompileError::new(
-                "`?` in a lambda needs the lambda's return type: write it, as in `(s: string): Result<int, string> => ...`",
+                "`?` in a lambda needs the lambda's return type: write it, as in `(s: string): Result<int, string> -> ...`",
                 span,
             ));
         }
@@ -7468,7 +7475,7 @@ impl FnCtx<'_> {
         Ok(())
     }
 
-    /// `[for ... => value]` (a list), `{for ... => [k]: v}` (a map), or a
+    /// `[for ... -> value]` (a list), `{for ... -> [k]: v}` (a map), or a
     /// `for` statement (`void`). The body runs in this function: not a lambda.
     fn for_expr(&self, f: &mut For, scopes: &Scopes, span: Span) -> Result<Type> {
         if self.pure && matches!(f.body, ForBody::Map(..)) {
@@ -8084,11 +8091,11 @@ impl FnCtx<'_> {
                 ExprKind::NamedArg(p, v) => {
                     let Some(k) = sig.names.iter().position(|x| *x == p) else {
                         let has = if shown.is_empty() { "no parameter that can be named".to_string() } else { format!("the parameters {}", shown.join(", ")) };
-                        // `List.map(xs, x: int => x + 1)`
+                        // `List.map(xs, x: int -> x + 1)`
                         let hint = match &v.kind {
                             ExprKind::Lambda(l) if l.params.len() == 1 && l.params[0].1.is_none() => {
                                 let t = &l.params[0].0;
-                                format!(" (a lambda's parameter with a type is in parentheses: `({p}: {t}) => ...`)")
+                                format!(" (a lambda's parameter with a type is in parentheses: `({p}: {t}) -> ...`)")
                             }
                             _ => String::new(),
                         };
@@ -8300,7 +8307,7 @@ impl FnCtx<'_> {
             return self.expr(e, scopes);
         }
         let rspan = rhs.span;
-        // `x |> (v) => body`: `v` is the value; it is `((v) => body)(x)`.
+        // `x |> (v) -> body`: `v` is the value; it is `((v) -> body)(x)`.
         if let ExprKind::Lambda(lam) = &rhs.kind {
             if lam.params.len() != 1 {
                 return Err(CompileError::new(
@@ -8345,7 +8352,7 @@ impl FnCtx<'_> {
             }
             _ => {
                 return Err(CompileError::new(
-                    "the right side of `|>` must be a function call or a lambda, as in `x |> List.reverse()`, `x |> f(a, _)` or `x |> (v) => v * v`",
+                    "the right side of `|>` must be a function call or a lambda, as in `x |> List.reverse()`, `x |> f(a, _)` or `x |> (v) -> v * v`",
                     rspan,
                 ))
             }
@@ -8638,7 +8645,7 @@ impl FnCtx<'_> {
         }
     }
 
-    /// A named function used as a value: `(arg@1, ...) => f(arg@1, ...)`
+    /// A named function used as a value: `(arg@1, ...) -> f(arg@1, ...)`
     /// (`module` for another module's function, or an extern one, whose
     /// result is then checked as in a call).
     fn function_value(&self, e: &mut Expr, module: Option<&str>, name: &str, sig: &Sig, scopes: &Scopes) -> Result<Type> {
@@ -8722,7 +8729,7 @@ impl FnCtx<'_> {
         // Outside its server a handler is only called on a running server.
         if let (Some(h), Some(_)) = (&sig.handler, shown.rsplit_once('.')) {
             return Err(CompileError::new(
-                format!("`{shown}` is a {} of a server: it runs on a running server, so wrap it in a lambda, as in `(x) => cache.get(x)`", handler_word(h)),
+                format!("`{shown}` is a {} of a server: it runs on a running server, so wrap it in a lambda, as in `(x) -> cache.get(x)`", handler_word(h)),
                 span,
             ));
         }
@@ -8747,7 +8754,7 @@ impl FnCtx<'_> {
     fn lambda(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
-        // A lambda given for `(..., Request) => Reply` writes its
+        // A lambda given for `Fn<..., Request, Reply>` writes its
         // parameters' types.
         let rest = expected.filter(|t| matches!(t, Type::Fn(ps, _) if ps.contains(&Type::Rest)));
         let (exp_params, exp_ret) = match expected {
@@ -8767,13 +8774,13 @@ impl FnCtx<'_> {
                     }
                     _ if rest.is_some() => {
                         return Err(CompileError::new(
-                            format!("a lambda given for `{}` writes the types of its parameters: `({name}: int) => ...`", rest.unwrap()),
+                            format!("a lambda given for `{}` writes the types of its parameters: `({name}: int) -> ...`", rest.unwrap()),
                             *pspan,
                         ))
                     }
                     _ => {
                         return Err(CompileError::new(
-                            format!("cannot tell the type of parameter `{name}`: write it, as in `({name}: int) => ...`"),
+                            format!("cannot tell the type of parameter `{name}`: write it, as in `({name}: int) -> ...`"),
                             *pspan,
                         ))
                     }
@@ -8844,7 +8851,7 @@ impl FnCtx<'_> {
             }
         };
         if ret == Type::Void && lam.expr_body {
-            // `(x) => send(p, x)`: the value is the call's, not returned.
+            // `(x) -> send(p, x)`: the value is the call's, not returned.
             if let Some(Stmt::Return { value: Some(v), span }) = lam.body.pop() {
                 lam.body.push(Stmt::Expr { expr: v, span });
             }
@@ -9443,8 +9450,8 @@ fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool)
                 }
             }
         }
-        (Type::Rec(pn, ps), Type::Rec(an, az)) if pn == an => {
-            let key = format!("type {pn}");
+        (Type::Rec(pn, ps), Type::Rec(an, az)) if pn == an && ps.len() == az.len() => {
+            let key = rec_key(pn, ps.len());
             ps.iter().zip(az).enumerate().for_each(|(i, (p, a))| collect_at(p, a, vars, out, exact || !arg_widens(&key, i)));
         }
         // Two different recursive types: nothing (opening both may never end).
@@ -9534,7 +9541,7 @@ struct Given {
 }
 
 /// The type a type parameter stands for (see [`Given`]): one that may not
-/// widen decides (`apply(go, #go)` of `apply<T>(f: (T) => int, x: T)` and
+/// widen decides (`apply(go, #go)` of `apply<T>(f: Fn<T, int>, x: T)` and
 /// `go(m: #go | #stop)`: `T` is `#go | #stop`, not `atom`; an argument that
 /// does not fit it is the error), else as [`infer_var`].
 fn infer_given(g: &Given) -> Option<Type> {
@@ -11419,7 +11426,7 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         // Message, parameter and result types must be the same (up to
         // recursive types of the same shape).
         (Type::Pid(a), Type::Pid(b)) | (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
-        // `(..., Request) => Reply`: a function whose parameters before and
+        // `Fn<..., Request, Reply>`: a function whose parameters before and
         // after the `...` take those types and whose result fits (any
         // result, `void` too, where `unknown` is expected). One with a
         // `...` fits only another with one.

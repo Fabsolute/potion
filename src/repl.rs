@@ -78,7 +78,16 @@ struct Decl {
     place: Place,
     /// What a later declaration replaces it by: `function sq`, `type T`.
     key: String,
+    /// For a `type`, the numbers of type arguments it takes: one of the same
+    /// name with other numbers stands beside it.
+    takes: std::ops::RangeInclusive<usize>,
     text: String,
+}
+
+impl Decl {
+    fn replaces(&self, other: &Decl) -> bool {
+        self.key == other.key && self.takes.clone().any(|n| other.takes.contains(&n))
+    }
 }
 
 /// What the VM is asked to do for one input.
@@ -812,6 +821,7 @@ impl Session {
         if first == "namespace" {
             return Err(render("`namespace` is for files: the prompt's declarations have none", &text, 1, 1));
         }
+        let mut takes = 0..=0;
         let key = match place {
             Place::Top => text.split(['{', ';']).next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "),
             Place::Inside => {
@@ -821,7 +831,10 @@ impl Session {
                     .map_err(|e| render(&e.message, &text, e.span.line.saturating_sub(1).max(1), e.span.col))?;
                 match (m.functions.first(), m.types.first(), m.patterns.first()) {
                     (Some(f), _, _) => format!("function {}", f.name),
-                    (None, Some(t), _) => format!("type {}", t.name),
+                    (None, Some(t), _) => {
+                        takes = t.takes();
+                        format!("type {}", t.name)
+                    }
                     (None, None, Some(p)) => format!("pattern {}", p.name),
                     _ => return Err(render("expected a function, a type or a pattern", &text, 1, 1)),
                 }
@@ -834,8 +847,8 @@ impl Session {
                 m.name.clone()
             }
         };
-        let mut decls: Vec<Decl> = self.decls.iter().filter(|d| d.key != key).cloned().collect();
-        let decl = Decl { place, key, text };
+        let decl = Decl { place, key, takes, text };
+        let mut decls: Vec<Decl> = self.decls.iter().filter(|d| !decl.replaces(d)).cloned().collect();
         decls.push(decl.clone());
         let files = self.generate(&decls, None);
         let outputs = self.compile(&files, self.prompt_types(&[], Some(Type::Tuple(vec![Type::AtomLit("ok".into())]))), false)?;
@@ -850,7 +863,7 @@ impl Session {
             Commit::None => {}
             Commit::Vars(vars) => self.vars = vars,
             Commit::Decl(decl) => {
-                self.decls.retain(|d| d.key != decl.key);
+                self.decls.retain(|d| !decl.replaces(d));
                 self.decls.push(decl);
             }
         }

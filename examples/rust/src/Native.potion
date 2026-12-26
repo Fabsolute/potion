@@ -78,6 +78,6 @@ module Native {
 
     // Also as a value.
     export function factorials(ns: list<float>): list<float> {
-        return List.map(ns, (n) => Libm.tgamma(n + 1.0));
+        return List.map(ns, (n) -> Libm.tgamma(n + 1.0));
     }
 }

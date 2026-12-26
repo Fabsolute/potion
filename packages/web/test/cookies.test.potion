@@ -25,7 +25,7 @@ module CookieTest {
     test "a sealed cookie" {
         const value = Cart([3, 4], "çay");
         const c = Shop.cart().cookie(value);
-        const back = (v: string): Option<Cart> => Shop.cart().read(with("cart=${v}"));
+        const back = (v: string): Option<Cart> -> Shop.cart().read(with("cart=${v}"));
         assert back(c.value) == Ok(value);
         assert back("${c.value}A") == #none;
         assert back("") == #none;
@@ -80,8 +80,8 @@ module CookieTest {
 
     test "a form or cookies from another site are a 403" {
         const port = WebServer.start(port: 0, handler: Shop.handler, origins: ["https://pay.example"]).port();
-        const form = (headers: list<(string, string)>): int => Client.status(Client.send("POST", port, "/theme", body: "x=1", headers: headers, type: "application/x-www-form-urlencoded; charset=utf-8"));
-        const json = (headers: list<(string, string)>): int => Client.status(Client.send("POST", port, "/theme", body: "{}", headers: headers));
+        const form = (headers: list<(string, string)>): int -> Client.status(Client.send("POST", port, "/theme", body: "x=1", headers: headers, type: "application/x-www-form-urlencoded; charset=utf-8"));
+        const json = (headers: list<(string, string)>): int -> Client.status(Client.send("POST", port, "/theme", body: "{}", headers: headers));
         const evil = ("origin", "https://evil.example");
         // No browser says where it is from: a program, not a page.
         assert form([]) == 303;

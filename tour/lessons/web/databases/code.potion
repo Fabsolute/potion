@@ -39,5 +39,5 @@ extern server Database(): SqlDatabase {
         return Ok(SqlRows(["id", "name", "email"], rows, 2));
     }
 
-    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);
+    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);
 }

@@ -9,22 +9,22 @@ module Tasks {
 
     // Both prices are asked for at once: about 50 ms, not 100.
     export function total(a: string, b: string): int {
-        const first = Task.start(() => price_of(a));
-        const second = Task.start(() => price_of(b));
+        const first = Task.start(() -> price_of(a));
+        const second = Task.start(() -> price_of(b));
         return Task.await(first) + Task.await(second);
     }
 
     // `#none` when the time is up; the task goes on and can be awaited
     // again.
     export function patient(): (Option<int>, int) {
-        const slow = Task.start(() => price_of("tea"));
+        const slow = Task.start(() -> price_of("tea"));
         const early = Task.await_within(slow, 1);
         return (early, Task.await(slow));
     }
 
     // The error of the work, as `try` gives it.
     export function divided(n: int): Result<int, Failure> {
-        const t = Task.start(() => 100 / n);
+        const t = Task.start(() -> 100 / n);
         return try Task.await(t);
     }
 
@@ -35,10 +35,10 @@ module Tasks {
 
     // A task with no result: `await_within` gives `#ok` or `#none`.
     export function stopped(): (#ok | #none, Result<int, Failure>) {
-        const quick = Task.start(() => {
+        const quick = Task.start(() -> {
             sleep(1);
         });
-        const slow = Task.start(() => price_of("a very long name"));
+        const slow = Task.start(() -> price_of("a very long name"));
         Task.stop(slow);
         return (Task.await_within(quick, 1000), try Task.await(slow));
     }

@@ -56,7 +56,7 @@ module Structs {
     }
 
     export function average_age(users: list<User>): int {
-        const t = List.reduce(users, Tally(), (acc, u) => acc.add(u.age));
+        const t = List.reduce(users, Tally(), (acc, u) -> acc.add(u.age));
         return t.total / t.count;
     }
 
@@ -82,17 +82,17 @@ module Structs {
         // Positional fields in order, then named ones; `active` has a default.
         const ada = User("Ada", age: 36).birthday();
         // Without parentheses, `ada.with_title` is a function value with
-        // `ada` filled in: `(title) => ada.with_title(title)`.
+        // `ada` filled in: `(title) -> ada.with_title(title)`.
         const titled = List.map(["Dr.", "Prof."], ada.with_title);
         // The struct's functions also work as plain functions and in pipes.
         const older = List.map([ada, User.guest()], User.birthday);
-        const names = List.map(older, (u) => status(u));
+        const names = List.map(older, (u) -> status(u));
         const pets: list<Pet> = [Cat("Tom"), Dog("Rex"), Cat("Old Tom", lives: 1)];
         const page = Page(["a", "b", "c"], next: 3);
         return (
             ada |> User.with_title("Ms.") |> status(),
             ada.age,
-            List.map(titled, (u) => u.name),
+            List.map(titled, (u) -> u.name),
             names,
             String.join(List.map(pets, describe), ", "),
             page.size(),

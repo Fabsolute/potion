@@ -14,7 +14,7 @@ module SiteTest {
 
     test "an order is made with the form and shown" {
         const site = Site.handler(Store.start());
-        const send = (req: Request): Response => Http.response(site(req));
+        const send = (req: Request): Response -> Http.response(site(req));
         assert has(send(get(["orders"])), "No orders yet.");
         const made = send(post(["orders"], "item=%3Ctea%3E+%26+cake&quantity=2&size=large&gift=on&note="));
         assert (made.status, made.headers) == (303, {"location": "/orders/1"});

@@ -1,11 +1,11 @@
-struct Rule(name: string, applies: (int) => bool, price: (int) => int);
+struct Rule(name: string, applies: Fn<int, bool>, price: Fn<int, int>);
 
 module Main {
     function rules(): list<Rule> {
         return [
-            Rule("ten for the price of nine", (cups) => cups >= 10, (cups) => (cups - cups / 10) * 25),
-            Rule("happy hour", (cups) => cups >= 2, (cups) => cups * 20),
-            Rule("full price", (_) => true, (cups) => cups * 25),
+            Rule("ten for the price of nine", (cups) -> cups >= 10, (cups) -> (cups - cups / 10) * 25),
+            Rule("happy hour", (cups) -> cups >= 2, (cups) -> cups * 20),
+            Rule("full price", (_) -> true, (cups) -> cups * 25),
         ];
     }
 

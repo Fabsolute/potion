@@ -9,7 +9,7 @@ module Collections {
 
     // ["a", "b", "c", "d"]: each line split into words, all in one list.
     export function words(lines: list<string>): list<string> {
-        return List.flat_map(lines, (line) => String.split(line, " "));
+        return List.flat_map(lines, (line) -> String.split(line, " "));
     }
 
     // Everything after the first n items.
@@ -19,11 +19,11 @@ module Collections {
 
     // Map.map changes the values, Map.filter keeps the entries that pass.
     export function with_tax(prices: map<string, float>): map<string, float> {
-        return Map.map(prices, (p) => p * 1.25);
+        return Map.map(prices, (p) -> p * 1.25);
     }
 
     export function cheap(prices: map<string, float>): map<string, float> {
-        return Map.filter(prices, (name, price) => price < 10.0);
+        return Map.filter(prices, (name, price) -> price < 10.0);
     }
 
     // Option.map works on the value only when there is one.
@@ -32,7 +32,7 @@ module Collections {
             [x, ..._] -> Ok(x),
             [] -> #none,
         };
-        return Option.map(first, (x) => x * 2);
+        return Option.map(first, (x) -> x * 2);
     }
 
     export function first_or_zero(xs: list<int>): int {
@@ -49,7 +49,7 @@ module Collections {
     }
 
     export function parse_age(text: string): Result<int, string> {
-        return digits(text) |> Result.map(_, (n) => n * 10) |> Result.map_error(_, (reason) => "bad age");
+        return digits(text) |> Result.map(_, (n) -> n * 10) |> Result.map_error(_, (reason) -> "bad age");
     }
 
     export function age_or_default(text: string): int {

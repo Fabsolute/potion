@@ -103,7 +103,7 @@ module WebTest {
     }
 
     test "forms: the inputs' texts, and what is wrong" {
-        const sent = (body: string, type: string): Request => Request("POST", ["f"], {}, {"content-type": type}, body);
+        const sent = (body: string, type: string): Request -> Request("POST", ["f"], {}, {"content-type": type}, body);
         const urlencoded = "application/x-www-form-urlencoded; charset=UTF-8";
         const good = sent("name=a+b%26%C3%A7&size=3&tag=x&tag=&tag=y&flag", urlencoded);
         assert Http.form<Sent>(good) == Ok(Sent("a b&ç", 3, ["x", "", "y"], #none));
@@ -125,8 +125,8 @@ module WebTest {
         const page = Http.html(html"<p>${"<"}</p>", status: 201);
         assert page == Response(201, "<p>&lt;</p>", {"content-type": "text/html; charset=utf-8"});
         assert Http.redirect("/a?b=1") == Response(303, "", {"location": "/a?b=1"});
-        const handler = Http.error_pages((req: Request): Http.Reply => Http.error(418, "tea"), (e) => html"<b>${e.status} ${e.message}</b>");
-        const asked = (accept: string): Response => Http.response(handler(Request("GET", [], {}, {"accept": accept}, "")));
+        const handler = Http.error_pages((req: Request): Http.Reply -> Http.error(418, "tea"), (e) -> html"<b>${e.status} ${e.message}</b>");
+        const asked = (accept: string): Response -> Http.response(handler(Request("GET", [], {}, {"accept": accept}, "")));
         assert asked("text/html,application/xml;q=0.9") == Response(418, "<b>418 tea</b>", {"content-type": "text/html; charset=utf-8"});
         assert asked("application/json, Text/HTML;q=0.1").body == "<b>418 tea</b>";
         assert (asked("*/*").body, asked("application/json").body) == ("{\"error\":\"tea\"}", "{\"error\":\"tea\"}");

@@ -2,6 +2,9 @@
 
 use crate::error::{CompileError, Result, Span};
 
+/// `=>` was the arrow of lambdas and function types.
+const OLD_ARROW: &str = "`=>` is not used: lambdas, function types and `match` arms have `->` (`x -> x + 1`, `Fn<int, int>`), a map has `:` (`{tea: 3}`), and \"at least\" is `>=`";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Ident(String),
@@ -80,10 +83,9 @@ pub enum Tok {
     Ellipsis,
     /// `..` in a range pattern `1..9`
     DotDot,
-    /// `->` in a `match` arm
+    /// `->` in a `match` arm, a lambda `x -> x + 1`, a function type
+    /// `(int) -> int`, and before a body
     Arrow,
-    /// `=>` in a lambda `(x) => x + 1` and a function type `(int) => int`
-    FatArrow,
     /// `|>`: `x |> f(y)` is `f(x, y)`
     PipeGt,
     /// `?` after a value: `find(id)?`
@@ -172,7 +174,6 @@ impl Tok {
             Tok::Ellipsis => "...",
             Tok::DotDot => "..",
             Tok::Arrow => "->",
-            Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
             Tok::Default => "??",
@@ -845,7 +846,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('.', Some('.')) => (Tok::DotDot, 2),
             ('-', Some('>')) => (Tok::Arrow, 2),
             ('=', Some('=')) => (Tok::EqEq, 2),
-            ('=', Some('>')) => (Tok::FatArrow, 2),
+            ('=', Some('>')) => return Err(CompileError::new(OLD_ARROW, span)),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('>', Some('=')) => (Tok::Ge, 2),
