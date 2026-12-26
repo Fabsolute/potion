@@ -74,7 +74,8 @@ compose() { docker compose -f "$home/tour/compose.yaml" "$@"; }
 packages() {
   command -v apt-get >/dev/null || fail "install these first: $*"
   apt-get update -q
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$@"
+  # (A new version of Docker would restart it, and the other containers.)
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-upgrade "$@"
 }
 
 prepare_machine() {
@@ -176,25 +177,28 @@ find_front() {
   if [[ -n $(ss -Hltn '( sport = :80 or sport = :443 )') ]]; then front=other; else front=own; fi
 }
 
-# The configuration file with which a Caddy container was started.
-caddyfile_of() {
-  docker inspect -f '{{range .Args}}{{println .}}{{end}}' "$1" |
-    awk '/^--config=/ { sub(/^--config=/, ""); print; exit } found { print; exit } $0 == "--config" { found = 1 }'
+# What a Caddy container runs now, as JSON. (Not its file: the configuration
+# may have come from another one, from labels or through its API.)
+running_caddy() {
+  # shellcheck disable=SC2016
+  docker exec "$1" sh -c 'u=http://127.0.0.1:2019/config/; wget -qO- "$u" 2>/dev/null || curl -fsS "$u"'
 }
 
-# Gives the other Caddy its own configuration again, and the tour's site when
-# there is a domain. Its files stay as they are, and a configuration with a
-# mistake is refused as a whole, so its other sites go on. Nothing happens
-# when it already has this configuration.
+# Adds the tour's site to what the other Caddy runs, or takes it out when there
+# is no domain. Everything else in its configuration stays as it is, and so do
+# its files. A configuration with a mistake is refused as a whole. Nothing is
+# loaded when nothing changes.
 load_caddy() {
-  local id=$1 domain=$2 config
-  config=$(caddyfile_of "$id")
-  config=${config:-/etc/caddy/Caddyfile}
-  [[ $config != *.json ]] || fail "the Caddy on port 443 has a JSON configuration; add $home/tour/proxy/site.caddy to it"
-  {
-    printf 'import %s\n' "$config"
-    [[ -z $domain ]] || cat "$home/tour/proxy/site.caddy"
-  } | docker exec -i -e "TOUR_DOMAIN=$domain" "$id" caddy reload --config - --adapter caddyfile 2>&1
+  local id=$1 domain=$2 running site='' new
+  running=$(running_caddy "$id") || { echo "the configuration of the Caddy on port 443 cannot be read"; return 1; }
+  if [[ -n $domain ]]; then
+    site=$(docker exec -i -e "TOUR_DOMAIN=$domain" "$id" caddy adapt --config - --adapter caddyfile 2>/dev/null <"$home/tour/proxy/site.caddy") ||
+      { echo "the Caddy on port 443 does not understand $home/tour/proxy/site.caddy"; return 1; }
+  fi
+  new=$(printf '%s\n%s\n' "$running" "$site" | compose exec -T tour potion-tour front) ||
+    { echo "the tour's site does not fit into the configuration of the Caddy on port 443"; return 1; }
+  [[ -n $new ]] || return 0
+  docker exec -i "$id" caddy reload --config - <<<"$new" 2>&1
 }
 
 attach() {
@@ -213,13 +217,21 @@ attach() {
   return 1
 }
 
-# The other Caddy forgets the tour when it starts again.
+# The other Caddy forgets the tour when it starts again, and when somebody
+# loads its file again: a look after each start of a container, and
+# every five minutes.
 watch_front() {
-  local since
+  local since status
   since=$(date +%s)
   bash "$home/tour/server.sh" --attach || true
-  docker events --since "$since" --filter type=container --filter event=start --format '{{.ID}}' |
-    while read -r _; do bash "$home/tour/server.sh" --attach </dev/null || true; done
+  docker events --since "$since" --filter type=container --filter event=start --format '{{.Actor.ID}}' |
+    while true; do
+      status=0
+      read -r -t 300 _ || status=$?
+      # (Over 128: five minutes without a start. Otherwise Docker has stopped.)
+      ((status == 0 || status > 128)) || break
+      bash "$home/tour/server.sh" --attach </dev/null || true
+    done
 }
 
 start_front() {

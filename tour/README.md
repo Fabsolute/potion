@@ -99,11 +99,13 @@ sites; `--help` lists the rest. It keeps its settings in
 The script looks at who has ports 80 and 443:
 
 - **Nobody**: the tour gets a Caddy of its own.
-- **A Caddy in Docker**, such as another project's: it also gets the tour's
-  site ([proxy/site.caddy](proxy/site.caddy)), through `caddy reload`. None of
-  its files change. It forgets the site when it restarts, so the service
-  `potion-tour-proxy` gives it back then. Loading the site for the first time
-  can close the other sites' open WebSocket connections once.
+- **A Caddy in Docker**, such as another project's: the tour's site
+  ([proxy/site.caddy](proxy/site.caddy)) is added to the configuration that
+  runs there, wherever it came from ([src/front.rs](src/front.rs)). Its other
+  sites and its files do not change. It forgets the tour when it restarts or
+  loads its file again, so the service `potion-tour-proxy` looks after each
+  start of a container and every five minutes. Loading the site for the first
+  time can close the other sites' open WebSocket connections once.
 - **Something else**: the tour listens on `127.0.0.1:8095`, and the script
   shows what that web server needs. It must overwrite `X-Real-IP`, or a reader
   can get around the limit on runs.

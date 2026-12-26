@@ -1,6 +1,7 @@
 //! The Potion language tour: `potion-tour serve` is the whole site.
 //! See README.md.
 
+mod front;
 mod hook;
 mod lessons;
 mod parts;
@@ -18,6 +19,9 @@ const USAGE: &str = "usage:
   potion-tour check [--write]  run every lesson and compare with its output.txt
                                (--write: write output.txt instead)
   potion-tour health           does the server at TOUR_ADDRESS run programs?
+  potion-tour front            for server.sh: reads a Caddy's running
+                               configuration and the tour's site, and gives the
+                               two as one; nothing if it is there already
 
 environment:
   TOUR_ADDRESS   where to listen (127.0.0.1:8080)
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
         ["check"] => check(&content, ebin, false),
         ["check", "--write"] => check(&content, ebin, true),
         ["health"] => health(),
+        ["front"] => front(),
         // The server starts these itself.
         ["sandbox", s, ebin] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Run)),
         ["sandbox", s, ebin, "show"] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Show)),
@@ -113,6 +118,14 @@ fn health() -> Result<(), String> {
         true => Ok(()),
         false => Err(answer),
     }
+}
+
+fn front() -> Result<(), String> {
+    let input = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+    if let Some(new) = front::front(&input)? {
+        println!("{new}");
+    }
+    Ok(())
 }
 
 /// Every lesson's program does what the page says it does.
