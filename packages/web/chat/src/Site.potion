@@ -1,0 +1,49 @@
+use Web;
+
+/// What the form on the first page sends.
+struct Entry(name: string, room: string);
+
+struct Rooms(chat: Topic<string, Said | Typist>) {
+    @Http.get("/")
+    export function home(c: Rooms, req: Request): Http.Reply -> Http.html(Pages.home());
+
+    @Http.post("/")
+    export function enter(c: Rooms, req: Request): Http.Reply {
+        const Ok(entry) = Http.form<Entry>(req) else {
+            return Http.html(Pages.home("Both are needed."), status: 422);
+        };
+        if (!Regex.matches(entry.room, r"^[a-z0-9-]{1,30}$") || String.trim(entry.name) == "") {
+            return Http.html(Pages.home("A name, and a room of small letters, digits and dashes."), status: 422);
+        }
+        return Http.redirect("/rooms/${entry.room}").with_cookie(Auth.sessions().start(req, Visitor(String.trim(entry.name))));
+    }
+
+    @Http.get("/rooms/{room}")
+    export function show(c: Rooms, room: string, req: Request): Http.Reply -> Http.html(Pages.room(room, Auth.user(req)?));
+
+    /// The page's WebSocket. Without a name this is a 401, and nothing
+    /// opens.
+    @Http.get("/rooms/{room}/socket")
+    export function join(c: Rooms, room: string, req: Request): Http.Reply {
+        const user = Auth.user(req)?;
+        return Http.socket<Say | Typing, Said | Typist>(client -> ChatSocket.start(client, room: room, user: user.name, chat: c.chat));
+    }
+}
+
+module Site {
+    export function handler(): Http.Handler -> Router.of([Rooms(App.Chat)])
+        |> Http.error_pages(Pages.error)
+        |> Http.logged();
+
+    /// The port: `PORT`, or 4000.
+    export function port(): int -> Int.parse(Env.get("PORT") ?? "") ?? 4000;
+}
+
+// (Without the topic its members cannot go on, so all start again with it.)
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, Said | Typist>() as Chat;
+    MemorySessions();
+    // `INSECURE_COOKIES=1` is for Safari, which keeps no `secure` cookie of
+    // http://localhost.
+    WebServer(port: Site.port(), handler: Site.handler(), secure_cookies: Env.get("INSECURE_COOKIES") == #none) as Web;
+}

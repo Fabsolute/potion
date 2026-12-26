@@ -12,7 +12,7 @@ extern module erlang {
     unchecked function binary_to_list(text: string): unknown;
 }
 
-module Client {
+module HttpClient {
     /// Sends a request to `localhost:port` as `ada`: its status and body.
     export function send(method: string, port: int, path: string, body: string = "", user: string = "ada"): (int, string) {
         application.ensure_all_started(#inets);

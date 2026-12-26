@@ -1,0 +1,14 @@
+# A chat on potion_web: rooms over WebSockets, with the visitor's name kept
+# in a session.
+# Run: cd packages/web/chat && potion start
+# then open http://localhost:4000 in two windows
+
+[project]
+name = "chat_site"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_web = { path = ".." }

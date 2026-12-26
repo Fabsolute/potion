@@ -1,0 +1,52 @@
+use Web;
+
+struct Say(text: string);
+struct Said(user: string, text: string);
+
+server ChatSocket(client: Client<Said>, user: string, room: Topic<string, Said>): Socket<Say> {
+    function init(state: ChatSocket): ChatSocket {
+        state.room.join("tea", self());
+        return state;
+    }
+
+    // The page sent a message.
+    export cast received(state: ChatSocket, message: Say): ChatSocket {
+        state.room.publish("tea", Said(state.user, message.text));
+        return state;
+    }
+
+    // The room has one.
+    receive(state: ChatSocket, message: Said): ChatSocket {
+        state.client.send(message);
+        return state;
+    }
+}
+
+struct Rooms(room: Topic<string, Said>) {
+    @Http.get("/chat")
+    export function join(c: Rooms, req: Request): Http.Reply {
+        const Ok(user) = Http.cookie(req, "user") else {
+            return Http.error(401, "log in first");
+        };
+        return Http.socket<Say, Said>(client -> ChatSocket.start(client, user, c.room));
+    }
+}
+
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, Said>() as Chat;
+}
+
+module Main {
+    function status(cookies: map<string, string>): int {
+        const site = Router.of([Rooms(App.Chat)]);
+        return Http.response(site(Request("GET", ["chat"], {}, cookies, ""))).status;
+    }
+
+    export function main(): (int, int, unknown) receives unknown {
+        App.start();
+        const ada = ChatSocket.start(Client<Said>(self()), "ada", App.Chat);
+        ada.received(Say("the kettle is on"));
+        const got = receive { message -> message };
+        return (status({}), status({"cookie": "user=ada"}), got);
+    }
+}

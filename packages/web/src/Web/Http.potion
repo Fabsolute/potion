@@ -18,7 +18,8 @@ struct Request(method: string, path: list<string>, query: map<string, string>, h
 /// What the server sends back: the status, the body, the headers (names in
 /// lower case) and the cookies to set. Middleware that changes one of them
 /// keeps the others: `{...r, headers: {...r.headers, "x-robot": "no"}}`.
-struct Response(status: int, body: string, headers: map<string, string>, cookies: list<Cookie> = []) {
+/// `socket` is what a response of `Http.socket` opens.
+struct Response(status: int, body: string, headers: map<string, string>, cookies: list<Cookie> = [], socket: Option<Upgrade> = #none) {
     /// The response, which also sets a cookie (instead of an earlier one of
     /// that name, path and domain).
     export function with_cookie(r: Response, cookie: Cookie): Response {
@@ -62,6 +63,52 @@ module Http {
     /// `value` as a JSON body: `Http.json(order, status: 201)`.
     export function json<T: json>(value: T, status: int = 200): Response {
         return Response(status, Json.encode(value), {"content-type": "application/json"});
+    }
+
+    /// Opens a WebSocket: the reply of a route that a page connects to with
+    /// `new WebSocket(...)`. `start` starts the server that answers this one
+    /// connection, and gets the other end to send to. The server ends with
+    /// the connection, and the connection with the server.
+    ///
+    ///     @Http.get("/chat/{room}")
+    ///     export function join(c: Rooms, room: string, req: Request): Http.Reply {
+    ///         const user = Auth.user(req)?;
+    ///         return Http.socket<Say, Said>(client -> ChatSocket.start(client, room: room, user: user));
+    ///     }
+    ///
+    /// `In` is what the other end sends, `Out` what it gets: types with a
+    /// JSON form, `Text` or `Binary`. A message that is no `In` closes the
+    /// connection, with the reason.
+    export function socket<In: json | Binary, Out>(start: Fn<Client<Out>, Socket<In>>): Response {
+        const open = (process: pid<unknown>): SocketConnection.Held -> {
+            const server = start(Client<Out>(process));
+            const take = (message: Text | Binary): Option<(int, string)> -> match (received<In>(message)) {
+                Ok(m) -> {
+                    server.received(m);
+                    SocketConnection.wait_for(server);
+                    return #none;
+                },
+                Error(why) -> Ok(why),
+            };
+            return (server, take);
+        };
+        return Response(101, "", {}, socket: Ok(Upgrade(open)));
+    }
+
+    // A message as an `In`, or the code and the reason to close with. (With
+    // `Text` in `In`, every text is a `Text`.)
+    function received<In: json | Binary>(message: Text | Binary): Result<In, (int, string)> {
+        if (const Ok(m) = Unknown.to<In>(message)) {
+            return Ok(m);
+        }
+        return match (message) {
+            Binary(_) -> Error((1003, "this WebSocket takes no binary messages")),
+            Text(text) -> match (Json.decode<In>(text)) {
+                Ok(m) -> Ok(m),
+                Error("no JSON is expected here") -> Error((1003, "this WebSocket takes only binary messages")),
+                Error(why) -> Error((1007, why)),
+            },
+        };
     }
 
     /// A body of plain text.

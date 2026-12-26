@@ -157,12 +157,24 @@ module Json {
 //                                         {test, {Fun, Message}, <<>>} for a
 //                                         `Json.Check`; writing checks nothing
 //   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
+//   {direct, [Module], D | none}          only at the top, for a `T` of
+//                                         `<T: json | Binary>`: structs that
+//                                         are never JSON, and the rest of
+//                                         the union
 //
 // It reads and writes JSON with Erlang's own `json` module (OTP 27+). Text
 // that is not sent as it is (what was expected and found, a path) is kept
 // as Erlang iodata until it is written.
 module "Potion.json@" {
     export function decode(text: string, d: unknown): unknown {
+        return match (d) {
+            (#direct, _, #none) -> (#error, "no JSON is expected here"),
+            (#direct, _, inner) -> decode(text, inner),
+            _ -> decode_whole(text, d),
+        };
+    }
+
+    function decode_whole(text: string, d: unknown): unknown {
         // A key given twice: the last one wins.
         const decoders = {object_finish: (pairs: list<unknown>, old: unknown) -> (maps.from_list(lists.reverse(pairs)), old)};
         return match (Erl.attempt(() -> json.decode(text, #ok, decoders))) {
@@ -174,6 +186,61 @@ module "Potion.json@" {
             other -> erlang.error((#case_clause, other)),
         };
     }
+
+    // `Unknown.to<T>(value)` of a `T: json`: what the value is, checked all
+    // the way down.
+    export function to(v: unknown, d: unknown): unknown -> fits(v, d, {}) ? (#ok, v) : (#error, "the value is not of the type asked for");
+
+    function fits(v: unknown, d: unknown, env: map<unknown, unknown>): bool {
+        return match ((v, d)) {
+            (_, (#direct, modules: list<unknown>, inner)) -> erlang.is_record(v) && lists.member(records.get_module(v), modules) || inner != #none && fits(v, inner, env),
+            (n: int, #int64) -> n >= -9_223_372_036_854_775_808 && n <= 9_223_372_036_854_775_807,
+            (_, #json) -> fits_json(v),
+            (items: list<unknown>, (#list, inner)) -> all(items, x -> fits(x, inner, env)),
+            (entries: map<unknown, unknown>, (#map, inner)) -> all(maps.to_list(entries), pair -> match (pair) {
+                (k: string, x) -> fits(x, inner, env),
+                _ -> false,
+            }),
+            ((#ok, x), (#option, inner)) -> fits(x, inner, env),
+            (_, (#struct, _, fields: list<unknown>)) -> is(v, d, env) && all(fields, f -> match (f) {
+                (_, (#tag, _), _, _) -> true,
+                (_, field, inner, _) -> fits(records.get(field, v), inner, env),
+                _ -> false,
+            }),
+            (_, (#check, inner, _)) -> fits(v, inner, env),
+            (_, (#tagged, _, members: list<unknown>)) -> any(members, m -> match (m) {
+                (_, inner) -> fits(v, inner, env),
+                _ -> false,
+            }),
+            (_, (#union, ds: list<unknown>)) -> any(ds, inner -> fits(v, inner, env)),
+            (_, (#rec, id, inner)) -> fits(v, inner, maps.put(id, inner, env)),
+            (_, (#ref, id)) -> fits(v, maps.get(id, env), env),
+            _ -> is(v, d, env),
+        };
+    }
+
+    // A value of the type `Json`.
+    function fits_json(v: unknown): bool {
+        return match (v) {
+            #null -> true,
+            _: int | float | bool | string -> true,
+            items: list<unknown> -> all(items, x -> fits_json(x)),
+            entries: map<unknown, unknown> -> all(maps.to_list(entries), pair -> match (pair) {
+                (k: string, x) -> fits_json(x),
+                _ -> false,
+            }),
+            _ -> false,
+        };
+    }
+
+    function all(items: list<unknown>, test: Fn<unknown, bool>): bool {
+        return match (items) {
+            [] -> true,
+            [x, ...rest] -> test(x) && all(rest, test),
+        };
+    }
+
+    function any(items: list<unknown>, test: Fn<unknown, bool>): bool -> !all(items, x -> !test(x));
 
     function decoded(result: unknown): unknown {
         return match (result) {
@@ -786,6 +853,12 @@ module "Potion.json@" {
     }
 
     export function encode(value: unknown, d: unknown): unknown {
+        if (const (#direct, modules: list<unknown>, inner) = d) {
+            if (erlang.is_record(value) && lists.member(records.get_module(value), modules)) {
+                return erlang.error((#not_json, value));
+            }
+            return encode(value, inner);
+        }
         const encoder = (v: unknown, e: unknown) -> match (v) {
             (#"$object", pairs) -> json.encode_key_value_list(pairs, e),
             _ -> json.encode_value(v, e),

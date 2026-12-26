@@ -107,7 +107,8 @@ a route is exported; the compiler checks that it fits the route: its
   name (`map<string, string>`, the last of a repeated name), the headers by
   their names in lower case (repeated ones joined with `", "`), and the body,
   read whole before the handler.
-- `Response(status, body, headers, cookies: [])`: see [cookies](#cookies).
+- `Response(status, body, headers, cookies: [], socket: #none)`: see
+  [cookies](#cookies) and [WebSockets](#websockets).
 - `Form(fields, errors)`: see [pages and forms](#pages-and-forms).
 - `HttpError(status, message)`: sent as its status with `{"error":
   message}`.
@@ -123,7 +124,8 @@ a route is exported; the compiler checks that it fits the route: its
 - `Http.body<T>(req)`: the body as JSON of type `T`, or a 422 saying why
   not (`"quantity: expected int, found string"`).
 - `Http.json(value, status: 201)`, `Http.text("ok")`, `Http.html(page)`,
-  `Http.redirect("/orders")`.
+  `Http.redirect("/orders")`, `Http.socket<In, Out>(start)` (a
+  [WebSocket](#websockets)).
 - `Http.not_found("no order 12")`, `Http.error(409, "closed")`: errors, as a
   reply or as a `Result`'s error.
 - `Http.header(req, "Authorization")`: a header by its name in any case.
@@ -419,6 +421,85 @@ struct Account(home: string = "/account") {
 new password and log out. `cd login && potion start`, then open
 `http://localhost:4000`.
 
+## WebSockets
+
+```potion
+use Web;
+
+struct Say(text: string);                  // what the page sends
+struct Said(user: string, text: string);   // what it gets
+
+server ChatSocket(client: Client<Said>, room: string, user: User, chat: Topic<string, Said>): Socket<Say> {
+    function init(state: ChatSocket): ChatSocket {
+        state.chat.join(state.room, self());
+        return state;
+    }
+
+    // The page sent a message.
+    export cast received(state: ChatSocket, message: Say): ChatSocket {
+        state.chat.publish(state.room, Said(state.user.name, message.text));
+        return state;
+    }
+
+    // The room has a message.
+    receive(state: ChatSocket, message: Said): ChatSocket {
+        state.client.send(message);
+        return state;
+    }
+}
+
+struct Rooms(chat: Topic<string, Said>) {
+    @Http.get("/chat/{room}")
+    export function join(c: Rooms, room: string, req: Request): Http.Reply {
+        const user = Auth.user(req)?;      // a 401: nothing opens
+        return Http.socket<Say, Said>(client -> ChatSocket.start(client, room: room, user: user, chat: c.chat));
+    }
+}
+```
+
+- `Http.socket<In, Out>(start)` is the reply of an ordinary `GET` route. For
+  each connection it calls `start`, which starts a server with `.start(...)`
+  and gives it. The type arguments are always written.
+- The server implements `Socket<In>`: `cast received(message: In)`. It ends
+  with the connection (its `terminate` runs), and the connection with it.
+  Several types of messages may have a definition each: `received(state,
+  message: Say)`, then `received(state, message: Typing)`.
+- `Client<Out>` is the other end: `client.send(message)`, and
+  `client.close()` or `client.close(4000, "too late")`. The code is 1000 or
+  one from 3000 to 4999 (4000 and up are free for programs). `send` does not
+  wait, and a message to a connection that has closed is lost.
+- Messages are JSON. Several types in one direction are told apart by a tag:
+  `struct Say(text: string): Json.Tagged<#say>;` and `Http.socket<Say |
+  Typing, Said>`.
+- `Text(text)` and `Binary(data)` go as they are: `Http.socket<Text, Text>`
+  for plain texts, `Http.socket<Binary, Binary>` for a client with a binary
+  format of its own, taken apart with `bytes[1, u32(n)]`, and `Http.socket<Say |
+  Binary, Said>` for JSON and binary messages. With `Text` in `In` every text
+  is a `Text`, so there is no JSON beside it.
+- Who the visitor is, is read once, when the connection opens: logging out
+  does not close it. A program that wants that has a `Topic<int,
+  #logged_out>` by the user's id: the server joins it in `init` and closes
+  when the message comes, and the route that logs out publishes it.
+
+| What happens | The connection |
+| --- | --- |
+| a message that is no `In` | closes with 1007 and the reason |
+| a binary message without `Binary` in `In`, or a text with only `Binary` | closes with 1003 |
+| a message over 1 MB (1,000,000 bytes) | closes with 1009 |
+| the server crashes, or does not start | closes with 1011; other connections go on |
+| the server stops by itself | closes with 1000 |
+| the program stops | closes with 1001 |
+| a page of another site, not in `origins` | is not opened: 403 |
+| a request that asks for no WebSocket | 426 |
+| 100 messages wait for the server | nothing more is read until it catches up |
+| the other end is silent | gets a ping every 30 seconds, and closes after 60 without a sign of life |
+
+A test needs no connection: with `Client<Said>(self())` the server sends to
+the test, which receives `(#text, json)`, `(#binary, data)` or `(#close, code,
+why)`. [chat](chat) is a whole site with rooms: `cd chat && potion start`, then
+open `http://localhost:4000` in two windows. WebSockets are for HTTP/1.1, which
+browsers use for them on their own.
+
 ## Requests from other sites
 
 A page of another site can have a visitor's browser send a form to yours. The
@@ -435,6 +516,8 @@ to add to the forms.
 - JSON without cookies, as with a token in `authorization`, is not refused;
   what scripts of other sites may read is for `Http.cors`.
 - `error_pages` and `cors` do not see this 403.
+- A page of another site cannot open a [WebSocket](#websockets) either, though
+  that is a `GET`; `origins` holds for it too.
 
 ## The example site
 
@@ -454,7 +537,7 @@ system chose for port `0`.
 
 - A body over 8 MB (8,000,000 bytes) is a 413.
 - A `raise` in a handler is a 500, which Bandit logs.
-- Not yet: WebSockets, static files, streaming bodies, an `Allow` header on a
+- Not yet: static files, streaming bodies, an `Allow` header on a
   405. The 413 is sent before the handler runs, so middleware such as `cors`
   does not mark it.
 

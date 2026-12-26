@@ -1540,20 +1540,12 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     // A call through the interface checks no constraint, and
                     // passes none of the arguments some of them take.
                     if let Some(b) = w.bounds.first() {
-                        let mut shown: Vec<String> = Vec::new();
-                        if b.number {
-                            shown.push("number".into());
-                        }
-                        if b.json {
-                            shown.push("json".into());
-                        }
-                        shown.extend(b.interfaces.iter().map(|t| t.to_string()));
                         return Err(CompileError::new(
                             format!(
                                 "`{name}` implements `{short}`, whose `{name}` has no constraints: a call through `{short}` checks none, so `{}` cannot have one here (`<{}: {}>`)",
                                 b.param,
                                 b.param,
-                                shown.join(" & ")
+                                b.shown()
                             ),
                             b.span,
                         ));
@@ -2162,6 +2154,17 @@ fn check_bounds(f: &Function) -> Result<()> {
             return Err(CompileError::new(format!("type parameter `{}` has its constraints twice: write them once, joined by `&`", b.param), b.span));
         }
         seen.push(&b.param);
+        for (k, t) in b.direct.iter().enumerate() {
+            if !matches!(t, Type::Struct(_, args) if args.is_empty()) {
+                return Err(CompileError::new(
+                    format!("`{t}` cannot stand after `json |`: only a struct that is not generic can, given as it is and not as JSON, as in `<{}: json | Binary>`", b.param),
+                    b.span,
+                ));
+            }
+            if b.direct[..k].contains(t) {
+                return Err(CompileError::new(format!("`{t}` is listed twice in the constraints of `{}`", b.param), b.span));
+            }
+        }
         for (k, t) in b.interfaces.iter().enumerate() {
             if !matches!(t, Type::Interface(..)) {
                 return Err(CompileError::new(
@@ -5744,6 +5747,13 @@ impl FnCtx<'_> {
                     _ => None,
                 });
                 let target = target.ok_or_else(|| CompileError::new("cannot tell the type of this `Unknown.to`: give it, as in `Unknown.to<int>(value)`", span))?;
+                // A `T: json`: the call passed what a `T` is.
+                if matches!(&target, Type::Var(v) if bound_of(v).is_some_and(|b| b.json)) {
+                    let spec = self.json_spec_whole(&target, "Unknown.to", span)?;
+                    let value = args.pop().expect("one argument");
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "to".into(), args: vec![value, spec], check: false, rust: None });
+                    return Ok(ty);
+                }
                 if let Some(why) = not_checkable(&target, &mut Vec::new()) {
                     return Err(CompileError::new(format!("`Unknown.to` cannot check a `{target}`: {why}"), span));
                 }
@@ -5765,7 +5775,8 @@ impl FnCtx<'_> {
                     args.first().and_then(|a| a.ty.clone())
                 };
                 let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
-                let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
+                let what = format!("Json.{f}");
+                let spec = if f == "decode_texts" { self.json_spec(&target, &mut Vec::new(), &what, span)? } else { self.json_spec_whole(&target, &what, span)? };
                 if f == "decode_texts" {
                     self.only_texts(&target, span)?;
                 }
@@ -9439,6 +9450,38 @@ impl FnCtx<'_> {
         Ok(())
     }
 
+    /// [`Self::json_spec`] of a type that stands alone: also a `T` of
+    /// `<T: json | Binary>`.
+    fn json_spec_whole(&self, t: &Type, what: &str, span: Span) -> Result<Expr> {
+        match t {
+            Type::Var(v) if bound_of(v).is_some_and(|b| !b.direct.is_empty()) => Ok(spec_term(ExprKind::Var(json_param(v)), span)),
+            _ => self.json_spec(t, &mut Vec::new(), what, span),
+        }
+    }
+
+    /// What a call passes for a `p: json | Binary` (`direct` the structs)
+    /// that is a `t`: `{direct, [Module], Description}`, with the members of
+    /// `t` that are such structs, and `none` where it has no others.
+    fn direct_spec(&self, t: &Type, direct: &[Type], what: &str, span: Span) -> Result<Expr> {
+        if let Type::Var(v) = t {
+            if bound_of(v).is_some_and(|b| b.direct.iter().all(|d| direct.contains(d))) {
+                return self.json_spec_whole(t, what, span);
+            }
+        }
+        let (own, rest): (Vec<Type>, Vec<Type>) = t.members().into_iter().partition(|m| direct.contains(m));
+        if own.is_empty() {
+            return self.json_spec(t, &mut Vec::new(), what, span);
+        }
+        let atom = |a: String| Expr::new(ExprKind::Atom(a), span);
+        let modules = own.iter().filter_map(|m| if let Type::Struct(n, _) = m { Some(atom(crate::codegen::struct_atom(n))) } else { None }).collect();
+        let spec = match rest.len() {
+            0 => atom("none".into()),
+            1 => self.json_spec(&rest[0], &mut Vec::new(), what, span)?,
+            _ => self.json_spec(&Type::Union(rest), &mut Vec::new(), what, span)?,
+        };
+        Ok(Expr::new(ExprKind::Tuple(vec![atom("direct".into()), Expr::new(ExprKind::List(modules), span), spec]), span))
+    }
+
     /// The description of type `t` the JSON runtime reads and writes by
     /// (see `Potion.json@` in lib/Json.potion), or an error for a type with no JSON
     /// form. `stack` holds the recursive types and structs being described.
@@ -9643,6 +9686,10 @@ impl FnCtx<'_> {
                 } else {
                     tuple(vec![atom("union"), list(specs)])
                 }
+            }
+            Type::Var(v) if bound_of(v).is_some_and(|b| !b.direct.is_empty()) => {
+                let direct = bound_of(v).map(|b| b.direct).unwrap_or_default().iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(" or ");
+                return Err(CompileError::new(format!("`{what}` cannot take a `{v}` here: it may be a {direct}, which is never JSON"), span));
             }
             // `T: json`: what the call passed.
             Type::Var(v) if bound_of(v).is_some_and(|b| b.json) => spec_term(ExprKind::Var(json_param(v)), span),
@@ -9895,9 +9942,9 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
-                let mut spec = self.json_spec(t, &mut Vec::new(), name, span).map_err(|e| {
+                let mut spec = self.direct_spec(t, &b.direct, name, span).map_err(|e| {
                     let short = name.rsplit('.').next().unwrap_or(name);
-                    CompileError::new(format!("{} (`{short}` takes a `{p}: json`)", e.message), e.span)
+                    CompileError::new(format!("{} (`{short}` takes a `{p}: {}`)", e.message, b.shown()), e.span)
                 })?;
                 spec.ty = Some(Type::Native(HIDDEN.into(), Vec::new()));
                 hidden.push(spec);
@@ -11989,7 +12036,7 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
         Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
         Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
         Type::Native(n, _) if n == "ref" || n == "task" || n == "stream" || n == "Topic" => Some(format!("what a `{n}` is about cannot be checked")),
-        Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is")),
+        Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is, or check a `{v}` itself in a function with `<{v}: json>`")),
         Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
         Type::List(e) => inner(e),
         Type::Map(k, v) => inner(k).or_else(|| inner(v)),

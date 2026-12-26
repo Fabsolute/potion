@@ -1,0 +1,62 @@
+use Web;
+
+extern module os {
+    unchecked function putenv(name: list<int>, value: list<int>): bool;
+}
+
+extern module unicode {
+    unchecked function characters_to_list(text: string): list<int>;
+}
+
+module ChatTest {
+    // The application, on a port that is free.
+    function start() {
+        os.putenv(unicode.characters_to_list("PORT"), unicode.characters_to_list("0"));
+        App.start();
+    }
+
+    function send_to(method: string, path: list<string>, cookies: list<Cookie> = [], body: string = ""): Response {
+        const site = Site.handler();
+        return Http.response(site(Request(
+            method,
+            path,
+            {},
+            {"content-type": "application/x-www-form-urlencoded", "cookie": String.join([c in cookies -> "${c.name}=${c.value}"], "; ")},
+            body
+        )));
+    }
+
+    // A page: this process gets what its server sends.
+    function page(room: string, user: string): server<ChatSocket> receives unknown ->
+        ChatSocket.start(Client<Said | Typist>(self()), room, user, App.Chat);
+
+    function next(): unknown receives unknown -> receive {
+        message -> message,
+        after 500 -> #nothing
+    };
+
+    test "a room opens only for a visitor with a name" {
+        start();
+        assert send_to("GET", ["rooms", "lobby"]).status == 401;
+        assert send_to("GET", ["rooms", "lobby", "socket"]).status == 401;
+        assert send_to("POST", [], body: "name=Ada&room=No+such").status == 422;
+        const entered = send_to("POST", [], body: "name=Ada&room=lobby");
+        assert entered.headers == {"location": "/rooms/lobby"};
+        assert String.contains(send_to("GET", ["rooms", "lobby"], entered.cookies).body, "You are Ada.");
+        assert send_to("GET", ["rooms", "lobby", "socket"], entered.cookies).status == 101;
+    }
+
+    test "what a page says goes to its room" receives unknown {
+        start();
+        const ada = page("tea", "Ada");
+        ada.received(Say(" hi "));
+        assert next() == (#text, "{\"type\":\"said\",\"user\":\"Ada\",\"text\":\"hi\"}");
+        ada.received(Typing());
+        assert next() == (#text, "{\"type\":\"typist\",\"user\":\"Ada\"}");
+        page("cake", "Bob").received(Say("only cake"));
+        assert next() == (#text, "{\"type\":\"said\",\"user\":\"Bob\",\"text\":\"only cake\"}");
+        assert next() == #nothing;
+        ada.received(Say(String.join([_ in 1..501 -> "x"], "")));
+        assert next() == (#close, 4000, "a message has 500 characters at most");
+    }
+}

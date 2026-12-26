@@ -64,10 +64,10 @@ struct Items(prefix: string) {
 }
 
 supervisor TestApp {
-    WebServer(port: 0, handler: Client.handler()) as Web;
+    WebServer(port: 0, handler: HttpClient.handler()) as Web;
 }
 
-module Client {
+module HttpClient {
     export function routed(): Http.Handler {
         return Router.of([Items("item")]) |> Http.logged();
     }

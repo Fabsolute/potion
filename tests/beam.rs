@@ -12195,6 +12195,104 @@ fn functions_of_one_name_errors() {
 }
 
 #[test]
+fn json_or_a_struct() {
+    // `<T: json | Binary>`, and `Unknown.to<T>` of a `T: json`.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("json_or_a_struct");
+    let example = read_example("JsonOrBytes.potion");
+    let src = r##"struct Binary(data: bytes);
+struct Text(text: string): Json.Tagged<#text>;
+struct Say(text: string, n: int64 = 1);
+struct Page<T>(items: list<T>, next: Option<string>);
+struct Tree(name: string, kids: list<Tree>);
+module Main {
+    export type Sent = (#text, string) | (#binary, bytes);
+    export function read<In: json | Text | Binary>(frame: Text | Binary): Result<In, string> {
+        if (const Ok(m) = Unknown.to<In>(frame)) { return Ok(m); }
+        return match (frame) {
+            Text(text) -> Json.decode<In>(text),
+            Binary(_) -> Error("no binary"),
+        };
+    }
+    export function write<Out: json | Binary>(m: Out): Sent {
+        const raw: unknown = m;
+        return match (raw) { Binary(data) -> (#binary, data), _ -> (#text, Json.encode(m)) };
+    }
+    function bad<Out: json | Binary>(m: Out): string -> Json.encode(m);
+    function through<A: json | Binary, B: json>(a: A, b: B): (Sent, Sent) -> (write(a), write(b));
+    export function is_a<T: json>(v: unknown, like: T): bool -> match (Unknown.to<T>(v)) { Ok(_) -> true, Error(_) -> false };
+
+    export function reads(): (Result<Say, string>, Result<Say | Binary, string>, Result<Binary, string>, Result<Text, string>, Result<Say, string>, Result<Binary, string>, Result<Say | int | Binary, string>) -> (
+        read<Say>(Text("{\"text\":\"a\"}")),
+        read<Say | Binary>(Binary(String.to_bytes("x"))),
+        read<Binary>(Text("a")),
+        read<Text>(Text("a")),
+        read<Say>(Binary(String.to_bytes("x"))),
+        read<Binary>(Binary(String.to_bytes("x"))),
+        read<Say | int | Binary>(Text("4"))
+    );
+    export function writes(): list<Sent> -> [write(Say("a")), write(Binary(String.to_bytes("x"))), write<Say | Binary>(Say("b"))];
+    export function thr(): (Sent, Sent) -> through(Binary(String.to_bytes("x")), 5);
+    export function raw(): (#ok, Binary) -> (#ok, Binary(String.to_bytes("x")));
+    export function boom(): string -> bad(Binary(String.to_bytes("x")));
+    export function checks(): list<bool> {
+        const strs: unknown = ["a"];
+        const ints: unknown = [1, 2];
+        const page: unknown = Page([1], #none);
+        const tree: unknown = Tree("a", [Tree("b", [])]);
+        const some: unknown = {"a": 1};
+        return [
+            is_a(strs, [1]), is_a(strs, ["x"]), is_a(ints, [1]), is_a(ints, [1.5]),
+            is_a(page, Page([1], #none)), is_a(page, Page(["a"], #none)), is_a(tree, Tree("", [])), is_a(page, Tree("", [])),
+            is_a(some, {"b": 2}), is_a(some, {"b": "c"}), is_a<Json>(some, 5), is_a<Json>(tree, 5), is_a<Option<int>>((#ok, 1), Ok(1)), is_a<Option<int>>((#ok, "a"), Ok(1)),
+            is_a<int64>(9_223_372_036_854_775_808, (int64) 1), is_a<#a | #b>(#c, #a), is_a<#a | #b>(#b, #a), is_a<int | list<int>>(["a"], 1),
+        ];
+    }
+}
+"##;
+    let outs = build_bodies(&[("JsonOrBytes.potion", &example), ("Main.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "begin {[{raw, <<1, 2>>}, {json, <<\"{\\\"item\\\":\\\"tea\\\",\\\"count\\\":2}\">>}], {ok, O}, {ok, P}, {error, <<\"the value is not of the type asked for\">>}} = 'Potion.JsonOrBytes':demo(), {records:get(count, O), records:get(data, P)} end =:= {2, <<1, 2>>}",
+            "begin {{ok, S}, {ok, B}, {error, <<\"no JSON is expected here\">>}, {ok, T}, {error, <<\"no binary\">>}, {ok, B}, {ok, 4}} = 'Potion.Main':reads(), {records:get(text, S), records:get(data, B), records:get(text, T)} end =:= {<<\"a\">>, <<\"x\">>, <<\"a\">>}",
+            "begin [{text, _}, {binary, <<\"x\">>}, {text, _}] = 'Potion.Main':writes(), true end",
+            "'Potion.Main':thr() =:= {{binary, <<\"x\">>}, {text, <<\"5\">>}}",
+            // A struct that is never JSON is not written as something else.
+            "element(1, element(2, (catch 'Potion.Main':boom()))) =:= {not_json, element(2, 'Potion.Main':raw())}",
+            // (Checked all the way down: elements, fields, `null`, ranges.)
+            "'Potion.Main':checks() =:= [false, true, true, false, true, false, true, false, true, false, true, false, true, false, false, false, true, false]",
+        ],
+    );
+}
+
+#[test]
+fn json_or_a_struct_errors() {
+    let cases = [
+        ("export function f<T: json | Binary>(x: T): string -> enc(x);", "`enc` cannot take a `T` here: it may be a `Binary`, which is never JSON"),
+        ("export function f<T: json | Binary>(x: T): string -> Json.encode([x]);", "`Json.encode` cannot take a `T` here: it may be a `Binary`"),
+        ("export function f<T: json | int>(x: T): string -> Json.encode(x);", "`int` cannot stand after `json |`"),
+        ("export function f<T: json | G<int>>(x: T): string -> Json.encode(x);", "`G<int>` cannot stand after `json |`"),
+        ("export function f<T: json | Binary & I>(x: T): string -> Json.encode(x);", "it cannot be joined with interfaces"),
+        ("export function f<T: json | Binary | Binary>(x: T): string -> Json.encode(x);", "`Binary` is listed twice in the constraints of `T`"),
+        ("function f<T: json | Binary>(x: T): string -> Json.encode(x); export function g(b: Binary): string -> f([b]);", "`f` takes a `T: json | Binary`"),
+        ("function f<T: json | Binary>(x: T): string -> Json.encode(x); export function h<T>(x: T): string -> f(x);", "`f` takes a `T: json | Binary`"),
+        ("export function f<T>(x: unknown, y: T): Result<T, string> -> Unknown.to<T>(x);", "check a `T` itself in a function with `<T: json>`"),
+        ("export function f<T: json>(x: unknown, y: T): Result<list<T>, string> -> Unknown.to<list<T>>(x);", "`Unknown.to` cannot check a `list<T>`"),
+        ("export function f<T: json | Nope>(x: T): string -> Json.encode(x);", "unknown type `Nope`"),
+    ];
+    for (body, want) in cases {
+        let src = format!("struct Binary(data: bytes);\nstruct G<T>(x: T);\ninterface I for T {{ function f(x: T): int; }}\nmodule Q {{ function enc<T: json>(x: T): string -> Json.encode(x); {body} }}");
+        let message = compile_error(&[("Q.potion", src.as_str())], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+#[test]
 fn typed_handlers() {
     // A server's `receive`, `call` and `cast` as several definitions, told
     // apart by the types they take after the state.

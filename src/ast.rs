@@ -1305,8 +1305,20 @@ pub struct Bound {
     /// `T: json`: a type with a JSON form; the call passes how to read and
     /// write it (see [`json_param`]).
     pub json: bool,
+    /// `T: json | Binary`: structs without a JSON form that a `T` may also
+    /// be, alone or in its union.
+    pub direct: Vec<Type>,
     pub interfaces: Vec<Type>,
     pub span: Span,
+}
+
+impl Bound {
+    /// The constraint as written after `T: `.
+    pub fn shown(&self) -> String {
+        let number = self.number.then(|| "number".to_string());
+        let json = self.json.then(|| std::iter::once("json".to_string()).chain(self.direct.iter().map(|t| t.to_string())).collect::<Vec<_>>().join(" | "));
+        number.into_iter().chain(json).chain(self.interfaces.iter().map(|t| t.to_string())).collect::<Vec<_>>().join(" & ")
+    }
 }
 
 /// The name of the parameter that carries what type parameter `t` is (an

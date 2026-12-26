@@ -6,6 +6,7 @@ module Unknown {
     /// (each element of a list, each field of a generic struct), else an
     /// `Error` that names the type. Nothing is converted: `1` is not a
     /// `float`. `T` is a concrete type, and not a function, a process, a
-    /// `ref`, a `task` or a `stream`, which a value does not show.
+    /// `ref`, a `task` or a `stream`, which a value does not show; or the `T`
+    /// of a function with `<T: json>`.
     export function to<T>(value: unknown): Result<T, string> -> raise "the compiler replaces each call of Unknown.to";
 }

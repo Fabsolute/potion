@@ -58,30 +58,30 @@ module CookieTest {
 
     test "cookies go to a browser and come back" {
         const port = WebServer.start(port: 0, handler: Shop.handler).port();
-        const set = Client.send("POST", port, "/theme", body: "koyu; mavi", type: "text/plain");
-        assert Client.status(set) == 303;
-        assert Client.has(set, "set-cookie", "theme=koyu%3B%20mavi; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax");
-        assert Client.count(set, "set-cookie") == 2;
-        assert Client.text(Client.send("GET", port, "/theme", headers: [("cookie", "a=1; theme=koyu%3B%20mavi")])) == "koyu; mavi";
+        const set = HttpClient.send("POST", port, "/theme", body: "koyu; mavi", type: "text/plain");
+        assert HttpClient.status(set) == 303;
+        assert HttpClient.has(set, "set-cookie", "theme=koyu%3B%20mavi; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax");
+        assert HttpClient.count(set, "set-cookie") == 2;
+        assert HttpClient.text(HttpClient.send("GET", port, "/theme", headers: [("cookie", "a=1; theme=koyu%3B%20mavi")])) == "koyu; mavi";
         // Two headers, as HTTP/2 may send them.
-        assert Client.text(Client.send("GET", port, "/theme", headers: [("cookie", "a=1"), ("cookie", "theme=two")])) == "two";
+        assert HttpClient.text(HttpClient.send("GET", port, "/theme", headers: [("cookie", "a=1"), ("cookie", "theme=two")])) == "two";
         const cart = Shop.cart().cookie(Cart([5, 6]));
-        assert Client.text(Client.send("GET", port, "/cart", headers: [("cookie", "cart=${cart.value}")])) == "[5,6]";
-        assert Client.count(Client.send("GET", port, "/forget"), "set-cookie") == 2;
-        assert Client.has(Client.send("GET", port, "/framed"), "set-cookie", "framed=1; Path=/; Secure; HttpOnly; SameSite=None");
+        assert HttpClient.text(HttpClient.send("GET", port, "/cart", headers: [("cookie", "cart=${cart.value}")])) == "[5,6]";
+        assert HttpClient.count(HttpClient.send("GET", port, "/forget"), "set-cookie") == 2;
+        assert HttpClient.has(HttpClient.send("GET", port, "/framed"), "set-cookie", "framed=1; Path=/; Secure; HttpOnly; SameSite=None");
         // One that browsers would not keep is a 500.
-        assert Client.status(Client.send("GET", port, "/big")) == 500;
+        assert HttpClient.status(HttpClient.send("GET", port, "/big")) == 500;
     }
 
     test "secure_cookies: false lets cookies go over plain HTTP" {
         const plain = WebServer.start(port: 0, handler: Shop.handler, secure_cookies: false).port();
-        assert Client.has(Client.send("GET", plain, "/framed"), "set-cookie", "framed=1; Path=/; HttpOnly; SameSite=Lax");
+        assert HttpClient.has(HttpClient.send("GET", plain, "/framed"), "set-cookie", "framed=1; Path=/; HttpOnly; SameSite=Lax");
     }
 
     test "a form or cookies from another site are a 403" {
         const port = WebServer.start(port: 0, handler: Shop.handler, origins: ["https://pay.example"]).port();
-        const form = (headers: list<(string, string)>): int -> Client.status(Client.send("POST", port, "/theme", body: "x=1", headers: headers, type: "application/x-www-form-urlencoded; charset=utf-8"));
-        const json = (headers: list<(string, string)>): int -> Client.status(Client.send("POST", port, "/theme", body: "{}", headers: headers));
+        const form = (headers: list<(string, string)>): int -> HttpClient.status(HttpClient.send("POST", port, "/theme", body: "x=1", headers: headers, type: "application/x-www-form-urlencoded; charset=utf-8"));
+        const json = (headers: list<(string, string)>): int -> HttpClient.status(HttpClient.send("POST", port, "/theme", body: "{}", headers: headers));
         const evil = ("origin", "https://evil.example");
         // No browser says where it is from: a program, not a page.
         assert form([]) == 303;
@@ -103,6 +103,6 @@ module CookieTest {
         assert json([("sec-fetch-site", "cross-site"), evil, ("cookie", "a=1")]) == 403;
         assert json([evil, ("cookie", "a=1")]) == 403;
         // Reading is for everyone.
-        assert Client.text(Client.send("GET", port, "/theme", headers: [("sec-fetch-site", "cross-site"), ("cookie", "theme=dark")])) == "dark";
+        assert HttpClient.text(HttpClient.send("GET", port, "/theme", headers: [("sec-fetch-site", "cross-site"), ("cookie", "theme=dark")])) == "dark";
     }
 }

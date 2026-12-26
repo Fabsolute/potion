@@ -598,7 +598,8 @@ module Inbox {
   `T`, checked all the way down (each element of a list, the fields of a
   generic struct, a recursive type), else an `Error` that names `T`.
   Nothing is converted: `1` is not a `float`. `T` must be known where it
-  is called, and cannot be a function, a `pid`, a server, a `ref`, a
+  is called (in a generic function, it may be a type parameter with the
+  constraint `json`, by itself: `Unknown.to<T>(value)`), and cannot be a function, a `pid`, a server, a `ref`, a
   `task` or a `stream`, which a value does not show. It is called, not
   used as a function value.
 - `unknown | int` is an error: `unknown` is already any value. A type
@@ -1651,6 +1652,30 @@ module Totals {
   structs. It may be joined with interfaces (`<T: json & Named>`), not with
   `number`, whose types have a JSON form already; it gives a `T` no
   functions.
+- `<T: json | Packet>` also takes a struct that is never JSON, for a function
+  that gives it on as it is, such as `struct Packet(data: bytes);`. The `T`
+  of a call is a type with a JSON form, a `Packet`, or a union of both
+  (`Order | Packet`), not a `list<Packet>`. After `json |` stand structs
+  that are not generic, more than one with `|` between them; a struct named
+  there is given as it is even if it has a JSON form. `Json.decode<T>` reads
+  the rest of `T` and never gives a `Packet` (for a `T` that is only a
+  `Packet` it is an `Error`), and `Json.encode` of a `Packet` raises, so
+  match it first. Such a `T` fits another `U: json | Packet`, not a
+  `U: json`, and no `list<T>` or struct of it is read or written.
+
+  ```potion
+  struct Packet(data: bytes);
+
+  module Wire {
+      export function frame<T: json | Packet>(message: T): (#json, string) | (#raw, bytes) {
+          const any: unknown = message;
+          return match (any) {
+              Packet(data) -> (#raw, data),
+              _ -> (#json, Json.encode(message)),
+          };
+      }
+  }
+  ```
 - `T` may be the interface itself (`list<Money>` for `T: Money`) only if each
   function of the interface can be called on a `Money` value: here
   `empty` and `add` cannot, so a `list<Money>` does not fit `total`.

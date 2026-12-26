@@ -13,6 +13,7 @@ extern elixir module Plug.Conn as PlugConn {
     unchecked function read_body(conn: Conn, options: [length: int]): (#ok, string, Conn) | (#more, string, Conn) | (#error, unknown);
     unchecked function merge_resp_headers(conn: Conn, headers: map<string, string>): Conn;
     unchecked function prepend_resp_headers(conn: Conn, headers: list<(string, string)>): Conn;
+    unchecked function upgrade_adapter(conn: Conn, kind: #websocket, args: (atom, Upgrade, [timeout: int, max_frame_size: int, max_fragmented_message_size: int, shutdown_close: int])): Conn;
     unchecked function send_resp(conn: Conn, status: int, body: string): Conn;
 }
 
@@ -28,7 +29,8 @@ extern elixir module URI {
 /// A request that may change something (not `GET`, `HEAD` or `OPTIONS`) and
 /// that a page of another site sent, with the visitor's cookies or as a
 /// form, is a 403, which the handler does not see. `origins` are other
-/// sites that may send them: `["https://pay.example"]`.
+/// sites that may send them: `["https://pay.example"]`. A page of another
+/// site cannot open a WebSocket (`Http.socket`) either.
 ///
 /// `secure_cookies: false` lets browsers keep the cookies over plain HTTP,
 /// for trying a site without HTTPS; never set it for a site in use.
@@ -76,7 +78,18 @@ extern server WebServer(port: int = 4000, handler: Http.Handler, origins: list<s
             return send(web, conn, Http.response(Http.error(403, "this request came from another site")));
         }
         const handler = web.handler;
-        return send(web, conn, Http.response(handler(req)));
+        const r = Http.response(handler(req));
+        if (r.socket == #none) {
+            return send(web, conn, r);
+        }
+        if (String.lower(Http.header(req, "upgrade") ?? "") != "websocket") {
+            return send(web, conn, Http.response(Http.error(426, "this address is a WebSocket")));
+        }
+        // (A browser sends the cookies with it, and lets any page open one.)
+        if (foreign(web, conn, req)) {
+            return send(web, conn, Http.response(Http.error(403, "a page of another site cannot open this WebSocket")));
+        }
+        return send(web, conn, r);
     }
 
     // Whether a page of another origin sent this request, which may change
@@ -92,6 +105,12 @@ extern server WebServer(port: int = 4000, handler: Http.Handler, origins: list<s
         if (!form && Http.header(req, "cookie") == #none) {
             return false;
         }
+        return foreign(web, conn, req);
+    }
+
+    // Whether a page of another origin, which is not in `origins`, sent the
+    // request.
+    function foreign(web: WebServer, conn: Conn, req: Request): bool {
         const Ok(origin) = Http.header(req, "origin") else {
             const site = Http.header(req, "sec-fetch-site") ?? "none";
             return site != "same-origin" && site != "none";
@@ -135,6 +154,11 @@ extern server WebServer(port: int = 4000, handler: Http.Handler, origins: list<s
     function send(web: WebServer, conn: Conn, r: Response): Conn {
         const cookies = [c in r.cookies -> ("set-cookie", (web.secure_cookies ? c : plain(c)).header())];
         const marked = PlugConn.prepend_resp_headers(PlugConn.merge_resp_headers(conn, r.headers), cookies);
+        if (const Ok(up) = r.socket) {
+            // A minute without a sign of life ends the connection (it is
+            // asked for one every 30 seconds).
+            return PlugConn.upgrade_adapter(marked, #websocket, (#"Potion.Web.SocketConnection", up, [timeout: 60_000, max_frame_size: 1_000_000, max_fragmented_message_size: 1_000_000, shutdown_close: 1001]));
+        }
         return PlugConn.send_resp(marked, r.status, r.body);
     }
 }

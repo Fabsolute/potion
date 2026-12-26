@@ -1,0 +1,35 @@
+// `<T: json | Packet>`: a type parameter that has a JSON form, or is a
+// struct that is given as it is. Here messages go out as JSON or as bytes.
+// Run: potion run examples/JsonOrBytes.potion demo
+
+struct Order(item: string, count: int);
+
+// `bytes` have no JSON form, so a `Packet` has none.
+struct Packet(data: bytes);
+
+module JsonOrBytes {
+    export type Frame = (#json, string) | (#raw, bytes);
+
+    export function frame<T: json | Packet>(message: T): Frame {
+        const any: unknown = message;
+        return match (any) {
+            Packet(data) -> (#raw, data),
+            _ -> (#json, Json.encode(message)),
+        };
+    }
+
+    // `Unknown.to<T>` checks a value against the `T` of the call: does it
+    // take a `Packet`? If not, bytes are an error.
+    export function read<T: json | Packet>(frame: Frame): Result<T, string> {
+        return match (frame) {
+            (#raw, data) -> Unknown.to<T>(Packet(data)),
+            (#json, text) -> Json.decode<T>(text),
+        };
+    }
+
+    export function demo(): (list<Frame>, Result<Order, string>, Result<Order | Packet, string>, Result<Order, string>) {
+        const raw = frame(Packet(bytes[1, 2]));
+        const order = frame(Order("tea", 2));
+        return ([raw, order], read<Order>(order), read<Order | Packet>(raw), read<Order>(raw));
+    }
+}

@@ -1064,7 +1064,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             ffix(t, func.span)?;
         }
         for b in func.bounds.iter_mut() {
-            for t in b.interfaces.iter_mut() {
+            for t in b.interfaces.iter_mut().chain(b.direct.iter_mut()) {
                 ffix(t, b.span)?;
             }
         }
@@ -3559,7 +3559,7 @@ impl Parser {
                 if !self.allow_bounds {
                     return Err(CompileError::new("only a function's type parameters have constraints (`function f<T: number>(...)`)", span));
                 }
-                let mut bound = Bound { param: n, number: false, json: false, interfaces: Vec::new(), span };
+                let mut bound = Bound { param: n, number: false, json: false, direct: Vec::new(), interfaces: Vec::new(), span };
                 loop {
                     if self.word("number") {
                         self.advance();
@@ -3570,6 +3570,10 @@ impl Parser {
                         }
                         self.advance();
                         bound.json = true;
+                        // `T: json | Binary`: a struct that is never JSON.
+                        while self.eat(&Tok::Pipe) {
+                            bound.direct.push(self.ty_one()?);
+                        }
                     } else {
                         bound.interfaces.push(self.ty_one()?);
                     }
@@ -3582,6 +3586,9 @@ impl Parser {
                         format!("`number` is `int`, `int64` or `float`, which have a JSON form already: write `<{}: number>`", bound.param),
                         span,
                     ));
+                }
+                if !bound.direct.is_empty() && !bound.interfaces.is_empty() {
+                    return Err(CompileError::new("`json | ...` names structs beside the types with a JSON form, so it stands alone: it cannot be joined with interfaces", span));
                 }
                 if bound.number && !bound.interfaces.is_empty() {
                     return Err(CompileError::new("`number` is `int`, `int64` or `float`, which implement no interfaces: it stands alone", span));

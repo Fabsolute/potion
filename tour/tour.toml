@@ -212,6 +212,7 @@ lessons = [
     "sealed-cookies",
     "sessions",
     "passwords",
+    "web-sockets",
 ]
 
 [[chapter]]

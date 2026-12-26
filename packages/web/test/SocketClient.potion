@@ -1,0 +1,80 @@
+// A WebSocket client for the tests, on OTP's gen_tcp, and the servers it
+// talks to.
+extern module gen_tcp {
+    unchecked function connect(host: #localhost, port: int, options: list<unknown>): (#ok, unknown) | (#error, unknown);
+    unchecked function send(socket: unknown, data: bytes): unknown;
+    unchecked function recv(socket: unknown, size: int, timeout: int): (#ok, bytes) | (#error, unknown);
+    unchecked function close(socket: unknown): #ok;
+}
+
+/// An open connection, or the status and body of the response without one.
+struct Peer(socket: unknown) {
+    export function text(p: Peer, text: string) -> p.frame(1, String.to_bytes(text));
+    export function binary(p: Peer, data: bytes) -> p.frame(2, data);
+
+    /// (A client masks what it sends; a mask of zeros changes nothing.)
+    export function frame(p: Peer, kind: int, data: bytes) {
+        const size = Bytes.size(data);
+        const head = size < 126 ? bytes[u8(0x80 + kind), u8(0x80 + size)] : size < 65_536 ? bytes[u8(0x80 + kind), 0xFE, u16(size)] : bytes[u8(0x80 + kind), 0xFF, u64(size)];
+        gen_tcp.send(p.socket, bytes[...head, u32(0), ...data]);
+    }
+
+    /// The next message, or `#gone` when nothing came in time.
+    export function next(p: Peer, timeout: int = 2000): SocketClient.Frame {
+        const (#ok, bytes[u8(kind), u8(size)]) = gen_tcp.recv(p.socket, 2, timeout) else {
+            return #gone;
+        };
+        const length = match (size) {
+            126 -> match (gen_tcp.recv(p.socket, 2, timeout)) {
+                (#ok, bytes[u16(n)]) -> n,
+                _ -> 0
+            },
+            _ -> size,
+        };
+        const data = length == 0 ? bytes[] : match (gen_tcp.recv(p.socket, length, timeout)) {
+            (#ok, got) -> got,
+            _ -> bytes[]
+        };
+        return match ((kind, data)) {
+            (0x81, _) -> (#text, text_of(data)),
+            (0x82, _) -> (#binary, data),
+            (0x88, bytes[u16(code), ...why]) -> (#closed, code, text_of(why)),
+            (0x89, _) -> #ping,
+            _ -> #gone,
+        };
+    }
+
+    function text_of(data: bytes): string -> Bytes.to_string(data) ?? "not a text";
+
+    export function close(p: Peer) {
+        gen_tcp.close(p.socket);
+    }
+}
+
+module SocketClient {
+    /// What the other end sent.
+    export type Frame = (#text, string) | (#binary, bytes) | (#closed, int, string) | #ping | #gone;
+
+    /// Asks to open a WebSocket: the connection, or the head of another
+    /// response.
+    export function open(port: int, path: string, headers: list<(string, string)> = []): Result<Peer, string> {
+        const (#ok, socket) = gen_tcp.connect(#localhost, port, [#binary, (#active, false)]) else {
+            raise "no connection";
+        };
+        const all = [("host", "localhost:${port}"), ("connection", "Upgrade"), ("upgrade", "websocket"), ("sec-websocket-version", "13"), ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ...headers];
+        const lines = [(name, value) in all -> "${name}: ${value}\r\n"];
+        gen_tcp.send(socket, String.to_bytes("GET ${path} HTTP/1.1\r\n${String.join(lines, "")}\r\n"));
+        const head = read_head(socket, "");
+        return String.contains(head, "HTTP/1.1 101 ") ? Ok(Peer(socket)) : Error(head);
+    }
+
+    function read_head(socket: unknown, head: string): string {
+        if (String.contains(head, "\r\n\r\n")) {
+            return head;
+        }
+        return match (gen_tcp.recv(socket, 1, 2000)) {
+            (#ok, data) -> read_head(socket, "${head}${Bytes.to_string(data) ?? "?"}"),
+            _ -> head,
+        };
+    }
+}
