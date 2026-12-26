@@ -1611,16 +1611,16 @@ Lambdas and function types
 ==================
 
 module L {
-    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | #none, z: () => void): (int) => int {
-        let d = (x: int) => x * 2;
-        let m = () => ({tea: 3});
+    function f(g: (int) -> int, h: list<(int) -> bool>, k: ((int) -> int) | #none, z: () -> void): ((int) -> int) {
+        let d = (x: int) -> x * 2;
+        let m = () -> ({tea: 3});
         let t = (a, b);
         let p = (a);
-        let e = (t): Result<int, string> => {
+        let e = (t): Result<int, string> -> {
             return (#ok, t);
         };
         let r = List.map(xs, Int.to_string);
-        return (x) => x + by;
+        return (x) -> x + by;
     }
 }
 
@@ -1673,11 +1673,13 @@ module L {
                 (type
                   (identifier))))))
         (type
-          (function_type
+          (parenthesized_type
             (type
-              (identifier))
-            (type
-              (identifier))))
+              (function_type
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
         (block
           (let_statement
             (identifier)
@@ -2797,7 +2799,7 @@ module M {
             n = n + x;
             break;
         }
-        let h = () => n as const;
+        let h = () -> n as const;
         const (a, b) = (1, 2);
         return n;
     }
@@ -3356,7 +3358,7 @@ module M {
         let h = c ? 1 : ahmet;
         let i = c ? {a: 1} : {};
         let j = m.leap_year?;
-        let k = (x) => x > 0 ? 1 : 2;
+        let k = (x) -> x > 0 ? 1 : 2;
         let l = user?;
         let s = "${x ? "e" : "o"}";
         return total + (t ? 0.0 : 4.9);
@@ -5041,7 +5043,7 @@ extern module "Potion.task@" as Run {
 
 module T {
     function f(): int {
-        const t: task<int> = Task.start(() => 1);
+        const t: task<int> = Task.start(() -> 1);
         return Task.await(t);
     }
 }
@@ -6552,7 +6554,7 @@ module M {
 Function types with rest parameters
 ================================================================================
 
-struct Command(name: string, run: (..., string) => string, a: (string, ...) => int, b: (...) => unknown);
+struct Command(name: string, run: (..., string) -> string, a: (string, ...) -> int, b: (...) -> unknown);
 
 --------------------------------------------------------------------------------
 
@@ -6598,7 +6600,7 @@ struct Order(id: int, @Shop.column("created_at") @other created: string);
 
 module Shop {
     /// doc
-    @annotation<(..., Request) => Reply>
+    @annotation<(..., Request) -> Reply>
     @deprecated("x")
     export function get(path: string): Route -> Route("GET", path);
     @annotation<Field>
@@ -7321,3 +7323,216 @@ struct Leaf(n: int): Json.Tagged<#leaf, #kind>;
           (atom))
         (type
           (atom))))))
+
+==================
+Bare lambdas, Fn and several types of one name
+==================
+
+module L {
+    type Page<T> = Page<T, int>;
+    type Page<T, Cursor> = (list<T>, Cursor);
+    type Blend = (int, int, int, int) -> int;
+
+    function multiply_by(by: int): Fn<int, int> -> x -> x * by;
+
+    function adder(n: int): ((int) -> int) -> x -> x + n;
+
+    function f(xs: list<int>, w: Fn<..., int, string>) {
+        let big = List.filter(xs, p -> p > 100);
+        let s = [n in List.map(xs, x -> x + 1) if ok -> n];
+        let l = [g, (x: int) -> x + 1];
+        let r = match (v) {
+            n if ready -> n,
+            _ -> y -> y,
+        };
+        let q = receive {
+            m -> m,
+            after wait -> #gone,
+        };
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (identifier)
+        (type_parameters
+          (identifier))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (type_declaration
+        (identifier)
+        (type_parameters
+          (identifier)
+          (identifier))
+        (type
+          (tuple_type
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))
+            (type
+              (identifier)))))
+      (type_declaration
+        (identifier)
+        (type
+          (function_type
+            (type
+              (identifier))
+            (type
+              (identifier))
+            (type
+              (identifier))
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier))))
+        (arrow_body
+          (lambda
+            (lambda_parameters
+              (lambda_parameter
+                (identifier)))
+            (binary_expression
+              (identifier)
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (parenthesized_type
+            (type
+              (function_type
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
+        (arrow_body
+          (lambda
+            (lambda_parameters
+              (lambda_parameter
+                (identifier)))
+            (binary_expression
+              (identifier)
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (rest_parameter)
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
+        (block
+          (let_statement
+            (identifier)
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier)
+                (lambda
+                  (lambda_parameters
+                    (lambda_parameter
+                      (identifier)))
+                  (binary_expression
+                    (identifier)
+                    (integer))))))
+          (let_statement
+            (identifier)
+            (list_comprehension
+              (for_source
+                (identifier)
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier)
+                    (lambda
+                      (lambda_parameters
+                        (lambda_parameter
+                          (identifier)))
+                      (binary_expression
+                        (identifier)
+                        (integer))))))
+              (identifier)
+              (identifier)))
+          (let_statement
+            (identifier)
+            (list
+              (identifier)
+              (lambda
+                (lambda_parameters
+                  (lambda_parameter
+                    (identifier)
+                    (type
+                      (identifier))))
+                (binary_expression
+                  (identifier)
+                  (integer)))))
+          (let_statement
+            (identifier)
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (identifier)
+                (identifier)
+                (identifier))
+              (match_arm
+                (identifier)
+                (lambda
+                  (lambda_parameters
+                    (lambda_parameter
+                      (identifier)))
+                  (identifier)))))
+          (let_statement
+            (identifier)
+            (receive_expression
+              (match_arm
+                (identifier)
+                (identifier))
+              (after_arm
+                (identifier)
+                (atom)))))))))

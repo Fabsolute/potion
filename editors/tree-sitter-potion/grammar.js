@@ -65,7 +65,7 @@ module.exports = grammar({
     [$.label, $._map_key],
     // `((n: int))`: a parenthesized typed pattern vs a tuple of one.
     [$._pattern, $.parenthesized_pattern],
-    // `(x)` / `(x, y)`: an expression or tuple, or lambda parameters if `=>` follows.
+    // `(x)` / `(x, y)`: an expression or tuple, or lambda parameters if `->` follows.
     // `(int, int)`: a tuple type, or the parameters of a function type.
     [$.function_type, $.tuple_type],
     // `Cat(name: n as m)`: a named field, not a typed name (the compiler
@@ -79,7 +79,6 @@ module.exports = grammar({
     [$.pattern_type, $.struct_pattern],
     [$.pattern_type, $.argument_list],
     [$._expression, $.lambda_parameter],
-    [$.typed_pattern, $.lambda_parameter],
     [$.typed_pattern, $._keyword_key],
     [$.type, $.list_pattern],
     [$.type, $.list_pattern, $._expression],
@@ -100,6 +99,13 @@ module.exports = grammar({
     [$.generic_type, $.type_arguments],
     [$.qualified_type, $.remote_function],
     [$.type, $._literal_pattern],
+    // `(x: int, y)`: lambda parameters, or a typed pattern (a head type).
+    [$.type, $._head_type],
+    [$._head_type, $._expression],
+    [$._head_type, $._literal_pattern, $._expression],
+    [$._head_type, $._pattern, $._expression],
+    [$._head_type, $._literal_pattern],
+    [$._head_type, $._pattern],
   ],
 
   rules: {
@@ -212,7 +218,7 @@ module.exports = grammar({
       optional(seq('as', field('alias', $.identifier))),
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
-      optional(seq(':', field('return_type', $.type))),
+      optional(seq(':', field('return_type', alias($._head_type, $.type)))),
       // `extern rust`: a Potion body, used when the Rust one cannot be.
       choice(';', field('body', $.block)),
     ),
@@ -268,7 +274,7 @@ module.exports = grammar({
     test_declaration: $ => seq(
       'test',
       field('name', $.string),
-      optional(seq('receives', field('receives', $.type))),
+      optional(seq('receives', field('receives', alias($._head_type, $.type)))),
       field('body', $.block),
     ),
 
@@ -316,7 +322,7 @@ module.exports = grammar({
       field('kind', choice('call', 'cast')),
       field('name', $.identifier),
       field('parameters', $.parameter_list),
-      optional(seq(':', field('return_type', $.type))),
+      optional(seq(':', field('return_type', alias($._head_type, $.type)))),
       // `call size(): int timeout 1000;`
       optional(seq('timeout', field('timeout', $.integer))),
       $._function_end,
@@ -363,14 +369,14 @@ module.exports = grammar({
         field('kind', choice('call', 'cast')),
         field('name', $.identifier),
         field('parameters', $.parameter_list),
-        optional(seq(':', field('return_type', $.type))),
+        optional(seq(':', field('return_type', alias($._head_type, $.type)))),
         optional(seq('timeout', field('timeout', $.integer))),
         $._function_end,
       ),
       seq(
         field('kind', 'receive'),
         field('parameters', $.parameter_list),
-        optional(seq(':', field('return_type', $.type))),
+        optional(seq(':', field('return_type', alias($._head_type, $.type)))),
         $._function_end,
       ),
     ),
@@ -450,7 +456,7 @@ module.exports = grammar({
       field('direction', choice('upgrade', 'downgrade')),
       field('name', $.identifier),
       field('parameters', $.parameter_list),
-      optional(seq(':', field('return_type', $.type))),
+      optional(seq(':', field('return_type', alias($._head_type, $.type)))),
       field('body', $.block),
     ),
 
@@ -512,9 +518,9 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
       // No return type means `void`.
-      optional(seq(':', field('return_type', $.type))),
+      optional(seq(':', field('return_type', alias($._head_type, $.type)))),
       // `receives T`: the messages its process takes.
-      optional(seq('receives', field('receives', $.type))),
+      optional(seq('receives', field('receives', alias($._head_type, $.type)))),
       // `native function send<T>(...): void;` (built in, Core only), or a
       // signature whose clauses follow.
       $._function_end,
@@ -596,18 +602,35 @@ module.exports = grammar({
 
     keyword_type_entry: $ => seq(field('key', choice(alias($.identifier, $.map_key), $.string)), ':', field('type', $.type)),
 
-    // `(int, int) => int`, `() => void`; grouped inside a union:
-    // `((int) => int) | :none`. One `...` stands for any further
-    // parameters: `(..., Request) => Reply`, `(...) => int`.
+    // `(int, int) -> int`, `() -> void` (the same types as `Fn<int, int,
+    // int>`, `Fn<void>`); grouped inside a union: `((int) -> int) | #none`.
+    // One `...` stands for any further parameters: `(..., Request) -> Reply`.
     function_type: $ => prec.right(-1, seq(
       '(',
       optional(seq(commaSep1(field('parameter', choice($.type, $.rest_parameter))), optional(','))),
       ')',
-      '=>',
+      '->',
       field('return_type', $.type),
     )),
 
     rest_parameter: _ => '...',
+
+    // A type after a header's `:` (a return type, `receives`), a lambda's
+    // `:` and a typed pattern's `q:`, where an arrow would end it: the arrow
+    // form needs parentheses there, `: ((int) -> int) -> x -> x + n`.
+    _head_type: $ => choice(
+      $.identifier,
+      $.qualified_type,
+      $.generic_type,
+      $.tuple_type,
+      $.atom,
+      alias($._head_union_type, $.union_type),
+      $.parenthesized_type,
+      $.keyword_list_type,
+      $.pattern_type,
+    ),
+
+    _head_union_type: $ => prec.left(seq(alias($._head_type, $.type), '|', alias($._head_type, $.type))),
 
     parenthesized_type: $ => seq('(', $.type, ')'),
 
@@ -619,11 +642,12 @@ module.exports = grammar({
 
     union_type: $ => prec.left(seq($.type, '|', $.type)),
 
+    // `Fn<..., Request, Reply>`: one `...` stands for any further parameters.
     generic_type: $ => seq(
       field('name', choice($.identifier, $.qualified_type)),
       '<',
-      field('argument', $.type),
-      repeat(seq(',', field('argument', $.type))),
+      field('argument', choice($.type, $.rest_parameter)),
+      repeat(seq(',', field('argument', choice($.type, $.rest_parameter)))),
       '>',
     ),
 
@@ -876,7 +900,7 @@ module.exports = grammar({
 
     // `n: int`
     // The `|` after a type is the type's (`n: int | float`).
-    typed_pattern: $ => prec(-1, seq(field('pattern', $.identifier), ':', field('type', $.type))),
+    typed_pattern: $ => prec(-1, seq(field('pattern', $.identifier), ':', field('type', alias($._head_type, $.type)))),
 
     // `{tea: (t: int)}`
     parenthesized_pattern: $ => seq('(', $.typed_pattern, ')'),
@@ -1037,7 +1061,7 @@ module.exports = grammar({
         field('value', $._expression),
       )),
       // `(T) n`: a `number` type parameter (a capitalized name, and only
-      // when nothing else parses: `(x) => x`, `(a) - b` stay as they are)
+      // when nothing else parses: `(x) -> x`, `(a) - b` stay as they are)
       prec.dynamic(-1, seq(
         '(',
         field('type', alias($.identifier, $.type)),
@@ -1160,7 +1184,7 @@ module.exports = grammar({
     // `spawn { ... }`, `spawn receives Msg { ... }`: a block in a new
     // process, a `pid<void>` or `pid<Msg>`. As a statement the `;` is
     // optional.
-    spawn_block: $ => seq(choice('spawn', 'spawn_link'), optional(seq('receives', field('receives', $.type))), field('body', $.block)),
+    spawn_block: $ => seq(choice('spawn', 'spawn_link'), optional(seq('receives', field('receives', alias($._head_type, $.type)))), field('body', $.block)),
 
     // `divide(a, b)?`: the value of `(:ok, value)`, else return it.
     try_expression: $ => prec(PREC.question, seq(field('value', $._expression), '?')),
@@ -1248,13 +1272,25 @@ module.exports = grammar({
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
-    // `(x: int, y) => x + y`, `(t): Result<int, string> => { ... }`
+    // `(x: int, y) -> x + y`, `(t): Result<int, string> -> { ... }`, and
+    // one parameter without a type needs no parentheses: `p -> p > 100`.
     lambda: $ => prec.right(-1, seq(
-      field('parameters', $.lambda_parameters),
-      optional(seq(':', field('return_type', $.type))),
-      '=>',
+      choice(
+        seq(
+          field('parameters', $.lambda_parameters),
+          optional(seq(':', field('return_type', alias($._head_type, $.type)))),
+        ),
+        field('parameters', alias($._bare_lambda_parameters, $.lambda_parameters)),
+      ),
+      '->',
       field('body', choice(prec(1, $.block), $._expression)),
     )),
+
+    _bare_lambda_parameters: $ => alias($._bare_lambda_parameter, $.lambda_parameter),
+
+    // (weaker than an expression: in a match guard, a comprehension's source
+    // or filter and an `after` time, the first `->` ends that part)
+    _bare_lambda_parameter: $ => prec(-1, field('name', $.identifier)),
 
     lambda_parameters: $ => seq(
       '(',

@@ -5679,6 +5679,10 @@
         "required": true,
         "types": [
           {
+            "type": "rest_parameter",
+            "named": true
+          },
+          {
             "type": "type",
             "named": true
           }
@@ -14491,10 +14495,6 @@
   },
   {
     "type": "==",
-    "named": false
-  },
-  {
-    "type": "=>",
     "named": false
   },
   {

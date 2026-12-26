@@ -206,8 +206,8 @@
 (function_declaration (native) @keyword)
 
 ; Lambdas
-(lambda "=>" @operator)
-(function_type "=>" @operator)
+(lambda "->" @operator)
+(function_type "->" @operator)
 (lambda_parameter name: (identifier) @variable.parameter)
 (or_pattern "|" @operator)
 (binding) @keyword
