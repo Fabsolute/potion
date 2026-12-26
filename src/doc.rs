@@ -115,9 +115,12 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             None => "function",
         };
         let signature = if f.clauses == Clauses::Typed {
-            // Clauses of different types: what they take together.
-            let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.label.as_deref().unwrap_or(&p.name), p.ty)).collect();
-            format!("function {}({}): {}", arity::plain(&f.name), params.join(", "), f.ret)
+            // Told apart by their types: each definition on its own line.
+            (1..)
+                .map_while(|i| m.functions.iter().find(|g| g.name == arity::typed_clause(&f.name, f.params.len(), i)))
+                .map(|g| signature(text(g.span), g.span, true))
+                .collect::<Vec<_>>()
+                .join("\n")
         } else {
             signature(text(f.span), f.span, true)
         };

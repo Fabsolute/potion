@@ -1,0 +1,45 @@
+// A server's `receive`, `call` and `cast` written as several definitions,
+// one for each type they take.
+// Run: potion run examples/TypedHandlers.potion demo
+
+struct Said(who: string, text: string);
+struct Typing(who: string);
+
+server Room(lines: list<string> = [], typing: list<string> = []) {
+    // One `receive` for each type of message, one right after the other.
+    // The server takes `Said | Typing` messages.
+    receive(state: Room, message: Said): Room {
+        state.lines = ["${message.who}: ${message.text}", ...state.lines];
+        state.typing = [w in state.typing if (w != message.who) -> w];
+        return state;
+    }
+
+    receive(state: Room, message: Typing): Room -> {...state, typing: [message.who, ...state.typing]};
+
+    // Each definition of a `call` has its own reply type.
+    export call line(state: Room, index: int): Option<string> -> List.nth(state.lines, index);
+    export call line(state: Room, part: string): list<string> -> [l in state.lines if (String.contains(l, part)) -> l];
+
+    export cast keep(state: Room, count: int): Room -> {...state, lines: List.take(state.lines, count)};
+    export cast keep(state: Room, who: string): Room -> {...state, lines: [l in state.lines if (String.contains(l, "${who}: ")) -> l]};
+
+    export call typing(state: Room): list<string> -> state.typing;
+}
+
+module TypedHandlers {
+    export function demo(): (Option<string>, list<string>, list<string>, list<string>, list<string>) {
+        const room = Room.start();
+        send(room, Typing("ada"));
+        send(room, Typing("bob"));
+        send(room, Said("ada", "tea?"));
+        send(room, Said("bob", "tea!"));
+        send(room, Said("ada", "now"));
+        const last = room.line(0);          // an `Option<string>`
+        const tea = room.line("tea");       // a `list<string>`
+        const typing = room.typing();
+        room.keep(2);
+        const two = room.line("");
+        room.keep("bob");
+        return (last, tea, typing, two, room.line(""));
+    }
+}

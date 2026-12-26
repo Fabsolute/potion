@@ -1060,7 +1060,16 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
             return Err(CompileError::new(format!("`{}` is a function the server runs itself: name the `call` or `cast` otherwise", f.name), f.span));
         }
         let takes_state = f.params.first().is_some_and(|p| p.ty == state);
-        let shape = |what: &str| Err(CompileError::new(what.replace("S", &state.to_string()), f.span));
+        // Typed clauses: the definition that does not fit has the error.
+        let defs: Vec<&Function> = match f.clauses {
+            Clauses::Typed => (1..).map_while(|i| module.functions.iter().find(|g| g.name == crate::arity::typed_clause(&f.name, f.params.len(), i))).collect(),
+            _ => Vec::new(),
+        };
+        let wrong = match &f.handler {
+            Some(Handler::Cast | Handler::Receive) if takes_state => defs.iter().find(|g| g.ret != state).map(|g| g.span),
+            _ => None,
+        };
+        let shape = |what: &str| Err(CompileError::new(what.replace("S", &state.to_string()), wrong.unwrap_or(f.span)));
         match &f.handler {
             None if f.name == "init" => {
                 if f.params.len() != 1 || !takes_state || f.ret != state || f.visibility == Visibility::Export {
@@ -1082,17 +1091,26 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                 if !takes_state {
                     return shape("a `call` takes the state first: `call get(state: S, ...): Reply`");
                 }
+                // Several definitions told apart by type: `call_reply` of the
+                // whole is the one of each.
+                let gives = f.call_reply(&module.name).1;
+                if let Some(g) = defs.iter().find(|g| g.call_reply(&module.name).1 != gives) {
+                    return Err(CompileError::new(
+                        format!("either every definition of `{}` returns the new state too (`(Reply, {state})`), or none does", f.name),
+                        g.span,
+                    ));
+                }
                 if *timeout <= 0 {
                     return shape("a `timeout` is a number of milliseconds above 0");
                 }
             }
             Some(Handler::Cast) => {
-                if !takes_state || f.ret != state {
+                if !takes_state || f.ret != state || wrong.is_some() {
                     return shape("a `cast` takes the state first and gives the new state: `cast put(state: S, ...): S`");
                 }
             }
             Some(Handler::Receive) => {
-                if f.params.len() != 2 || !takes_state || f.ret != state {
+                if f.params.len() != 2 || !takes_state || f.ret != state || wrong.is_some() {
                     return shape("`receive` takes the state and a message and gives the new state: `receive(state: S, message: T): S`");
                 }
                 message = f.params[1].ty.clone();
@@ -6275,19 +6293,19 @@ impl FnCtx<'_> {
         if !sig.exported && s != self.module {
             return Err(CompileError::new(format!("`{f}` is not exported by server `{s}` (mark it `export`)"), span));
         }
+        let reply_of = |t: &Type| match (&sig.handler, t) {
+            (Some(Handler::Cast), _) => Type::Void,
+            (_, Type::Tuple(ts)) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == s) => ts[0].clone(),
+            (_, t) => t.clone(),
+        };
         let (ret, timeout) = match &sig.handler {
-            Some(Handler::Call { timeout }) => {
-                let reply = match &sig.ret {
-                    Type::Tuple(ts) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == s) => ts[0].clone(),
-                    t => t.clone(),
-                };
-                (reply, Some(*timeout))
-            }
+            Some(Handler::Call { timeout }) => (reply_of(&sig.ret), Some(*timeout)),
             _ => (Type::Void, None),
         };
         let client = Sig {
             params: sig.params[1..].to_vec(),
             ret: ret.clone(),
+            overloads: sig.overloads.iter().map(|(ps, r)| (ps[1..].to_vec(), reply_of(r))).collect(),
             handler: None,
             names: sig.names.get(1..).unwrap_or_default().to_vec(),
             defaults: sig.defaults.get(1..).unwrap_or_default().to_vec(),

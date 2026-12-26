@@ -1,0 +1,27 @@
+struct Said(who: string, text: string);
+struct Typing(who: string);
+
+server Room(lines: list<string> = [], typing: int = 0) {
+    receive(state: Room, message: Said): Room {
+        state.lines = ["${message.who}: ${message.text}", ...state.lines];
+        return state;
+    }
+
+    receive(state: Room, message: Typing): Room {
+        IO.println("${message.who} is typing");
+        return {...state, typing: state.typing + 1};
+    }
+
+    export call line(state: Room, index: int): Option<string> -> List.nth(state.lines, index);
+    export call line(state: Room, part: string): list<string> -> [l in state.lines if (String.contains(l, part)) -> l];
+}
+
+module Main {
+    export function main(): (Option<string>, list<string>) {
+        const room = Room.start();
+        send(room, Typing("ada"));
+        send(room, Said("ada", "tea?"));
+        send(room, Said("bob", "yes, tea"));
+        return (room.line(0), room.line("tea"));
+    }
+}

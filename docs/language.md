@@ -2258,6 +2258,9 @@ module Shapes {
   fits without it, so `double(3)` is an `int`. An argument of a union type
   that several definitions cover together (`int | float`) gives the union
   of their return types.
+- A server's `call`, `cast` and `receive` may be typed clauses too, told
+  apart by what they take after the state: see
+  [Servers](#servers-and-supervisors).
 - Two definitions with the same types, or types that cannot be told apart
   at run time (`list<int>` and `list<string>`), are errors. Return types
   may look alike (`wrap(n: int): list<int>` and `wrap(s: string):
@@ -3471,7 +3474,38 @@ module Shop {
   and is fully checked. Calls and casts are not called on the state
   (`Cache().get(...)` and `Cache.get(state, ...)` are errors); inside the
   server, `get(state, key)` is a plain call of the function.
-- `receive(state, message: T): State` (at most one, not exported) takes
+- **Several definitions told apart by type.** `receive`, `call` and `cast`
+  can be [typed clauses](#clauses-and---bodies), one right after the other,
+  with one definition for each type of message:
+
+  ```potion
+  struct Said(who: string, text: string);
+  struct Typing(who: string);
+
+  server Room(lines: list<string> = [], typing: list<string> = []) {
+      receive(state: Room, message: Said): Room {
+          state.lines = ["${message.who}: ${message.text}", ...state.lines];
+          return state;
+      }
+      receive(state: Room, message: Typing): Room -> {...state, typing: [message.who, ...state.typing]};
+
+      export call line(state: Room, index: int): Option<string> -> List.nth(state.lines, index);
+      export call line(state: Room, part: string): list<string> -> [l in state.lines if (String.contains(l, part)) -> l];
+  }
+  ```
+
+  The server takes the union of the types: `Room.receive` is `Said |
+  Typing`, and so is the `T` of its `pid<T>`. A call through a
+  `server<Room>` picks the definition as a call of a function does:
+  `room.line(0)` is an `Option<string>`, `room.line("ada")` a
+  `list<string>`. Every definition takes the state first, a `cast` and a
+  `receive` give it back, and the definitions of one `call` all return the
+  new state too (`(Reply, State)`) or none does, with the same `timeout`.
+  Together they can implement a handler of an
+  [interface](#interfaces-and-servers): their types then form exactly the
+  type written there. `init` and `terminate` have one definition.
+- `receive(state, message: T): State` (at most one, or typed clauses; not
+  exported) takes
   the messages from `send(cache, ...)` and `send_after(...)`. Inside the
   server (its handlers and private functions), `self()` is a `pid<T>`
   (`pid<void>` without a `receive`). Messages of another type are logged and

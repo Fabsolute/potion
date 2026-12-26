@@ -151,6 +151,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/MapKeys.potion](examples/MapKeys.potion) | map reads: `m[key]` after `Map.has_key` or an assignment, `unchecked m[key]`, `let {tea} = unchecked m;` |
 | [examples/Narrowing.potion](examples/Narrowing.potion) | narrowing: after `if (port == #none) { ... }` `port` is an `int`; fields, `match` arms, comprehensions, `port ??= 80;` |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
+| [examples/TypedHandlers.potion](examples/TypedHandlers.potion) | a server's `receive`, `call` and `cast` written as several definitions, one for each type they take: `receive(state: Room, message: Said): Room` and `receive(state: Room, message: Typing): Room` |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |
 | [examples/TypesOfOneName.potion](examples/TypesOfOneName.potion) | several `type`s of one name, told apart by their number of type arguments: `Page<T>` and `Page<T, Cursor>` |
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |

@@ -1,0 +1,2 @@
+ada is typing
+=> ((#ok, "bob: yes, tea"), ["bob: yes, tea", "ada: tea?"])

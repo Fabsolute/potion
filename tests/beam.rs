@@ -12195,6 +12195,118 @@ fn functions_of_one_name_errors() {
 }
 
 #[test]
+fn typed_handlers() {
+    // A server's `receive`, `call` and `cast` as several definitions, told
+    // apart by the types they take after the state.
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("typed_handlers");
+    let example = read_example("TypedHandlers.potion");
+    let src = r#"struct Told(who: string);
+struct Wrote(who: string);
+interface Inbox<In> for server {
+    cast received(message: In);
+    call ask(message: In): string;
+}
+server Chat(n: int = 0): Inbox<Told | Wrote> {
+    export call x(state: Chat, a: int): (int, Chat) timeout 1000 -> (a, {...state, n: a});
+    export call x(state: Chat, a: string): (string, Chat) timeout 1000 -> (a, state);
+    // (Another number of arguments is another `call`.)
+    export call x(state: Chat): int -> state.n;
+    export call both(state: Chat, a: int | string): (int | string, Chat) -> x(state, a);
+    export call one(state: Chat): int {
+        const (k, s) = x(state, 3);
+        return k + s.n;
+    }
+    export cast put(state: Chat, a: int, b: int): Chat -> {...state, n: a + b};
+    export cast put(state: Chat, a: string, _b: string): Chat -> {...state, n: String.length(a)};
+    receive(state: Chat, message: int): Chat {
+        send(self(), "abc");
+        if (message > 3) {
+            return state;
+        }
+        return {...state, n: message};
+    }
+    receive(state: Chat, message: string): Chat -> {...state, n: state.n + String.length(message)};
+    export cast received(state: Chat, message: Wrote): Chat -> {...state, n: state.n + 1};
+    export cast received(state: Chat, message: Told): Chat -> {...state, n: state.n + 10};
+    export call ask(state: Chat, message: Wrote): string -> message.who;
+    export call ask(state: Chat, message: Told): string -> "said ${message.who}";
+}
+module Main {
+    function any(c: server<Chat>, v: int | string): int | string -> c.x(v);
+    function tell(b: Inbox<Told | Wrote>): string {
+        b.received(Told("a"));
+        b.received(Wrote("b"));
+        return b.ask(Told("z"));
+    }
+    export function calls(): (string, int | string, int, int | string, int) {
+        const c = Chat.start();
+        return (c.x("tea"), c.both("q"), c.one(), any(c, 8), c.x());
+    }
+    export function casts(): (int, int, string, int) {
+        const c = Chat.start();
+        c.put(1, 2);
+        const three = c.x();
+        c.put("ab", "c");
+        return (three, c.x(), tell(c), c.x());
+    }
+    export function sent(): int {
+        const c = Chat.start();
+        const p: pid<int | string> = c;
+        send(p, "four");
+        const four = c.x();
+        send(c, 2);
+        c.x();
+        return four * 100 + c.x();
+    }
+}
+"#;
+    let outs = build_bodies(&[("TypedHandlers.potion", &example), ("Main.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.TypedHandlers':demo() =:= {{ok, <<\"ada: now\">>}, [<<\"bob: tea!\">>, <<\"ada: tea?\">>], [], [<<\"ada: now\">>, <<\"bob: tea!\">>], [<<\"bob: tea!\">>]}",
+            "'Potion.Main':calls() =:= {<<\"tea\">>, <<\"q\">>, 6, 8, 8}",
+            "'Potion.Main':casts() =:= {3, 2, <<\"said z\">>, 13}",
+            "'Potion.Main':sent() =:= 405",
+        ],
+    );
+}
+
+#[test]
+fn typed_handler_errors() {
+    let said = "receive(state: Q, m: Said): Q -> state;";
+    let typing = "receive(state: Q, m: Typing): Q -> state;";
+    let cases = [
+        (format!("{said} receive(state: Q, m: Said): Q -> state;"), "", "this definition of `receive` can never run"),
+        (format!("{said} call x(state: Q): int -> 1; {typing}"), "", "`receive` with 1 argument is defined twice: definitions told apart by the types of their parameters stand one right after the other"),
+        (format!("{said} receive(state: int, m: Typing): Q -> state;"), "", "every definition of `receive` takes the server's state first, with the same type"),
+        (format!("{said} receive(state: Q, m: Typing): int -> 1;"), "", "`receive` takes the state and a message and gives the new state"),
+        ("cast x(state: Q, a: int): Q -> state; cast x(state: Q, a: string) { }".into(), "", "a `cast` takes the state first and gives the new state"),
+        ("call x(state: Q, a: int): (int, Q) -> (a, state); call x(state: Q, a: string): string -> a;".into(), "", "either every definition of `x` returns the new state too (`(Reply, Q)`), or none does"),
+        ("call x(state: Q, a: int): int timeout 100 -> a; call x(state: Q, a: string): string -> a;".into(), "", "every definition of `x` has the same `timeout`"),
+        ("export call x(state: Q, a: int): int -> a; call x(state: Q, a: string): string -> a;".into(), "", "`export` goes on every typed clause of `x` or on none"),
+        ("call x(state: Q): int -> 1; call x(state: Q): string -> \"a\";".into(), "", "`x` with 0 arguments is defined twice"),
+        ("call x(state: Q, a: int): int -> a; cast x(state: Q, a: string): Q -> state;".into(), "", "`x` with 1 argument is defined twice"),
+        ("receive(state: Q, m: list<int>): Q -> state; receive(state: Q, m: list<string>): Q -> state;".into(), "", "`list<int>` and `list<string>` cannot be told apart at run time"),
+        ("function init(state: Q): Q -> state; function init(state: int): Q -> Q();".into(), "", "`init` takes the first state"),
+        ("export call x(state: Q, a: int): int -> 1; export call x(state: Q, a: string): string -> a;".into(), "Q.start().x(#a);", "no definition of `Q.x` takes `(#a)`: its definitions take `(int)`, `(string)`"),
+        ("export call x(state: Q, a: int): int -> 1; export call x(state: Q, a: string): string -> a;".into(), "const n: int = Q.start().x(\"a\");", "expected `int`, found `string`"),
+        (format!("{said} {typing}"), "send(Q.start(), 5);", "expected `Said | Typing`, found `int`"),
+    ];
+    for (body, run, want) in cases {
+        let src = format!("struct Said(who: string);\nstruct Typing(who: string);\nserver Q(n: int = 0) {{ {body} }}\nmodule M {{ export function g() {{ {run} }} }}");
+        let message = compile_error(&[("Q.potion", src.as_str())], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+        assert!(!message.contains(potion::arity::MARK), "{message}");
+    }
+}
+
+#[test]
 fn types_of_one_name() {
     // Told apart by their number of type arguments, in the same module and
     // in another one.

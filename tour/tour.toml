@@ -141,6 +141,7 @@ lessons = [
     "monitors",
     "links",
     "servers",
+    "typed-handlers",
     "timers",
     "cancelling",
     "supervisors",

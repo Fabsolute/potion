@@ -83,7 +83,7 @@ pub fn separate(module: &mut Module) -> Result<()> {
         separate(m)?;
     }
     let interface = module.interface.is_some();
-    let mut seen: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    let mut seen: HashMap<String, Vec<&Function>> = HashMap::new();
     let fixed: &[&str] = match (module.server, module.extern_server) {
         (true, _) => &["init", "receive", "terminate"],
         (_, true) => &["start"],
@@ -94,17 +94,25 @@ pub fn separate(module: &mut Module) -> Result<()> {
     all.sort_by_key(|f| (f.span.file, f.span.line, f.span.col));
     for f in all {
         let name = plain(&f.name);
-        let ranges = seen.entry(name.to_string()).or_default();
-        let mine = range(f);
-        if let Some(n) = ranges.iter().find_map(|r| overlap(*r, mine)) {
+        let others = seen.entry(name.to_string()).or_default();
+        if let Some((n, g)) = others.iter().find_map(|g| Some((overlap(range(g), range(f))?, *g))) {
+            // Typed clauses with something between them.
+            let types = |f: &Function| f.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>();
+            if f.params.len() == g.params.len() && f.handler == g.handler && types(f) != types(g) {
+                return Err(CompileError::new(
+                    format!("`{name}` with {} is defined twice: definitions told apart by the types of their parameters stand one right after the other", arguments(shown_count(f, n))),
+                    f.span,
+                ));
+            }
             return Err(CompileError::new(format!("`{name}` with {} is defined twice", arguments(shown_count(f, n))), f.span));
         }
-        if !ranges.is_empty() && fixed.contains(&name) {
+        if !others.is_empty() && fixed.contains(&name) {
             return Err(CompileError::new(format!("`{name}` is a function the server's process calls: there is one of it"), f.span));
         }
-        ranges.push(mine);
+        others.push(f);
     }
-    let several = |f: &Function| !is_named(&f.name) && seen[&f.name].len() > 1;
+    let seen: HashMap<String, usize> = seen.into_iter().map(|(name, fs)| (name, fs.len())).collect();
+    let several = |f: &Function| !is_named(&f.name) && seen[&f.name] > 1;
     let mut renamed = Vec::new();
     let natives = module.natives.iter_mut().filter(|_| interface);
     for f in module.functions.iter_mut().chain(natives).filter(|f| several(f)) {
