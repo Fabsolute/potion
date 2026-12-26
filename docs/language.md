@@ -2305,12 +2305,12 @@ module Lambdas {
     }
 
     function multiply_by(by: int): (int) => int {
-        return (x) => x * by;           // uses `by` from around it
+        return x => x * by;             // uses `by` from around it
     }
 
     export function demo(prices: list<int>): (int, int, int, list<int>, int, list<string>) {
         const double = (x: int) => x * 2;
-        const big = List.filter(prices, (p) => p > 100);
+        const big = List.filter(prices, p => p > 100);
         const total = List.reduce(prices, 0, (sum, p) => sum + p);
         const labels = List.map(prices, Int.to_string);
         const triple = multiply_by(3);
@@ -2334,7 +2334,11 @@ module Lambdas {
 }
 ```
 
-- A lambda is `(params) => expr` or `(params) => { statements }`. A block
+- A lambda is `(params) => expr` or `(params) => { statements }`. One
+  parameter that is only a name needs no parentheses: `p => p > 100`. With
+  a type, a written return type, or any other number of parameters they
+  stay: `(p: int) => p > 100`, `(a, b) => a + b`, `() => 1`. A function type
+  always has them: `(int) => bool`. A block
   body gives its value with `return`; `return` and `?` leave the lambda, not
   the function around it.
 - A function type is written `(int, string) => bool`, or `() => void`, and
@@ -2345,7 +2349,7 @@ module Lambdas {
   `(s: string): Result<int, string> => { ... }`. A lambda that uses `?` must
   write it.
 - A parameter's type may be left out where the lambda's type is known from
-  where it is used: an argument (`List.filter(prices, (p) => p > 100)`), a
+  where it is used: an argument (`List.filter(prices, p => p > 100)`), a
   `let` with a type, or a `return`. Elsewhere leaving it out is an error.
 - A lambda can use the variables around it (a closure), but not assign
   them. One that reads an outer variable which is assigned anywhere (a
@@ -3027,7 +3031,7 @@ module Pipes {
   nearest `|>` around it: `a |> f(x |> g(y, _))` is `f(a, g(y, x))`, and
   `a |> f(x |> g(y, _), _)` is `f(g(y, x), a)`.
 - The right side can also be a lambda with one parameter, which names the
-  value: `price |> (p) => p * p + 1`, or `total |> (limit) => prices |>
+  value: `price |> p => p * p + 1` (or `(p) =>`), or `total |> (limit) => prices |>
   List.filter((p) => p > limit)` to use it inside another pipe. Nothing is
   inserted into the calls in its body, and the pipe gives what the lambda
   returns. The parameter's type comes from the value (writing it is

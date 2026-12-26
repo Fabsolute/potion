@@ -5373,10 +5373,22 @@ module Fns {
         let f = () => {};
         f();
     }
+
+    // One parameter without a type: no parentheses.
+    function apply(x: int, f: (int) => int): int -> f(x);
+    pure function doubled(xs: list<int>): list<int> -> List.map(xs, x => x * 2);
+    export function bare(c: bool): (int, list<int>, int, int, string, map<atom, int>, int, list<string>, list<int>, list<int>) {
+        const add: (int) => (int) => int = a => b => a + b;
+        const add2 = add(2);
+        const sign: (int) => string = n => { if (n > 0) { return "pos"; } return "other"; };
+        const tea: (int) => map<atom, int> = n => {tea: n};
+        const step: (int) => int = c ? a => a + 1 : b => b - 1;
+        const both = [add(0), add(1)];
+        return (add2(3), doubled([1, 2]), apply(4, f: n => n + 1), 4 |> v => v * v, sign(3), tea(3), step(1), List.map([1], _ => "x"), List.map(both, f => f(10)), [x in [1, 2] if x > 1 -> apply(x, y => y + x)]);
+    }
 }
 "#;
-    let modules = build_files(&[("Fns.potion", src)], &potion::Options::default(), &dir);
-    assert!(modules.contains(&"Fns".to_string()));
+    build_bodies(&[("Fns.potion", src)], &potion::Options::default(), &dir);
     let f = |call: &str, want: &str| format!("'Potion.Fns':{call} =:= {want}");
     assert_erlang(
         &dir,
@@ -5387,6 +5399,8 @@ module Fns {
             &f("maybe_fn(fun(X) -> X * 7 end)", "7"),
             &f("from_extern([fun(X) -> X + 1 end])", "5"),
             &f("nothing()", "ok"),
+            &f("bare(true)", "{5, [2, 4], 5, 16, <<\"pos\">>, #{tea => 3}, 2, [<<\"x\">>], [10, 11], [4]}"),
+            &f("bare(false)", "{5, [2, 4], 5, 16, <<\"pos\">>, #{tea => 3}, 0, [<<\"x\">>], [10, 11], [4]}"),
             &f("generic_values([[1, 2], [], [3]])", "{[2, 0, 1], [{ok, 1}, none, {ok, 3}], 3}"),
             // An extern function's result is checked: a function of the
             // wrong arity raises.
@@ -5397,6 +5411,11 @@ module Fns {
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
     for (src, want) in [
         ("module Bad { function f(): int { let g = (x) => x; return 1; } }", "cannot tell the type of parameter `x`"),
+        ("module Bad { function f(): int { let g = x => x; return 1; } }", "cannot tell the type of parameter `x`: write it, as in `(x: int) => ...`"),
+        ("module Bad { function f(x: int): int { if (x => 3) { return 1; } return 2; } }", "`=>` makes a lambda: \"at least\" is `>=`"),
+        ("module Bad { function f(xs: list<int>): list<int> -> List.map(xs, x: int => x); }", "is in parentheses: `(x: int) => ...`"),
+        ("module Bad { function f(): map<atom, int> -> {tea => 3}; }", "expected `:` after a map key, found `=>`"),
+        ("module Bad { function f(g: int => int): int -> 1; }", "expected `)`, found `=>`"),
         ("module Bad { function f(): bool { let g = (x: int) => x; return g == g; } }", "functions cannot be compared"),
         ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
         ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),

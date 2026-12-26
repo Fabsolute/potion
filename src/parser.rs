@@ -47,7 +47,7 @@
 //! entry    := key ":" expr | IDENT | "..." expr     (`{tea}` is `{tea: tea}`; `...m` copies m, later wins)
 //! key      := IDENT (an atom) | literal | "[" expr "]"
 //! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[#tea]`)
-//! lambda   := "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)? "=>" (block | expr)   (a primary)
+//! lambda   := (IDENT | "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)?) "=>" (block | expr)   (a primary)
 //! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
 //! expr     := precedence climbing over || && == != < <= > >= |> + - * / % and unary - !
 //! pipe     := expr "|>" (call "?"? | lambda)   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; `x |> (v) => e`; between `+` and comparisons)
@@ -4405,6 +4405,10 @@ impl Parser {
     /// The `(` of a head, with an error naming the right spelling.
     fn head_open(&mut self, word: &str) -> Result<()> {
         if self.eat(&Tok::LParen) {
+            // `if (n => 3)`
+            if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
+                return Err(CompileError::new(format!("the condition of `{word}` is a `bool`, and `=>` makes a lambda: \"at least\" is `>=`"), self.span()));
+            }
             return Ok(());
         }
         let message = match word {
@@ -4904,10 +4908,16 @@ impl Parser {
         false
     }
 
-    /// `(x: int, y) => x + y`, `(x): string => { ... }`, `() => ...`.
+    /// `(x: int, y) => x + y`, `(x): string => { ... }`, `() => ...`; one
+    /// parameter without a type needs no parentheses: `x => x + 1`.
     fn lambda(&mut self) -> Result<Expr> {
-        let span = self.expect(Tok::LParen)?;
+        let span = self.span();
         let mut params: Vec<(String, Option<Type>, Span)> = Vec::new();
+        if *self.peek() != Tok::LParen {
+            let (name, pspan) = self.ident()?;
+            return self.lambda_body(vec![(name, None, pspan)], None, span);
+        }
+        self.advance();
         while *self.peek() != Tok::RParen {
             let (name, pspan) = self.ident().map_err(|_| self.unexpected("a parameter name"))?;
             if params.iter().any(|(n, _, _)| *n == name) {
@@ -4927,6 +4937,11 @@ impl Parser {
         }
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+        self.lambda_body(params, ret, span)
+    }
+
+    /// From a lambda's `=>` on.
+    fn lambda_body(&mut self, params: Vec<(String, Option<Type>, Span)>, ret: Option<Type>, span: Span) -> Result<Expr> {
         self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` after the parameters of a lambda"))?;
         let (body, expr_body) = if self.at_block() {
             (self.block()?, false)
@@ -5189,6 +5204,11 @@ impl Parser {
         let span = self.expect(Tok::LBrace)?;
         let mut items = Vec::new();
         while *self.peek() != Tok::RBrace {
+            // `{tea => 3}`
+            if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
+                self.advance();
+                return Err(self.unexpected("`:` after a map key"));
+            }
             // `{m | k: v}` (not a bit or: a key in brackets would be one).
             if items.is_empty() && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Pipe) {
                 return Err(CompileError::new("a map update is written `{...m, key: value}`", span));
@@ -5339,6 +5359,9 @@ impl Parser {
         if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
             let segs = self.segments(false, |p| p.expr(), |e| e)?;
             return Ok(Expr::new(ExprKind::Bytes(segs), span));
+        }
+        if matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::FatArrow) {
+            return self.lambda();
         }
         match self.peek().clone() {
             Tok::Int(s) => {

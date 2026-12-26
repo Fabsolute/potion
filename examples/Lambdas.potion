@@ -1,5 +1,6 @@
 // Lambdas and function types: `(x: int) => x * 2` is a function value of
-// type `(int) => int`.
+// type `(int) => int`. One parameter without a type needs no parentheses:
+// `x => x * 2`.
 module Lambdas {
     function twice(f: (int) => int, x: int): int {
         return f(f(x));
@@ -11,7 +12,7 @@ module Lambdas {
 
     // A lambda that uses a variable around it (`by`), returned as a value.
     function multiply_by(by: int): (int) => int {
-        return (x) => x * by;
+        return x => x * by;
     }
 
     export function basics(): (int, int, int, int, string) {
@@ -32,13 +33,13 @@ module Lambdas {
     // Parameter types come from the expected type: `List.filter` wants a
     // `(int) => bool` here.
     export function prices(prices: list<int>): (list<int>, int, list<string>, Option<int>, list<Option<int>>) {
-        const big = List.filter(prices, (p) => p > 100);
+        const big = List.filter(prices, p => p > 100);
         const total = List.reduce(prices, 0, (sum, p) => sum + p);
         const labels = List.map(prices, Int.to_string);
         // A generic function as a value: `List.first` is used as a
         // `(list<int>) => Option<int>` here.
         const heads = List.map([prices, [7]], List.first);
-        const first_big = List.find(prices, (p) => p > 100);
+        const first_big = List.find(prices, p => p > 100);
         return (big, total, labels, first_big, heads);
     }
 

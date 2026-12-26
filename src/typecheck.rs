@@ -8084,7 +8084,15 @@ impl FnCtx<'_> {
                 ExprKind::NamedArg(p, v) => {
                     let Some(k) = sig.names.iter().position(|x| *x == p) else {
                         let has = if shown.is_empty() { "no parameter that can be named".to_string() } else { format!("the parameters {}", shown.join(", ")) };
-                        return Err(CompileError::new(format!("`{short}` has no parameter `{p}`: it has {has}"), a.span));
+                        // `List.map(xs, x: int => x + 1)`
+                        let hint = match &v.kind {
+                            ExprKind::Lambda(l) if l.params.len() == 1 && l.params[0].1.is_none() => {
+                                let t = &l.params[0].0;
+                                format!(" (a lambda's parameter with a type is in parentheses: `({p}: {t}) => ...`)")
+                            }
+                            _ => String::new(),
+                        };
+                        return Err(CompileError::new(format!("`{short}` has no parameter `{p}`: it has {has}{hint}"), a.span));
                     };
                     if slots[k].is_some() {
                         let how = if k < positional { " (by position and by name)" } else { "" };

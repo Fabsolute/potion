@@ -138,7 +138,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Unknowns.potion](examples/Unknowns.potion) | `unknown`, a value of any type: a process that `receives unknown` and takes messages apart with `match`, an Erlang function that gives `unknown`, `Unknown.to<list<int>>` and `Unknown.to<Tagged<float>>` checking values all the way down |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
-| [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
+| [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas (`(a, b) => a + b`, `p => p > 100`), function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `(..., string) => string` holds functions with different parameters, called by Erlang (`erlang.apply`) |
 | [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<(..., Request) => Reply>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, (..., Request) => Reply>(controller)`, each route's `r.value.path` and `r.call({"id": "7"}, req)` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
