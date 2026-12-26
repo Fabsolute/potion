@@ -1,0 +1,35 @@
+// Checks on a struct's fields, made by `Json.decode`: `@Json.min` and
+// `@Json.max` for numbers, `@Json.min_length` and `@Json.max_length` for
+// strings and lists. They work in pure functions too, and with other JSON
+// keys (`@Json.name`), which errors name.
+// Run: potion run examples/JsonChecks.potion demo
+
+struct Signup(
+    @Json.name("firstName") @Json.min_length(1) @Json.max_length(20) first_name: string,
+    @Json.min(18) age: int,
+    @Json.min(0) @Json.max(1) score: float = 0.5,
+    // For the value in an `Option`: `null` is fine.
+    @Json.min_length(2) nickname: Option<string>,
+    @Json.max_length(2) tags: list<string> = [],
+) {}
+
+module JsonChecks {
+    // Read in Rust: a pure function.
+    export pure function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
+
+    function show(text: string): string {
+        return match (parse(text)) {
+            Ok(s) -> Json.encode(s),
+            Error(e) -> e,
+        };
+    }
+
+    export function demo(): list<string> {
+        return [
+            show("{\"firstName\": \"Ada\", \"age\": 36}"),
+            show("{\"firstName\": \"\", \"age\": 36}"),
+            show("{\"firstName\": \"Ada\", \"age\": 12}"),
+            show("{\"firstName\": \"Ada\", \"age\": 36, \"score\": 1.5}"),
+        ];
+    }
+}
