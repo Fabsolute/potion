@@ -403,8 +403,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
-                    // `sql"..."`: a query (not in a pure function, where a `Sql`
-                    // cannot be made).
+                    // `sql"..."` and `html"..."` (not in a pure function, where
+                    // a `Sql` or a `Html` cannot be made).
                     if !in_pure_function(text, tdp.position) {
                         items.push(CompletionItem {
                             label: "sql\"...\"".into(),
@@ -412,6 +412,15 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                             detail: Some("a SQL query: Sql, its ${...} values sent as parameters".into()),
                             filter_text: Some("sql".into()),
                             insert_text: Some("sql\"$0\"".into()),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            ..Default::default()
+                        });
+                        items.push(CompletionItem {
+                            label: "html\"...\"".into(),
+                            kind: Some(CompletionItemKind::SNIPPET),
+                            detail: Some("HTML: Html, its tags checked and its ${...} values escaped".into()),
+                            filter_text: Some("html".into()),
+                            insert_text: Some("html\"$0\"".into()),
                             insert_text_format: Some(InsertTextFormat::SNIPPET),
                             ..Default::default()
                         });
@@ -5993,6 +6002,20 @@ mod tests {
         let core = document_symbols(&text);
         let r = core[0].children.as_ref().unwrap().iter().find(|c| c.name == "r").unwrap();
         assert_eq!((r.kind, r.detail.as_deref()), (SymbolKind::KEY, Some("export native: regex")));
+    }
+
+    #[test]
+    fn html_literals() {
+        // `html"""..."""` over lines: the sigil, and the values in it.
+        let src = "module M {\n    function f(title: string): Html -> html\"\"\"\n        <h1 class=\"big\">${\n            title\n        }</h1>\n        \"\"\";\n    function g(t: string): string -> Html.to_string(html\"<p>${t}</p>\");\n}\n";
+        let shown = hover_text_full(src, 1, src.lines().nth(1).unwrap().find("html\"").unwrap() + 1);
+        assert!(shown.starts_with("```potion\nexport native sigil html: Html\n```"), "{shown}");
+        let (path, text, tok) = sigil_declaration("html").unwrap();
+        assert!(path.ends_with("Core.potion"));
+        assert_eq!(text.lines().nth(tok.line - 1).unwrap().trim(), "export native sigil html: Html;");
+        assert_eq!(hover_text(src, 3, 13).as_deref(), Some("title: string"));
+        let col = src.lines().nth(6).unwrap().find("${t}").unwrap() + 2;
+        assert_eq!(hover_text(src, 6, col).as_deref(), Some("t: string"));
     }
 
     #[test]
