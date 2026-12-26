@@ -1305,6 +1305,11 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
     if name == "Topic" {
         return dot.then(topic_items);
     }
+    // `db: SqlDatabase`, the lib's interface: a value of any database has
+    // its four calls (docs/sql.md, "Any database"), not the package's.
+    if name == "SqlDatabase" && dot && r.local_struct(name).is_none() {
+        return Some(database_calls(name));
+    }
     // `<T: Money & Named>`: the functions of each
     if name.contains('&') {
         let mut items: Vec<CompletionItem> = Vec::new();
@@ -1594,7 +1599,8 @@ fn database_calls(name: &str) -> Vec<CompletionItem> {
         .map(|(label, sig, doc)| CompletionItem {
             label: label.to_string(),
             kind: Some(CompletionItemKind::FUNCTION),
-            detail: Some(sig.replace("NAME", name)),
+            // In a transaction of any database, the value is a `SqlDatabase`.
+            detail: Some(if name == "SqlDatabase" { sig.replace("server<NAME>", name) } else { sig.replace("NAME", name) }),
             documentation: Some(Documentation::String(doc.to_string())),
             data: Some(serde_json::json!("sql-database")),
             ..Default::default()
@@ -3313,7 +3319,7 @@ fn database_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<
         let receiver = tokens.get(k.checked_sub(2)?)?;
         return callee_definition(docs, &tdp.text_document.uri, text, receiver);
     }
-    if item.label == "transaction" {
+    if item.label == "transaction" && !item.detail.as_deref().is_some_and(|d| d.contains("Fn<SqlDatabase,")) {
         return None;
     }
     let file = lib_file("SqlDatabase")?;
@@ -6213,6 +6219,28 @@ mod tests {
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, c as u32) };
         let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["all", "one", "run", "transaction"]);
+    }
+
+    #[test]
+    fn database_calls_on_any_database() {
+        let path = std::fs::canonicalize("../../examples/sql/src/Accounts.potion").unwrap();
+        let src = std::fs::read_to_string(&path).unwrap();
+        let (l, line) = src.lines().enumerate().find(|(_, t)| t.contains("audit.db.all<Customer>")).unwrap();
+        let c = line.find("audit.db.all").unwrap();
+        // hover: the call on a `SqlDatabase` value
+        let shown = match hover(&Docs::new(), Some(&path), &src, l, c + 10).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown.starts_with("```potion\nall<Customer>(query: Sql): Result<list<Customer>, SqlError>\n```"), "{shown}");
+        // completion: the four calls, not the interface's `query`
+        let typing = src.replacen("audit.db.all<Customer>(sql\"select id, name, email, tier from users\")?;", "audit.db.", 1);
+        let (l, c) = typing.lines().enumerate().find_map(|(i, t)| t.trim_end().ends_with("= audit.db.").then(|| (i, t.len()))).unwrap();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: path_to_uri(&path).unwrap() }, position: Position::new(l as u32, c as u32) };
+        let items = dot_completions(&typing, Some(&path), &tdp).unwrap();
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["all", "one", "run", "transaction"]);
+        assert_eq!(items[3].detail.as_deref(), Some("<T, E>(work: Fn<SqlDatabase, Result<T, E>>): Result<T, E | SqlError>"));
     }
 
     #[test]
