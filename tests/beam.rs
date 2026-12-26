@@ -10944,6 +10944,13 @@ fn migrate_converts_nested_struct_values_once() {
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines, ["ok", "[2.5]", "ok", "[250]", "[name,cents]"], "{out}{}", String::from_utf8_lossy(&o.stderr));
+    // Only a module with blocks has a table of them.
+    let script = format!(
+        "code:add_patha(\"{}\"), io:format(\"~w\", [[begin code:ensure_loaded(M), erlang:function_exported(M, '$potion_migrations', 0) end || M <- ['Potion.Item', 'Potion.Box', 'Potion.Wallet']]]), halt()",
+        v2.display()
+    );
+    let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "[true,false,false]");
 }
 
 #[test]

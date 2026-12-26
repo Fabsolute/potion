@@ -1373,7 +1373,8 @@ module "Potion.monitor@" {
 // removed field dropped). Struct values inside the state are converted by
 // their own modules' blocks.
 //
-// Every server and struct module `m` exports:
+// Every server and struct module `m` exports `$potion_state/0`, and one with
+// `migrate` blocks `$potion_migrations/0` too:
 //   `$potion_migrations/0`, `[(a, b, ups, downs)]`: one per block, versions
 //     as normalized strings ("0.1.0"). `ups` = `[(field, f, params)]`: the
 //     newer version's field is `f` applied to the older version's
@@ -1433,7 +1434,7 @@ module "Potion.migrate@" {
     }
 
     function migrations(m: unknown): unknown {
-        return erlang.apply(m, #"$potion_migrations", []);
+        return erlang.function_exported(m, #"$potion_migrations", 0) ? erlang.apply(m, #"$potion_migrations", []) : [];
     }
 
     function state_fields(m: unknown): list<unknown> {
@@ -1509,7 +1510,7 @@ module "Potion.migrate@" {
     // module that is not a Potion struct is left as it is).
     function struct_value(f: unknown, v: unknown, struct_module: unknown, dir: unknown, from: unknown, to: unknown): unknown {
         code.ensure_loaded(struct_module);
-        if (!erlang.function_exported(struct_module, #"$potion_migrations", 0)) {
+        if (!erlang.function_exported(struct_module, #"$potion_state", 0)) {
             return v;
         }
         return match (convert(struct_module, dir, from, to, v, dir == #up ? #own : #keep)) {
@@ -1575,7 +1576,7 @@ module "Potion.migrate@" {
 
     function planned(mod: unknown, dir: unknown, from: unknown, to: unknown, other_fields: list<unknown>): unknown {
         code.ensure_loaded(mod);
-        if (!erlang.function_exported(mod, #"$potion_migrations", 0)) {
+        if (!erlang.function_exported(mod, #"$potion_state", 0)) {
             return (#restart, (#no_longer_a_struct, mod));
         }
         return match (path(migrations(mod), dir, from, to)) {

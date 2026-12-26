@@ -166,7 +166,9 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     let state_forms = if module.fields.is_some() && module.supervisor.is_none() && !module.extern_server { migration_forms(module, version) } else { Vec::new() };
     if !state_forms.is_empty() {
         exports.push("{'$potion_state',0}".into());
-        exports.push("{'$potion_migrations',0}".into());
+        if !module.migrations.is_empty() {
+            exports.push("{'$potion_migrations',0}".into());
+        }
     }
     if has_pure {
         exports.push(format!("{{{},0}}", atom(NATIVE_PROBE)));
@@ -1733,8 +1735,8 @@ fn started(l: usize, m: &str, start: String) -> String {
     format!("{{'case',{l},{start},[{ok},{err}]}}")
 }
 
-/// A server's or struct's `'$potion_state'/0` and `'$potion_migrations'/0`
-/// (see `Potion.migrate@` in lib/Core.potion):
+/// A server's or struct's `'$potion_state'/0` and, when it has `migrate`
+/// blocks, `'$potion_migrations'/0` (see `Potion.migrate@` in lib/Core.potion):
 ///   '$potion_state'() -> {<<"0.2.0">>, [{total, {default, 0}, <<"int">>}, ...]}.
 ///   '$potion_migrations'() -> [{<<"0.1.0">>, <<"0.2.0">>,
 ///       [{total, fun 'migrate@0.1.0@0.2.0@up@total'/1, [total]}], Downs}].
@@ -1772,6 +1774,10 @@ fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
                 .collect(),
         )
     };
+    let mut forms = vec![function(l, "$potion_state", 0, &[clause(l, &[], &[state])])];
+    if module.migrations.is_empty() {
+        return forms;
+    }
     let steps: Vec<String> = module
         .migrations
         .iter()
@@ -1780,7 +1786,8 @@ fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
             tuple(&[binary_lit(l, &m.from), binary_lit(l, &m.to), convs(&m.upgrades), downs])
         })
         .collect();
-    vec![function(l, "$potion_state", 0, &[clause(l, &[], &[state])]), function(l, "$potion_migrations", 0, &[clause(l, &[], &[list(steps)])])]
+    forms.push(function(l, "$potion_migrations", 0, &[clause(l, &[], &[list(steps)])]));
+    forms
 }
 
 /// The function every server module exports that turns a `server<T>` value
