@@ -1,0 +1,1 @@
+=> ((#error, "seats: must be even"), (#error, {"name": "please write your name", "place": "must be one of the choices"}))

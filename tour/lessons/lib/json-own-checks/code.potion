@@ -1,0 +1,27 @@
+struct Booking(
+    @Checks.filled("please write your name") name: string,
+    @Json.min(1) @Checks.even seats: int,
+    @Checks.one_of(["window", "aisle"]) place: Option<string>,
+);
+
+module Main {
+    export function main(): (Result<Booking, string>, Result<Booking, map<string, string>>) {
+        return (
+            Json.decode<Booking>("{\"name\": \"Ada\", \"seats\": 3}"),
+            Json.decode_texts<Booking>({"name": [""], "seats": ["2"], "place": ["roof"]}),
+        );
+    }
+}
+
+// file: Checks.potion
+module Checks {
+    @annotation<Field>
+    export function filled(message: string): Json.Check<string> -> (text -> text != "", message);
+
+    @annotation<Field>
+    export function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");
+
+    @annotation<Field>
+    export function one_of<T>(values: list<T>): Json.Check<T> ->
+        (value -> List.contains(values, value), "must be one of the choices");
+}

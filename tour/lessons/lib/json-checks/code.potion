@@ -1,0 +1,21 @@
+struct Signup(
+    @Json.min_length(1) @Json.max_length(20) name: string,
+    @Json.min(18) age: int,
+    @Json.max_length(2) teas: list<string> = [],
+);
+
+module Main {
+    function show(text: string) {
+        match (Json.decode<Signup>(text)) {
+            Ok(s) -> IO.println("welcome, ${s.name}"),
+            Error(why) -> IO.println(why),
+        };
+    }
+
+    export function main() {
+        show("{\"name\": \"Ada\", \"age\": 36}");
+        show("{\"name\": \"\", \"age\": 36}");
+        show("{\"name\": \"Joe\", \"age\": 7}");
+        show("{\"name\": \"Eve\", \"age\": 40, \"teas\": [\"black\", \"green\", \"white\"]}");
+    }
+}
