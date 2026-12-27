@@ -34,6 +34,9 @@ module Html {
     // A `Html` is `{'$potion_html', Texts, Values}` (see src/html.rs): the
     // texts and values in order, nested as they are (an iolist).
     function pieces(html: unknown): unknown {
+        if (erlang.is_record(html)) {
+            return pieces(Renderers.call(html, #render, []));
+        }
         return match (html) {
             (#"$potion_html", texts: list<unknown>, values: list<unknown>) -> woven(texts, values),
             items: list<unknown> -> [item in items -> pieces(item)],
@@ -54,25 +57,18 @@ module Html {
 // The run-time part of `html"..."`: the compiler calls these with each
 // `${...}`'s value, by the place it is in.
 module "Potion.html@" {
-    // A value with `HtmlRenderer`s in it.
-    export function rendered(value: unknown): unknown {
-        if (erlang.is_record(value)) {
-            return Renderers.call(value, #to_html, []);
-        }
-        return match (value) {
-            (_, _, _) -> value,
-            values: list<unknown> -> [v in values -> rendered(v)],
-            _ -> text(value),
-        };
-    }
-
-    // The same in an attribute: only text.
+    // A `HtmlRenderer` in an attribute: only text.
     export function rendered_text(value: unknown): unknown {
-        return erlang.is_record(value) ? Html.to_string(Made.element(1, (rendered(value),))) : value;
+        return erlang.is_record(value) ? Html.to_string(Made.element(1, (value,))) : value;
     }
 
     // Between tags: a `Html` and a list of them stay as they are.
+    // (So does a `HtmlRenderer`, whose `render` runs when the page is
+    // written.)
     export function text(value: unknown): unknown {
+        if (erlang.is_record(value)) {
+            return value;
+        }
         return match (value) {
             (_, _, _) -> value,
             _: list<unknown> -> value,

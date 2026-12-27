@@ -1,0 +1,8 @@
+/// Functions as values.
+module Fn {
+    /// `f` with all its values but the first: `Counter.add.bind(15)` is
+    /// `c -> Counter.add(c, 15)`.
+    export function bind<T, A, R>(f: Fn<T, A, R>, a: A): Fn<T, R> -> x -> f(x, a);
+    export function bind<T, A, B, R>(f: Fn<T, A, B, R>, a: A, b: B): Fn<T, R> -> x -> f(x, a, b);
+    export function bind<T, A, B, C, R>(f: (T, A, B, C) -> R, a: A, b: B, c: C): Fn<T, R> -> x -> f(x, a, b, c);
+}

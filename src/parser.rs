@@ -6016,7 +6016,13 @@ impl Parser {
                         names.push(name_at(k + 1).unwrap());
                         k += 2;
                     }
-                    if names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
+                    // `Counter.add.bind(15)`: `bind` is called on the function.
+                    let upper = |n: &String| n.starts_with(|c: char| c.is_ascii_uppercase());
+                    let bound = names.len() > 2 && names.last().is_some_and(|n| n == "bind") && upper(&names[0]) && !upper(&names[names.len() - 2]);
+                    if bound {
+                        names.pop();
+                    }
+                    if !bound && names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
                         let mut module = names.swap_remove(0);
                         self.expect(Tok::Dot)?;
                         let (mut func, _) = self.function_name()?;

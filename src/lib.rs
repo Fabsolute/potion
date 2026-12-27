@@ -2255,6 +2255,10 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
         p.children().into_iter().for_each(|c| pat(c, span, out));
     }
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
+        // `Counter.add.bind(15)`: `Fn.bind`.
+        if matches!(&e.kind, ExprKind::MethodCall(_, f, _) | ExprKind::RemoteCall(_, f, _) if f == "bind") {
+            add("Fn", e.span, out);
+        }
         match &e.kind {
             ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => {
                 add(&format!("{m}.{f}"), e.span, out);

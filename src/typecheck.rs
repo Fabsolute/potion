@@ -1862,6 +1862,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 s.insert(name, (sig.type_params.clone(), info.implements.iter().map(|(t, _)| t.clone()).collect()));
             }
         }
+        // `interface Live for T: HtmlRenderer`: a `Live` is one too.
+        for (name, head) in others.iter().filter_map(|(n, i)| i.get(INTERFACE).map(|h| (n.clone(), h))) {
+            if let Some(info) = head.iface.as_ref().filter(|i| !i.implements.is_empty()) {
+                s.insert(name, (head.type_params.clone(), with_parents(&info.implements, others).into_iter().map(|(t, _)| t).collect()));
+            }
+        }
     });
     buildable(module)?;
     untestable_results(module)?;
@@ -5362,7 +5368,7 @@ impl FnCtx<'_> {
                         let t = {
                             let shown = |m: &Type| match m {
                                 Type::Struct(s, args) => implemented(s, args, "HtmlRenderer").is_some(),
-                                Type::Interface(n, _) => n == "HtmlRenderer",
+                                Type::Interface(n, args) => n == "HtmlRenderer" || implemented(n, args, "HtmlRenderer").is_some(),
                                 _ => false,
                             };
                             let html = crate::html::html_type();
@@ -5377,7 +5383,7 @@ impl FnCtx<'_> {
                                 .collect();
                             if members.iter().ne(t.members().iter()) {
                                 let at = value.span;
-                                let function = if *place == crate::html::Place::Text { "rendered" } else { "rendered_text" };
+                                let function = if *place == crate::html::Place::Text { "text" } else { "rendered_text" };
                                 let args = vec![std::mem::replace(value, Expr::new(ExprKind::Bool(true), at))];
                                 value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None });
                                 value.ty = Some(Type::unknown());
@@ -6712,6 +6718,23 @@ impl FnCtx<'_> {
         }
     }
 
+    /// A `Live` as the `HtmlRenderer` that it is made from, whose `render` is
+    /// called on it: the interface that declares `f`.
+    fn declaring(&self, t: Type, f: &str) -> Type {
+        let has = |i: &str| self.others.get(i).is_some_and(|m| function_names(m).any(|(n, _)| crate::arity::plain(n) == f));
+        match &t {
+            Type::Interface(i, args) if !has(i) => IMPLEMENTS
+                .with(|m| m.borrow().get(i).map(|(_, ps)| ps.clone()).unwrap_or_default())
+                .into_iter()
+                .find_map(|p| match p {
+                    Type::Interface(p, _) if has(&p) => implemented(i, args, &p).map(|zs| Type::Interface(p, zs)),
+                    _ => None,
+                })
+                .unwrap_or(t),
+            _ => t,
+        }
+    }
+
     /// The name of the `f` that `value.f(...)` calls with `given` arguments,
     /// the value among them.
     fn pick_method(&self, t: &Type, f: String, given: usize, span: Span) -> Result<String> {
@@ -7178,6 +7201,14 @@ impl FnCtx<'_> {
         let info = head.iface.as_ref().expect("an interface entry");
         let short = i.rsplit('.').next().unwrap_or(i);
         let Some(sig) = iface.get(f).filter(|_| !f.starts_with(' ')) else {
+            // One of the interface that this one is made from.
+            for (p, _) in &info.implements {
+                if let Type::Interface(p, _) = p {
+                    if let Ok(sig) = self.iface_fn_sig(p, f, None, span) {
+                        return Ok(sig);
+                    }
+                }
+            }
             return Err(CompileError::new(format!("interface `{short}` has no function `{f}`"), span));
         };
         let target = &info.target;
@@ -7603,6 +7634,7 @@ impl FnCtx<'_> {
         // which may start at the same place: `Names(db).read<int>()`.
         let explicit = self.explicit.borrow_mut().take();
         let rt = self.expr(&mut recv, scopes)?;
+        let rt = self.declaring(rt, &f);
         *self.explicit.borrow_mut() = explicit;
         if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
             recv.kind = ExprKind::Atom(name);
@@ -7616,6 +7648,17 @@ impl FnCtx<'_> {
         if let Type::Server(state) = &rt {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);
+        }
+        // `Counter.add.bind(15)`: `Fn.bind(Counter.add, 15)`, in lib/Fn.potion.
+        if let (Type::Fn(ps, _), "bind") = (&rt, f.as_str()) {
+            if args.is_empty() || ps.len() != args.len() + 1 {
+                return Err(CompileError::new(
+                    format!("`bind` gives a function all its values but the first: this is a `{rt}`, so {} go here, not {}", ps.len().saturating_sub(1), args.len()),
+                    span,
+                ));
+            }
+            e.kind = ExprKind::RemoteCall("Fn".into(), "bind".into(), std::iter::once(recv).chain(args).collect());
+            return self.expr(e, scopes);
         }
         // (A field that holds a function may have the name too.)
         let fields = if let Type::Struct(s, _) = &rt { self.struct_sig(s).and_then(|sig| sig.fields.as_ref()) } else { None };
@@ -12747,6 +12790,7 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
         // A server that implements the interface.
+        (Type::Interface(i, args), Type::Interface(j, jargs)) if i != j && implemented(j, jargs, i).is_some_and(|zs| zs == *args) => true,
         (Type::Interface(i, args), Type::Server(st)) if matches!(&**st, Type::Struct(s, sargs) if implemented(s, sargs, i).is_some_and(|zs| zs == *args)) => true,
         // A `T` of `<T: Money>` is a `Money`.
         (Type::Interface(..), Type::Var(v)) if bound_of(v).is_some_and(|b| b.interfaces.contains(expected)) => true,

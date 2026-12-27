@@ -1,9 +1,9 @@
-/// A struct that `html"..."` writes: `${user}` is the HTML that `to_html`
+/// A struct that `html"..."` writes: `${user}` is the HTML that `render`
 /// gives, and in an attribute its text.
 ///
 ///     struct Euro(cents: int): HtmlRenderer {
-///         export function to_html(e: Euro): Html -> html"<b>${e.cents}</b> cents";
+///         export function render(e: Euro): Html -> html"<b>${e.cents}</b> cents";
 ///     }
 interface HtmlRenderer for T {
-    function to_html(value: T): Html;
+    function render(value: T): Html;
 }
