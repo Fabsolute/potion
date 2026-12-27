@@ -63,6 +63,11 @@ struct Items(prefix: string) {
     export function remove_part(c: Items, id: int, part: string, req: Request): Http.Reply -> Http.text("${part} of ${id} removed");
 }
 
+struct Extra(text: string) {
+    @Http.get("/extra")
+    export function show(e: Extra, req: Request): Http.Reply -> Http.text(e.text);
+}
+
 supervisor TestApp {
     WebServer(port: 0, handler: HttpClient.handler()) as Web;
 }

@@ -15,6 +15,7 @@ front end (`src/main.rs`).
 | `ast.rs` | the syntax tree |
 | `resolve.rs` | `namespace` and `use`: rewrites every module reference (calls, `Module.Type`) to a full name or definition |
 | `consts.rs` | `const READ = 0b100;` in a declaration: computes the values, puts them where the constants are used (code, patterns, defaults, annotations), and adds the `'READ'/0` functions for Erlang and Elixir |
+| `comptime.rs` | `annotations<...>(value)`, after `inline.rs`: replaces each by the list it gives, and removes the structs' `annotations@` functions |
 | `builtin.rs` | the `lib/` modules, built into the binary with `include_str!`; their exported types are the bare names every module has |
 | `typecheck.rs` | types, returns, scopes, the pure rule, warnings, unused-function pruning |
 | `externs.rs` | finds and merges shared `extern` declarations |

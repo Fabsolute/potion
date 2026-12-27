@@ -24,7 +24,7 @@ module Jobs {
     @annotation<Fn<string, string>>
     export function at(hour: int): Time -> Time(hour);
 
-    export function run(owner: unknown, hour: int, day: string): list<string> {
+    export inline function run(owner: unknown, hour: int, day: string): list<string> {
         const jobs = annotations<Time, Fn<string, string>>(owner);
         return [job in jobs if job.value.hour == hour -> job.call(day)];
     }

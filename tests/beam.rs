@@ -7375,7 +7375,7 @@ module Main {
 }
 
 #[test]
-fn annotation_tables() {
+fn annotations_read_while_compiling() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
@@ -7394,16 +7394,16 @@ module Http {
     @annotation<Field>
     export function column(name: string): string -> name;
 
-    export function routes(controller: unknown): list<(string, list<string | Param>, Option<Reply>)> {
+    export inline function routes(controller: unknown): list<(string, list<string | Param>, Option<Reply>)> {
         const found = annotations<Route, Fn<..., Request, Reply>>(controller);
         return [r in found -> (r.name, r.value.path.parts, r.call({"id": "12", "line": "a"}, Request("/x")))];
     }
 
-    export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, Fn<..., Request, Reply>>(controller) -> r.call({"id": "x"}, Request("/x"))];
+    export inline function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, Fn<..., Request, Reply>>(controller) -> r.call({"id": "x"}, Request("/x"))];
 
     export function param(name: string): Param -> Param(name);
 
-    export function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
+    export inline function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
 }
 "#;
     let orders = r#"struct Orders(prefix: string, @Http.column("created_at") created: string = "now") {
@@ -7422,7 +7422,7 @@ module Http {
 module Main {
     export function run(): (list<(string, list<string | Param>, Option<Http.Reply>)>, list<Option<Http.Reply>>, list<(string, string)>, list<(string, list<string | Param>, Option<Http.Reply>)>) {
         const o = Orders("o");
-        return (Http.routes(o), Http.bad(o), Http.columns(o), Http.routes(5));
+        return (Http.routes(o), Http.bad(o), Http.columns(o), Http.routes(Request("/")));
     }
 }
 "#;
@@ -7432,6 +7432,9 @@ module Main {
         &dir,
         &[r#"begin P = fun(N) -> 'Potion.Http':param(N) end, {[{<<"show">>,[<<"/orders/">>,P(<<"id">>)],{ok,{200,<<"o-12">>}}},{<<"line">>,[<<"/orders/">>,P(<<"id">>),<<"/lines/">>,P(<<"line">>)],{ok,{200,<<"o-12/a">>}}},{<<"all">>,[<<"/orders">>],{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run() end"#],
     );
+    // Nothing of them is left in the struct's module.
+    let o = Command::new("erl").args(["-noshell", "-pa", dir.to_str().unwrap(), "-eval", "code:ensure_loaded('Potion.Orders'), io:format(\"~w\", [[F || {F, _} <- 'Potion.Orders':module_info(exports), F =:= annotations@]]), halt()"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "[]");
     // The caller in another namespace, with a renamed path and the type
     // under another name; a struct in a namespace.
     let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: Template);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<Fn<..., Req, Reply>>\n    export function get(path: Template): Route -> Route(path);\n}\n";
@@ -7444,6 +7447,13 @@ module Main {
     for (src, want) in [
         ("module M { export function f(x: unknown): list<unknown> -> annotations(x); }", "`annotations` takes two type arguments"),
         ("module M { export function f(x: unknown): int -> List.length(annotations<Route>(x)); }", "`annotations` takes two type arguments"),
+        ("module M { export function f(x: unknown): int -> List.length(annotations<Route, Fn<..., Req, int>>(x)); }", "the struct of this value is not known here (it is `unknown`)"),
+        ("module M { inline function f(x: unknown): int -> List.length(annotations<string, Field>(x)); export function g(): int -> f(5); }", "the struct of this value is not known here (it is `int`)"),
+        ("module M { export function f<T>(x: T): int -> List.length(annotations<string, Field, T>()); }", "`T` is not a struct known here"),
+        ("module M { export inline function f<T>(): int -> List.length(annotations<string, Field, T>()); export function g(): int -> f(); }", "`f` needs to know what `T` is"),
+        ("module M { export function f(): int -> List.length(annotations<string, Field, int>()); }", "`int` is not a struct"),
+        ("module M { export function f(): int -> List.length(annotations<Route, Fn<..., Req, int>, Req>()); }", "has no value to call the functions on"),
+        ("module M { export function f(r: Req): int -> List.length(annotations<string, Field, Req>(r)); }", "takes no value"),
         ("module M { export function f<T>(x: T): int -> List.length(annotations<T, Field>(x)); }", "the type arguments of `annotations` are concrete types"),
         ("module M { export function f(x: unknown): int -> List.length(annotations<Route, int>(x)); }", "`annotations<Route, int>`: an annotation goes on a struct's field"),
         ("struct S(n: int) {\n    @Http.get(\"/\")\n    export inline function f(s: S, r: Req): int -> 1;\n}", "`@Http.get` goes on a plain function, not on an `inline` function: `f`"),
@@ -7485,16 +7495,16 @@ module Http {
     @annotation<Fn<..., Req, string>>
     export function plain(path: string): string -> path;
 
-    function text(p: string | Core.Param): string -> match (p) {
+    export function text(p: string | Core.Param): string -> match (p) {
         Core.Param(name) -> "<${name}>",
         t: string -> "'${t}'",
     };
 
-    export function routes(c: unknown): list<(string, string, Option<string>)> {
+    export inline function routes(c: unknown): list<(string, string, Option<string>)> {
         return [r in annotations<Route, Fn<..., Req, string>>(c) -> (String.join([p in r.value.path.parts -> text(p)], ""), r.value.title, r.call({"id": "7", "x": "y"}, Req("/")))];
     }
 
-    export function steps(c: unknown): list<(string, list<string>, Option<string>)> {
+    export inline function steps(c: unknown): list<(string, list<string>, Option<string>)> {
         return [r in annotations<Steps, Fn<..., Req, string>>(c) -> (String.join([p in r.value.path -> text(p)], ""), [(k, p) in r.value.more -> "${k}: ${p.name}"], r.call({"id": "7", "x": "y"}, Req("/")))];
     }
 }
@@ -7551,6 +7561,113 @@ module Main {
         let message = compile_error(&[("Web.potion", http), ("O.potion", &src)], &potion::Options::default());
         assert!(message.replace("`@Web.Http.", "`@Http.").contains(want), "{on}: {message}");
     }
+}
+
+#[test]
+fn annotations_of_known_values() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Where the struct is known: lists written in a call or in a `const`,
+    // lists of one struct, type parameters; each value is computed once.
+    let jobs = r#"struct Time(hour: int);
+
+module Jobs {
+    @annotation<Fn<string, string>>
+    export function at(hour: int): Time -> Time(hour);
+
+    // More than a value: called when the program runs.
+    @annotation<Field>
+    export function words(text: string): list<string> -> String.split(text, " ");
+
+    @annotation<Field>
+    export function label(text: string): string -> text;
+
+    export inline function run(owners: list<unknown>, hour: int, day: string): list<string> ->
+        [o in owners, job in annotations<Time, Fn<string, string>>(o) if job.value.hour == hour -> job.call(day)];
+
+    export inline function names(owner: unknown): list<string> {
+        const found = annotations<Time, Fn<string, string>>(owner);
+        let out: list<string> = [];
+        for (const job in found) {
+            out = [job.name, ...out];
+        }
+        return out;
+    }
+
+    export inline function labels<T>(): list<(string, string)> -> [a in annotations<string, Field, T>() -> (a.name, a.value)];
+
+    export inline function labels_of<A>(value: A): list<(string, string)> -> labels<A>();
+
+    export inline function split<T>(): list<list<string>> -> [a in annotations<list<string>, Field, T>() -> a.value];
+}
+"#;
+    let house = r#"struct House(@Jobs.label("Name") @Jobs.words("a b") name: string, @Jobs.label("Rooms") rooms: int = 1) {
+    @Jobs.at(7)
+    export function open(h: House, day: string): string -> "${h.name} opens ${day}";
+
+    @Jobs.at(7)
+    @Jobs.at(16)
+    export function tea(h: House, params: string): string -> "${h.name} tea ${params}";
+
+    export function tea(h: House): string -> "no";
+}
+
+struct Shed(id: int) {
+    @Jobs.at(7)
+    export function sweep(s: Shed, day: string): string -> "${s.id} swept ${day}";
+}
+
+module Main {
+    function made(name: string): House {
+        IO.println("made ${name}");
+        return House(name);
+    }
+
+    export function direct(day: string): list<string> -> Jobs.run([made("a"), Shed(2)], 7, day);
+
+    export function named(): list<string> {
+        const all = [made("a"), Shed(2)];
+        const hour = 16;
+        return [...Jobs.run(all, hour, "x"), ...Jobs.run(all, 7, "y")];
+    }
+
+    export function one_kind(names: list<string>): list<string> {
+        const houses = [n in names -> House(n)];
+        return Jobs.run(houses, 16, "z");
+    }
+
+    // The function's own names do not get in the way of these.
+    export function clash(params: House, job: string): list<string> {
+        const o = "o";
+        const jobs = Jobs.run([params], 7, "${job}${o}");
+        return [...jobs, ...[a in annotations<Time, Fn<string, string>>(params) -> tag(a.name, a.value.hour)]];
+    }
+
+    function tag(params: string, hour: int): string -> "${params}${hour}";
+
+    export function statements(): list<string> -> Jobs.names(made("b"));
+
+    export function types(): (list<(string, string)>, list<(string, string)>, list<list<string>>, list<(string, string)>) ->
+        (Jobs.labels<House>(), Jobs.labels_of(House("x")), Jobs.split<House>(), Jobs.labels<Shed>());
+}
+"#;
+    let dir = out_dir("annotations_of_known_values");
+    build_files(&[("Jobs.potion", jobs), ("House.potion", house)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r#"[<<"a opens d">>,<<"a tea d">>,<<"2 swept d">>] =:= 'Potion.Main':direct(<<"d">>)"#,
+            r#"[<<"a tea x">>,<<"a opens y">>,<<"a tea y">>,<<"2 swept y">>] =:= 'Potion.Main':named()"#,
+            r#"[<<"p tea z">>,<<"q tea z">>] =:= 'Potion.Main':one_kind([<<"p">>,<<"q">>])"#,
+            r#"[<<"h opens jo">>,<<"h tea jo">>,<<"open7">>,<<"tea7">>,<<"tea16">>] =:= 'Potion.Main':clash('Potion.House':'$potion_new'(<<"h">>, 1), <<"j">>)"#,
+            r#"[<<"tea">>,<<"tea">>,<<"open">>] =:= 'Potion.Main':statements()"#,
+            r#"{[{<<"name">>,<<"Name">>},{<<"rooms">>,<<"Rooms">>}],[{<<"name">>,<<"Name">>},{<<"rooms">>,<<"Rooms">>}],[[<<"a">>,<<"b">>]],[]} =:= 'Potion.Main':types()"#,
+        ],
+    );
+    let o = Command::new("erl").args(["-noshell", "-pa", dir.to_str().unwrap(), "-eval", "'Potion.Main':direct(<<>>), 'Potion.Main':named(), 'Potion.Main':statements(), halt()"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "made a\nmade a\nmade b\n");
 }
 
 #[test]

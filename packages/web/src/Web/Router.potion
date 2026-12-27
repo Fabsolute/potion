@@ -21,17 +21,36 @@ module Router {
     /// raises. A path that a route has with another method is a 405, any
     /// other a 404.
     ///
+    /// The annotations are read while compiling, so the controllers are
+    /// written in the call; see `list` for ones that depend on something.
+    ///
     ///     Router.of([Orders(db: App.Db), Users()])
-    export function of(controllers: list<unknown>): Http.Handler {
-        const routes = [c in controllers, r in annotations<Route, Fn<..., Request, Http.Reply>>(c) -> (segments(r.value.path), r)];
-        return (req: Request): Http.Reply -> dispatch(routes, req, false);
+    export inline function of(controllers: list<unknown>): Http.Handler -> handler(list(controllers));
+
+    /// A route and what calls its function.
+    export type Entry = (Route, Fn<map<string, string>, Request, Option<Http.Reply>>);
+
+    /// The routes of `controllers`, for `handler`: lists of them can be put
+    /// together while the program runs.
+    ///
+    ///     const shop = Router.list([Orders(db: App.Db), Users()]);
+    ///     const all = debug ? [...shop, ...Router.list([Debug("on")])] : shop;
+    ///     return Router.handler(all);
+    export inline function list(controllers: list<unknown>): list<Entry> ->
+        [c in controllers, r in annotations<Route, Fn<..., Request, Http.Reply>>(c) -> (r.value, r.call)];
+
+    /// A handler that sends each request to the first of `routes` it fits
+    /// (see `of`).
+    export function handler(routes: list<Entry>): Http.Handler {
+        const split = [(route, call) in routes -> (route.method, segments(route.path), call)];
+        return (req: Request): Http.Reply -> dispatch(split, req, false);
     }
 
-    function dispatch(routes: list<(list<string | Param>, Annotated<Route, Fn<map<string, string>, Request, Option<Http.Reply>>>)>, req: Request, other_method: bool): Http.Reply {
+    function dispatch(routes: list<(string, list<string | Param>, Fn<map<string, string>, Request, Option<Http.Reply>>)>, req: Request, other_method: bool): Http.Reply {
         return match (routes) {
             [] -> other_method ? not_allowed() : Http.not_found(),
-            [(pattern, r), ...rest] -> match (params(pattern, req.path, {})) {
-                Ok(found) -> r.value.method != req.method ? dispatch(rest, req, true) : match (r.call(found, req)) {
+            [(method, pattern, call), ...rest] -> match (params(pattern, req.path, {})) {
+                Ok(found) -> method != req.method ? dispatch(rest, req, true) : match (call(found, req)) {
                     Ok(reply) -> reply,
                     _ -> dispatch(rest, req, other_method),
                 },

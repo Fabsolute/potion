@@ -102,6 +102,23 @@ parameter is in the path once, and it takes a `Request` last and gives an
 `"/files/${name}.json"`. Constants work too:
 `"${Paths.API}/items/${id}"`.
 
+The compiler reads the routes, so it has to know the controllers: write them
+in the call, or in a `const` list before it. For a list that depends on
+something, `Router.list` gives the routes of controllers, which can be put
+together while the program runs, and `Router.handler` answers with them:
+
+```potion
+module Api {
+    export function handler(store: server<Store>, debug: bool): Http.Handler {
+        const items = Router.list([Items(store)]);
+        return Router.handler(debug ? [...items, ...Router.list([Health()])] : items);
+    }
+}
+```
+
+`Router.of` and `Router.list` are `inline`: Erlang and Elixir call a function
+of yours, such as `Api.handler`.
+
 ## Types
 
 - `Request(method, path, query, headers, body)`: the method in capitals,
@@ -119,7 +136,7 @@ parameter is in the path once, and it takes a `Request` last and gives an
 - `Http.Handler = Fn<Request, Http.Reply>`: a router, or any function.
 - `Route(method, path)`: what `@Http.get(path)` and the others give;
   `annotations<Route, Fn<..., Request, Http.Reply>>(controller)` reads a
-  controller's routes, as `Router.of` does.
+  controller's routes, as `Router.of` does, in an `inline` function.
 
 ## Helpers
 

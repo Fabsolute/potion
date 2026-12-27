@@ -29,7 +29,7 @@ module Chat {
         });
     }
 
-    export function answer(bot: unknown, user: string, text: string): string {
+    export inline function answer(bot: unknown, user: string, text: string): string {
         for (const found in annotations<Command, Fn<..., string, string>>(bot)) {
             if (const Ok(names) = fit(found.value.words, String.split(text, " "))) {
                 return found.call(names, user) ?? "I do not understand ${text}";
@@ -39,7 +39,7 @@ module Chat {
     }
 
     /// A parameter takes any word; other words have to be the same.
-    function fit(words: list<string | Param>, said: list<string>): Option<map<string, string>> {
+    export function fit(words: list<string | Param>, said: list<string>): Option<map<string, string>> {
         if (List.length(words) != List.length(said)) {
             return #none;
         }

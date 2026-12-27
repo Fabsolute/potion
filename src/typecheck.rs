@@ -179,11 +179,11 @@ pub type Interfaces = HashMap<String, Interface>;
 /// and for a struct its fields (under [`STRUCT`]).
 /// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
 /// `which` without a module).
-/// The hidden `annotations@/0` of a struct with annotations: for each,
-/// `(tag, value, name, #name, kind)`, the kind `#field` or `(#function,
+/// A struct's annotations, as the function `annotations@` that
+/// `crate::comptime` reads and removes: for each, `(tag, value, name, #name, kind)`, the kind `#field` or `(#function,
 /// before, [(hole, #int | #string)], after, rest)`: how many parameters
 /// come before the `...`, its `{name}`s, how many after, and whether there
-/// is one. `annotations<V, Where>(value)` reads it.
+/// is one.
 fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
     let span = module.span;
     Function {
@@ -193,7 +193,7 @@ fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
         portable: false,
         native: false,
         inline: false,
-        name: "annotations@".into(),
+        name: crate::comptime::TABLE.into(),
         type_params: Vec::new(),
         params: Vec::new(),
         ret: Type::List(Box::new(Type::unknown())),
@@ -1907,7 +1907,11 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let module_name = module.name.clone();
     let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
     for f in &mut module.functions {
-        generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
+        // (`T` of an inline function may be only in its body, in
+        // `annotations<V, Field, T>()`: each call gives it.)
+        if !f.inline {
+            generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
+        }
         check_bounds(f)?;
         if let Some(b) = f.bounds.first().filter(|_| f.pure) {
             return Err(CompileError::new(
@@ -4603,7 +4607,7 @@ impl FnCtx<'_> {
             }
             ExprKind::TypeArgs(..) => {
                 let ExprKind::TypeArgs(mut inner, types) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
-                *self.explicit.borrow_mut() = Some((inner.span, types));
+                *self.explicit.borrow_mut() = Some((inner.span, types.clone()));
                 let t = self.expr(&mut inner, scopes);
                 let left = self.explicit.borrow_mut().take();
                 let t = t?;
@@ -4613,7 +4617,13 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
-                e.kind = inner.kind;
+                let inline = match &inner.kind {
+                    ExprKind::Call(f, _) => self.sigs.get(f),
+                    ExprKind::RemoteCall(m, f, _) => self.others.get(m).and_then(|i| i.get(f)),
+                    _ => None,
+                }
+                .is_some_and(|s| s.inline);
+                e.kind = if inline { ExprKind::TypeArgs(inner, types) } else { inner.kind };
                 t
             }
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
@@ -4935,12 +4945,33 @@ impl FnCtx<'_> {
                         let mut cell = self.explicit.borrow_mut();
                         if cell.as_ref().is_some_and(|(at, _)| *at == span) { cell.take().map(|(_, ts)| ts) } else { None }
                     };
-                    let Some([v, place]) = given.map(<[Type; 2]>::try_from).and_then(|r| r.ok()) else {
+                    // `annotations<Label, Field, T>()`: of a type. (The value is
+                    // an `IsType` that holds it, see `crate::comptime`.)
+                    let (types, of) = match given {
+                        Some(mut ts) if ts.len() == 3 => {
+                            let of = ts.pop();
+                            (Some(ts), of)
+                        }
+                        ts => (ts, None),
+                    };
+                    let Some([v, place]) = types.map(<[Type; 2]>::try_from).and_then(|r| r.ok()) else {
                         return Err(CompileError::new(
-                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, Fn<..., Request, Reply>>(value)`",
+                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, Fn<..., Request, Reply>>(value)`, or a third, the struct, and no value: `annotations<string, Field, User>()`",
                             span,
                         ));
                     };
+                    if let Some(t) = of {
+                        if !args.is_empty() {
+                            return Err(CompileError::new(format!("`annotations<{v}, {place}, {t}>()` is about a struct's type and takes no value: leave out the value, or the third type argument"), span));
+                        }
+                        if !matches!(&place, Type::Struct(n, _) if n == "Field") {
+                            return Err(CompileError::new(format!("`annotations<{v}, {place}, {t}>()` has no value to call the functions on: write `annotations<{v}, {place}>(value)`; the struct as third type argument is for `Field`"), span));
+                        }
+                        if !matches!(t, Type::Struct(..) | Type::Var(_)) {
+                            return Err(CompileError::new(format!("only a struct's fields have annotations, and `{t}` is not a struct"), span));
+                        }
+                        args.push(Expr::new(ExprKind::IsType(Box::new(Expr::new(ExprKind::Atom("type".into()), span)), t), span));
+                    }
                     if args.len() != 1 {
                         return Err(CompileError::new("`annotations` takes the value whose struct has the annotations: `annotations<Route, Fn<..., Request, Reply>>(orders)`", span));
                     }
@@ -9734,6 +9765,11 @@ impl FnCtx<'_> {
             coerce(&want, arg, at)?;
         }
         let ret = subst(&sig.ret)?;
+        let mut shown = Vec::new();
+        sig.params.iter().chain([&sig.ret]).for_each(|t| t.vars(&mut shown));
+        if let Some(p) = sig.type_params.iter().find(|p| !shown.contains(p)) {
+            return Err(CompileError::new(format!("`{name}` needs to know what `{p}` is: give it by hand, as in `{name}<...>(...)`"), span));
+        }
         if sig.ret != Type::Void && !unknown_ok(&ret) && !(ret == Type::Void && sig.type_params.iter().all(|p| bound.contains_key(p))) {
             let missing: Vec<&String> = sig.type_params.iter().filter(|p| !bound.contains_key(*p)).collect();
             let what = missing.first().map(|p| format!("`{p}`")).unwrap_or_else(|| "a type parameter".into());

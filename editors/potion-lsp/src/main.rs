@@ -6887,7 +6887,7 @@ mod tests {
             let got = shown("r.call(", 3);
             assert!(got.contains("Annotated.call: Fn<map<string, string>, Request,"), "{got}");
         }
-        assert!(shown("c.call.name", 3).contains("Annotated.call: Field"));
+        assert!(shown("c.name, c.value", 2).contains("Annotated.name: string"));
         assert!(shown("export function show", 17).contains("): Shop.Reply"));
         // a call of a `@deprecated` function is struck out
         assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));

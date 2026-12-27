@@ -58,6 +58,17 @@ module WebTest {
         assert HttpClient.status(HttpClient.send("GET", port, "/")) == 404;
     }
 
+    test "Router.list gives the routes of controllers, put together for Router.handler" {
+        const items = Router.list([Items("item")]);
+        const more = List.length(items) > 0 ? Router.list([Extra("more"), Items("other")]) : [];
+        const answer = Router.handler([...items, ...more]);
+        const text = (path: list<string>): string -> Http.response(answer(Request("GET", path, {}, {}, ""))).body;
+        assert text(["items", "7"]) == "item 7";
+        assert text(["extra"]) == "more";
+        const none = Router.handler([]);
+        assert Http.response(none(Request("GET", ["items"], {}, {}, ""))).status == 404;
+    }
+
     test "a body that is not the JSON wanted is a 422" {
         const port = start();
         const (status, body, _) = HttpClient.send("POST", port, "/things", body: "{\"name\": 3}");

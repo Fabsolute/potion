@@ -6,7 +6,7 @@ struct Booking(
 
 module Main {
     export function main() {
-        for (const field in annotations<string, Field>(Booking("", 0))) {
+        for (const field in annotations<string, Field, Booking>()) {
             IO.println("${field.name}: ${field.value}");
         }
     }

@@ -163,11 +163,23 @@ impl Expander<'_> {
     }
 
     fn expr(&mut self, e: &mut Expr, module: &str) -> Result<(), CompileError> {
-        for c in e.children_mut() {
+        let inner = match &mut e.kind {
+            ExprKind::TypeArgs(call, _) => call.children_mut(),
+            _ => e.children_mut(),
+        };
+        for c in inner {
             self.expr(c, module)?;
         }
         for b in e.blocks_mut() {
             self.stmts(b, module)?;
+        }
+        // `f<User>()`: kept by the type checker where nothing else says `T`.
+        let mut types = Vec::new();
+        if let ExprKind::TypeArgs(call, ts) = &mut e.kind {
+            types = std::mem::take(ts);
+            let ty = e.ty.take();
+            *e = std::mem::replace(&mut **call, Expr::new(ExprKind::Bool(false), e.span));
+            e.ty = ty;
         }
         let key = match &e.kind {
             ExprKind::Call(name, _) => (module.to_string(), name.clone()),
@@ -181,8 +193,17 @@ impl Expander<'_> {
         if key.0 != module {
             qualify(&mut body, &key.0);
         }
-        respan(&mut body, e.span, &mut self.receives);
+        // What `T` is in this call, for `annotations<V, Field, T>()`.
         let mut f = self.inline[&key].1.clone();
+        if !f.type_params.is_empty() {
+            let mut given: Vec<(String, Type)> = f.type_params.iter().cloned().zip(types).collect();
+            let args = e.children();
+            if given.is_empty() {
+                f.params.iter().zip(args).for_each(|(p, a)| a.ty.iter().for_each(|t| crate::rustgen::unify(&p.ty, t, &mut given)));
+            }
+            crate::comptime::give_types(&mut body, &given);
+        }
+        respan(&mut body, e.span, &mut self.receives);
         // In Rust each copy of a generic body has types of its own: its `T`
         // is not the `T` of the function around the call.
         if f.portable && !f.type_params.is_empty() {

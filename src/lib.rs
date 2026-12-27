@@ -5,6 +5,7 @@ pub mod arity;
 pub mod ast;
 pub mod builtin;
 pub mod codegen;
+pub mod comptime;
 pub mod consts;
 pub mod deps;
 pub mod doc;
@@ -1114,6 +1115,10 @@ fn compile_units(
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(units[i].err(error));
     }
+    // `annotations<...>(value)` becomes the list it gives.
+    if let Err((i, error)) = comptime::run(units.iter_mut().map(|u| &mut u.module).collect()) {
+        return Err(units[i].err(error));
+    }
     // Rust calls from code on the BEAM go through generated pure functions.
     for u in &mut units {
         rust_wrappers(&mut u.module);
@@ -1900,7 +1905,10 @@ fn check_declaration(
         migrate::check(&module, version.as_deref())?;
     }
     // The file's own inline functions: recursion and what exported ones call.
-    inline::expand(vec![&mut module.clone()]).map_err(|(_, e)| e)?;
+    // (And annotations of values whose struct is not known.)
+    let mut own = module.clone();
+    inline::expand(vec![&mut own]).map_err(|(_, e)| e)?;
+    comptime::run(vec![&mut own]).map_err(|(_, e)| e)?;
     let setup = match project::Project::find(path) {
         Some(Ok(p)) => p.rust_setup().unwrap_or_default(),
         _ => RustSetup::default(),

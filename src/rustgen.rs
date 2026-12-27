@@ -2158,7 +2158,7 @@ fn instance(f: &Function, subst: &[(String, Type)], n: usize) -> Function {
 
 /// Finds the type parameters of `want` in `got`: a parameter found again takes
 /// the wider type (`same(1, x)` with an `int | string` `x`).
-fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
+pub fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
     match (want, got) {
         (Type::Var(v), _) => {
             if matches!(got, Type::Void) {

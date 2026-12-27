@@ -2613,6 +2613,9 @@ struct Orders(prefix: string) {
 
 ### Reading annotations: `annotations<V, Where>(value)`
 
+Annotations are read while compiling: the compiler replaces the call by the
+list it gives, and nothing about annotations is left in the program.
+
 ```potion
 struct Request(path: string);
 struct Route(method: string, path: Template);
@@ -2625,10 +2628,14 @@ module Http {
 
     /// The path and the reply of each route of `controller`, called with
     /// `{"id": "12"}`.
-    export function replies(controller: unknown): list<(Template, Option<Reply>)> {
+    /// `inline`: the compiler has to know whose routes it reads, and each
+    /// call says so.
+    export inline function replies(controller: unknown): list<(Template, Option<Reply>)> {
         const routes = annotations<Route, Fn<..., Request, Reply>>(controller);
         return [r in routes -> (r.value.path, r.call({"id": "12"}, Request("/")))];
     }
+
+    export function run(): list<(Template, Option<Reply>)> -> replies(Orders("o"));
 }
 
 struct Orders(prefix: string) {
@@ -2641,10 +2648,20 @@ struct Orders(prefix: string) {
   `value` made by functions that return a `V` and are marked
   `@annotation<Where>`, each an `Annotated<V, C>`: its `value` (`r.value`,
   the `Route`), `name` (the function's or field's name) and `call`. Both
-  type arguments are written; `value` may be of any type. A value that is
-  no Potion struct, or a struct without such annotations, gives `[]`.
+  type arguments are written. A struct without such annotations gives `[]`.
   `Http.replies(Orders("o"))` above gives `[(Template(["/orders/",
   Param("id")]), Ok((200, "o-12")))]`.
+- The struct of `value` has to be known while compiling. It is when the
+  value's type is a struct. In an [`inline` function](#inline-functions) a
+  parameter may be `unknown`, or a `list<unknown>`: the call gives the
+  struct, as in `replies(Orders("o"))`. A list with values of several structs
+  is written in the call or in a `const` before it, `[Orders("o"), Users()]`;
+  a comprehension over it, `[c in controllers, r in annotations<...>(c) ->
+  ...]`, is then written out for each of its values. Anything else, such as a
+  list another function gives, is a compile error.
+- `annotations<V, Field, T>()` gives the annotations of the fields of struct
+  `T`, without a value. In an `inline` function `T` may be a type parameter
+  that is in no parameter; the call gives it: `Form.labels<User>()`.
 - `call` calls the function on `value`. For a `Where` with `...` it takes
   a `map<string, string>` in place of the `...`, each parameter's name with its
   text, and gives `Ok(result)`, or `#none` when a name is missing from
@@ -2657,6 +2674,28 @@ struct Orders(prefix: string) {
   those of a module's functions, a server's or an extern server's. An
   annotation goes on a plain function: not on a server's `call`, `cast` or
   `receive`, an `inline`, native or generic function.
+
+```potion
+module Form {
+    @annotation<Field>
+    export function label(text: string): string -> text;
+
+    export inline function labels<T>(): list<(string, string)> ->
+        [a in annotations<string, Field, T>() -> (a.name, a.value)];
+
+    // In Erlang: [{<<"name">>, <<"Your name">>}, {<<"age">>, <<"Your age">>}].
+    export function user(): list<(string, string)> -> labels<User>();
+}
+
+struct User(@Form.label("Your name") name: string, @Form.label("Your age") age: int);
+```
+
+```potion
+// error: annotations are read while compiling, and the struct of this value is not known here (it is `unknown`): give the struct's value itself or a list written with them, as in `[Orders(db), Users()]`, to a function that is `inline`
+module Form {
+    export function labels(value: unknown): list<string> -> [a in annotations<string, Field>(value) -> a.value];
+}
+```
 
 ## Statements
 

@@ -1,9 +1,11 @@
 // Annotations: functions marked `@annotation<Where>`, written with `@` on a
 // struct's functions and fields; `@deprecated` from Core; read back with
-// `annotations<V, Where>(value)`.
+// `annotations<V, Where>(value)` and `annotations<V, Field, T>()`, which the
+// compiler replaces by the list they give.
 // Run: potion run examples/Annotations.potion demo
 //      potion run examples/Annotations.potion routes
 //      potion run examples/Annotations.potion columns
+//      potion run examples/Annotations.potion both
 
 struct Request(path: string);
 struct Route(method: string, path: Template);
@@ -42,11 +44,28 @@ module Shop {
         }], "");
     }
 
-    // The columns of `Order`: a field annotation's `call` is the field.
-    export function columns(): list<(string, string)> -> [c in annotations<string, Field>(Order(1, "today")) -> (c.call.name, c.value)];
+    // The columns of a struct, by its type: no value is needed. The struct
+    // has to be known while compiling, so the function is `inline`: each
+    // call says what `T` is.
+    export inline function columns_of<T>(): list<(string, string)> -> [c in annotations<string, Field, T>() -> (c.name, c.value)];
+
+    // `[("created", "created_at")]`, which is all that is left of it in the
+    // compiled code.
+    export function columns(): list<(string, string)> -> columns_of<Order>();
+
+    // The paths of several controllers: a list written in the call.
+    inline function paths(controllers: list<unknown>): list<string> ->
+        [c in controllers, r in annotations<Route, Fn<..., Request, Reply>>(c) -> shown(r.value.path)];
+
+    export function both(): list<string> -> paths([Orders("order"), Health("fine")]);
 }
 
 struct Order(id: int, @Shop.column("created_at") created: string);
+
+struct Health(text: string) {
+    @Shop.get("/health")
+    export function show(h: Health, req: Request): Shop.Reply -> (200, h.text);
+}
 
 struct Orders(prefix: string) {
     @Shop.get("/orders/${id}")
