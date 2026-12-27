@@ -618,7 +618,7 @@ fn joined(parts: Vec<Part>, span: Span, ty: Option<Type>) -> Expr {
 
 /// The `call` of a function's annotation. `f` of struct `st`, called on `me`:
 /// with a `...` in what the annotation goes on,
-/// `(params, a) -> match (<params["id"]>) { (#ok, id) -> (#ok, f(me, id, a)), _ -> #none }`,
+/// `(params, a) -> match (<params["id"]>) { (id, "") -> (#ok, f(me, id, a)), _ -> #none }`,
 /// else `(a) -> f(me, a)`. `kind` is the entry's `(#function, before,
 /// holes, after, rest)`.
 fn caller(st: &str, me: &Expr, f: &Expr, kind: &[Expr], span: Span) -> Expr {
@@ -661,14 +661,22 @@ fn caller(st: &str, me: &Expr, f: &Expr, kind: &[Expr], span: Span) -> Expr {
     let mut body = if rest { Expr::new(ExprKind::Tuple(vec![atom("ok"), call]), span) } else { call };
     for (name, value, int) in found.into_iter().rev() {
         let key = Expr::new(ExprKind::Str(name), span);
-        let (module, function) = if int { (ANNOTATIONS_MODULE, "int") } else { ("maps", "find") };
-        let get = ExternCall { module: module.into(), function: function.into(), args: vec![key, var(&texts)], check: false, rust: None };
+        let empty = Expr::new(ExprKind::Str(String::new()), span);
+        let erlang = |module: &str, function: &str, args| {
+            typed(ExprKind::ExternCall(ExternCall { module: module.into(), function: function.into(), args, check: false, rust: None }), span, Some(Type::unknown()))
+        };
         let arm = |pattern, body| MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Expr(body), span };
-        let ok = Pattern::Tuple(vec![Pattern::Literal(atom("ok")), Pattern::Name(value, span)], span);
-        body = Expr::new(
-            ExprKind::Match(Box::new(typed(ExprKind::ExternCall(get), span, Some(Type::unknown()))), vec![arm(ok, body), arm(Pattern::Skip, atom("none"))]),
-            span,
-        );
+        let value = Pattern::Name(value, span);
+        // `string:to_integer/1` gives the number at the start and the text
+        // after it: `{12, <<>>}`. No text (the parameter is missing) is no
+        // number.
+        let (get, parts) = if int {
+            let text = erlang("maps", "get", vec![key, var(&texts), empty.clone()]);
+            (erlang("string", "to_integer", vec![text]), vec![value, Pattern::Literal(empty)])
+        } else {
+            (erlang("maps", "find", vec![key, var(&texts)]), vec![Pattern::Literal(atom("ok")), value])
+        };
+        body = Expr::new(ExprKind::Match(Box::new(get), vec![arm(Pattern::Tuple(parts, span), body), arm(Pattern::Skip, atom("none"))]), span);
     }
     let params = params.into_iter().map(|p| (p, Some(Type::unknown()), span)).collect();
     Expr::new(ExprKind::Lambda(Box::new(Lambda { params, ret: None, body: vec![Stmt::Return { value: Some(body), span }], expr_body: true })), span)

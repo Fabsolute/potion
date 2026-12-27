@@ -7651,6 +7651,17 @@ module Main {
         &dir,
         &[r#"begin P = fun(N) -> 'Potion.Http':param(N) end, {[{<<"show">>,[<<"/orders/">>,P(<<"id">>)],{ok,{200,<<"o-12">>}}},{<<"line">>,[<<"/orders/">>,P(<<"id">>),<<"/lines/">>,P(<<"line">>)],{ok,{200,<<"o-12/a">>}}},{<<"all">>,[<<"/orders">>],{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run() end"#],
     );
+    // An `int` parameter: the whole text is a number, else the call gives `#none`.
+    let http_int = "struct Req(path: string);\n\nmodule Http {\n    @annotation<Fn<..., Req, int>>\n    export function on(path: Template): Template -> path;\n}\n";
+    let app = "struct Items(n: int) {\n    @Http.on(\"/${id}\")\n    export function show(c: Items, id: int, r: Req): int -> id;\n}\n\nmodule Main {\n    inline function texts(c: Items, given: list<map<string, string>>): list<Option<int>> -> [g in given, a in annotations<Template, Fn<..., Req, int>>(c) -> a.call(g, Req(\"/\"))];\n\n    export function run(given: list<string>): list<Option<int>> -> texts(Items(1), [{}, ...[t in given -> {\"id\": t}]]);\n}\n";
+    let ints = out_dir("annotation_int_parameters");
+    build_files(&[("Http.potion", http_int), ("App.potion", app)], &potion::Options::default(), &ints);
+    assert_erlang(
+        &ints,
+        &[r#"[none,{ok,12},{ok,-12},{ok,12},{ok,7},{ok,99999999999999999999999},none,none,none,none,none,none,none] =:= 'Potion.Main':run([<<"12">>,<<"-12">>,<<"+12">>,<<"007">>,<<"99999999999999999999999">>,<<"12a">>,<<"1.5">>,<<"tea">>,<<>>,<<" 12">>,<<"-">>,<<49,255>>])"#],
+    );
+    // No module of the run time is needed for them.
+    assert!(!dir.join("Potion.annotations@.beam").exists() && !ints.join("Potion.annotations@.beam").exists());
     // Nothing of them is left in the struct's module.
     let o = Command::new("erl").args(["-noshell", "-pa", dir.to_str().unwrap(), "-eval", "code:ensure_loaded('Potion.Orders'), io:format(\"~w\", [[F || {F, _} <- 'Potion.Orders':module_info(exports), F =:= annotations@]]), halt()"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout), "[]");

@@ -1826,7 +1826,8 @@ pub const EXTERN_START: &str = "start@extern";
 /// (`module "Potion.monitor@"` in lib/Core.potion), built along when a
 /// module uses it.
 pub const MONITOR_MODULE: &str = "Potion.monitor@";
-/// The run time of `annotations<V, Where>(value)`.
+/// The module `annotations<V, Where>(value)` is a call of until
+/// `crate::comptime` replaces it. There is no such module.
 pub const ANNOTATIONS_MODULE: &str = "Potion.annotations@";
 
 /// The test runner of `potion test` (src/runtime/test.erl).

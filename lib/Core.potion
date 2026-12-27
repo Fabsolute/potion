@@ -1195,22 +1195,6 @@ module "Potion.iface@" {
     }
 }
 
-// What the `call` of an `Annotated` uses (`annotations<V, Where>(value)`,
-// which the compiler replaces by the list it gives).
-module "Potion.annotations@" {
-    // The value of an `int` parameter under `...`: `Ok(number)`, or `#none`
-    // when its name is missing or its text is no number.
-    export function int(name: string, params: map<string, string>): Option<int> {
-        return match (maps.find(name, params)) {
-            (#ok, text: string) -> match (Int.parse(text, 10)) {
-                Ok(n) -> Ok(n),
-                _ -> #none,
-            },
-            _ -> #none,
-        };
-    }
-}
-
 // `monitor(target, key)`, `demonitor(m)`, `link(target)` and
 // `unlink(target)`, and the reasons and texts of errors.
 //
