@@ -1859,6 +1859,13 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     if let Some(fields) = &mut module.fields {
         for field in fields.iter_mut() {
             let Some(d) = &mut field.default else { continue };
+            if let ExprKind::Provided(_) = &d.kind {
+                let mut vars = Vec::new();
+                field.ty.vars(&mut vars);
+                if let Some(v) = vars.first() {
+                    return Err(CompileError::new(format!("field `{}` has a type with type parameter `{v}`, which each value decides, so it cannot be `provided`", field.name), d.span));
+                }
+            }
             if !constant(d) {
                 return Err(CompileError::new(
                     format!("a field's default is a constant ({CONSTANT_KINDS})"),
@@ -1885,6 +1892,9 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     format!("parameter `{}` has the type of type parameter `{v}`, which each call decides, so it cannot have a default", p.name),
                     d.span,
                 ));
+            }
+            if let (true, ExprKind::Provided(_)) = (f.pure, &d.kind) {
+                return Err(CompileError::new(format!("parameter `{}` of a pure function cannot be `provided`: what a pure function gives depends only on its arguments", p.name), d.span));
             }
             defaults.push((d, p.ty.clone(), p.name.clone()));
         }
@@ -1916,6 +1926,19 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 clauses: None,
                 explicit: Default::default(),
             };
+            if let ExprKind::Provided(p) = &mut d.kind {
+                // What nothing provides is an error where it is left out.
+                if let Some(o) = &mut p.otherwise {
+                    let t = ctx.expr(o, &Scopes::new())?;
+                    coerce(&ty, o, &t)?;
+                    if !constant(o) {
+                        return Err(CompileError::new(format!("what comes after `provided ??` is a constant ({CONSTANT_KINDS})"), o.span));
+                    }
+                }
+                if p.otherwise.is_none() && !matches!(p.from, ProvidedFrom::Entry(..)) {
+                    continue;
+                }
+            }
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
             // (`N(1)` may be a function whose name is in capitals.)
@@ -2180,6 +2203,9 @@ pub(crate) fn constant(e: &Expr) -> bool {
         // A struct, before and after the type checker.
         ExprKind::Call(name, args) => name.rsplit('.').next().is_some_and(crate::resolve::upper) && args.iter().all(constant),
         ExprKind::StructLit(_, fields) => fields.iter().all(|(_, v)| constant(v)),
+        // What the program provides; see `crate::provide`.
+        ExprKind::Provided(p) => p.otherwise.as_ref().is_none_or(constant),
+        ExprKind::RemoteCall(..) => crate::provide::is_call(e),
         _ => false,
     }
 }
@@ -2432,7 +2458,15 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 }
                 // A struct's function: without the struct, its first parameter.
                 let own = module.fields.is_some() && matches!(func.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
-                let params = &func.params[usize::from(own)..func.params.len() - func.hidden_count()];
+                let mut end = func.params.len() - func.hidden_count();
+                // The program provides these at each call.
+                while let Some(ExprKind::Provided(p)) = end.checked_sub(1).and_then(|k| func.params[k].default.as_ref()).map(|d| &d.kind) {
+                    if let Some(message) = crate::provide::missing(p).filter(|_| p.otherwise.is_none()) {
+                        return Err(CompileError::new(format!("{message}, which parameter `{}` of `{name}` needs", func.params[end - 1].shown()), func.params[end - 1].span));
+                    }
+                    end -= 1;
+                }
+                let params = &func.params[usize::from(own)..end];
                 let ty = Type::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(func.ret.clone()));
                 if place != ty && !list_widens(&place, &ty) {
                     let what = if own { format!("`{name}` without its struct is a `{ty}`") } else { format!("`{name}` is a `{ty}`") };
@@ -2613,6 +2647,14 @@ fn same_constant(a: &Expr, b: &Expr) -> bool {
             x.replace('_', "") == y.replace('_', "")
         }
         (ExprKind::Bool(x), ExprKind::Bool(y)) => x == y,
+        (ExprKind::Provided(x), ExprKind::Provided(y)) => {
+            x.name == y.name
+                && match (&x.otherwise, &y.otherwise) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => same_constant(x, y),
+                    _ => false,
+                }
+        }
         (ExprKind::Unary(UnOp::Neg, x), ExprKind::Unary(UnOp::Neg, y)) => same_constant(x, y),
         (ExprKind::List(xs), ExprKind::List(ys)) | (ExprKind::Tuple(xs), ExprKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_constant(x, y)),
         (ExprKind::Map(xs), ExprKind::Map(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|((a, b), (c, d))| same_constant(a, c) && same_constant(b, d)),
@@ -2755,8 +2797,9 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let for_compiler = reached_from(module, &validators);
     out.extend(unused_functions(module)
         .into_iter()
-        // The Potion body of an `extern rust` function is there when needed.
-        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name) && !for_compiler.contains(&f.name))
+        // The Potion body of an `extern rust` function is there when needed,
+        // and an entry of a `provide` block for what is left out elsewhere.
+        .filter(|f| !crate::provide::is_block(&module.name) && !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name) && !for_compiler.contains(&f.name))
         .map(|f| {
             Warning::new(
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
@@ -6325,6 +6368,32 @@ impl FnCtx<'_> {
                 ty
             }
             ExprKind::ExternCall(_) => unreachable!("only the type checker creates extern calls"),
+            // A default that is left out here.
+            ExprKind::Provided(p) => {
+                let ty = p.ty.clone();
+                if self.pure {
+                    return Err(CompileError::new(format!("a pure function gives the `{ty}` itself: what the program provides may change between two calls"), span));
+                }
+                match (&p.from, &mut p.otherwise) {
+                    (ProvidedFrom::Entry(m, f), _) => e.kind = ExprKind::RemoteCall(m.clone(), f.clone(), Vec::new()),
+                    (ProvidedFrom::Unknown, _) => {}
+                    (_, Some(other)) => {
+                        *e = std::mem::replace(other, Expr::new(ExprKind::Bool(false), span));
+                        e.span = span;
+                        return self.expr(e, scopes);
+                    }
+                    (_, None) => return Err(CompileError::new(crate::provide::missing(p).unwrap_or_default(), span)),
+                }
+                ty
+            }
+            // (Only one file is checked: see `provide::assemble`.)
+            ExprKind::Provide(value, _) => {
+                if self.pure {
+                    return Err(CompileError::new("a pure function provides nothing: it only gives a result", span));
+                }
+                self.expr(value, scopes)?;
+                Type::Fn(Vec::new(), Box::new(Type::Void))
+            }
         };
         // `Unknown.to<T>(value)` of the lib: a check of the value against
         // the concrete type (and not a function value, which has no type).
@@ -11134,7 +11203,11 @@ fn growing_lists(body: &[Stmt], out: &mut Vec<Warning>) {
 
 /// A `defer` as the last statement of its block runs at once.
 fn defer_at_end(stmts: &[Stmt], out: &mut Vec<Warning>) {
-    if let Some(Stmt::Defer { span, .. }) = stmts.last() {
+    // `provide { ... }`, which puts back with a `defer`.
+    let provides = |s: &Stmt| matches!(s, Stmt::Let { name, .. } if name.starts_with(crate::provide::BACK));
+    if stmts.len() > 1 && provides(&stmts[stmts.len() - 2]) {
+        out.push(Warning::new("this `provide` is the last statement of its block, so nothing runs with its values: they hold until their block ends", stmts[stmts.len() - 2].span()));
+    } else if let Some(Stmt::Defer { span, .. }) = stmts.last() {
         out.push(Warning::new(
             "this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after",
             *span,

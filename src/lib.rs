@@ -21,6 +21,7 @@ pub mod parser;
 pub mod partial;
 pub mod patterns;
 pub mod project;
+pub mod provide;
 pub mod regex;
 pub mod release;
 pub mod resolve;
@@ -631,6 +632,26 @@ fn compile_units(
             .map_err(|error| FileError { path: path.clone(), source: text.clone(), error })?;
         lib.extend(lib_units(file, text, module, usize::MAX - builtin::FILES.len() - k));
     }
+    // The `provide` blocks: the program's, and one in its `test/` folder. A
+    // package's is not the program's, as with `config`.
+    units.retain(|u| u.package == 0 || !provide::is_block(&u.module.name));
+    for u in units.iter_mut().filter(|u| u.module.name == provide::MODULE && u.module.tests.dir) {
+        u.module.name = provide::TEST_MODULE.into();
+    }
+    for name in [provide::MODULE, provide::TEST_MODULE] {
+        let mut all = units.iter().filter(|u| u.module.name == name);
+        if let (Some(first), Some(second)) = (all.next(), all.next()) {
+            let what = if name == provide::MODULE { "a program has one `provide` block" } else { "the `test/` folder has one `provide` block" };
+            return Err(second.err(CompileError::new(format!("{what}, and {}:{} has one too", first.path.display(), first.module.span.line), second.module.span)));
+        }
+    }
+    // Structs and servers marked `provide` need no block: an empty one then.
+    if !units.iter().any(|u| u.module.name == provide::MODULE) {
+        let marks = |m: &ast::Module| m.provide.marked.or_else(|| m.supervisor.iter().flat_map(|s| &s.children).find(|c| c.provided).map(|c| c.span));
+        if let Some((u, span)) = units.iter().filter(|u| u.package == 0).find_map(|u| Some((u, marks(&u.module)?))) {
+            units.push(Unit { package: 0, path: u.path.clone(), source: u.source.clone(), module: parser::empty_provide_block(span), lib: false, parts: u.parts.clone(), group: usize::MAX / 2, notes: Vec::new() });
+        }
+    }
     // `portable` belongs to the lib for now.
     for u in &units {
         if let Some(f) = u.module.functions.iter().find(|f| f.portable) {
@@ -662,7 +683,8 @@ fn compile_units(
         if lib {
             lib_origin.iter().any(|n| n == name)
         } else if package > 0 {
-            lib_origin.iter().any(|n| n == name) || packages_of.get(name).is_some_and(|&p| p > 0)
+            // (What `= provided` calls: see `provide`.)
+            provide::is_block(name) || lib_origin.iter().any(|n| n == name) || packages_of.get(name).is_some_and(|&p| p > 0)
         } else {
             true
         }
@@ -774,6 +796,12 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // What `= provided` stands for, now that the types are known by name.
+    let provision = {
+        let mut parts: Vec<provide::Part> = units.iter_mut().map(|u| provide::Part { package: u.package, lib: u.lib, module: &mut u.module }).collect();
+        provide::assemble(&mut parts, options.tests)
+    }
+    .map_err(|(k, error)| units[k].err(error))?;
     // Shared extern functions' types as their files mean them (a struct
     // `Point`), from the files compiled here, which are resolved now.
     let typed_shareds: Vec<externs::Shared> = shareds
@@ -818,7 +846,7 @@ fn compile_units(
     let on_demand: Vec<String>;
     let lib_mates: Vec<(usize, ast::Module)>;
     {
-        let roots = |k: usize, u: &Unit| (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
+        let roots = |k: usize, u: &Unit| provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
         let reach = |mut reached: Vec<String>| {
             let mut k = 0;
             while k < reached.len() {
@@ -1059,6 +1087,11 @@ fn compile_units(
         if let Err(error) = migrate::check(&u.module, version.as_deref()) {
             return Err(u.err(error));
         }
+    }
+    let modules: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
+    if let Err((module, error)) = provide::check(&modules, &provision) {
+        let u = units.iter().find(|u| u.module.name == module).expect("a module of the program");
+        return Err(u.err(error));
     }
     // An interface's default bodies are compiled in the structs that take
     // them; its module only passes calls on.
@@ -1675,7 +1708,7 @@ pub fn check_file_open(
 /// declaration's name in `source`, the text of its file (the part its span
 /// names). Extern-only files are free.
 pub fn namespace_error(package: &project::Project, module: &ast::Module, source: &str) -> Option<CompileError> {
-    if package.package.is_none() || module.is_extern_only() || module.name == parser::CONFIG_MODULE {
+    if package.package.is_none() || module.is_extern_only() || parser::is_block(&module.name) {
         return None;
     }
     let ns = package.namespace();
@@ -1887,6 +1920,8 @@ fn ready_declaration(
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
             let message = if module.name == parser::CONFIG_MODULE {
                 format!("a program has one `config` block, and {} has one too", other.display())
+            } else if module.name == provide::MODULE {
+                format!("a program has one `provide` block, and {} has one too", other.display())
             } else {
                 format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display())
             };

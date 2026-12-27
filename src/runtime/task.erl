@@ -23,7 +23,16 @@
 
 start(Work) ->
     Owner = erlang:self(),
-    erlang:spawn(fun() -> hold(Owner, Work) end).
+    Mine = provided(Work),
+    erlang:spawn(fun() -> hold(Owner, Mine) end).
+
+%% Work with what the caller provides (`provide { Tenant: ... }`, see
+%% src/provide.rs), which a process keeps for itself.
+provided(Work) ->
+    case [Entry || {{provided, _}, {some, _}} = Entry <- erlang:get()] of
+        [] -> Work;
+        Entries -> fun() -> [erlang:put(Key, Value) || {Key, Value} <- Entries], Work() end
+    end.
 
 hold(Owner, Work) ->
     _ = erlang:process_flag(trap_exit, true),
@@ -145,7 +154,8 @@ drain(Alias) ->
 %% result comes next in the answer.
 gather([], _, _, _, Running, _, _, Acc) when map_size(Running) =:= 0 -> lists:reverse(Acc);
 gather([{I, Item} | Rest], Limit, Fun, Alias, Running, Results, Next, Acc) when map_size(Running) < Limit ->
-    {Pid, Mon} = erlang:spawn_opt(fun() -> erlang:send(Alias, {Alias, I, run(fun() -> Fun(Item) end)}) end, [link, monitor]),
+    Work = provided(fun() -> Fun(Item) end),
+    {Pid, Mon} = erlang:spawn_opt(fun() -> erlang:send(Alias, {Alias, I, run(Work)}) end, [link, monitor]),
     gather(Rest, Limit, Fun, Alias, Running#{Mon => {I, Pid}}, Results, Next, Acc);
 gather(Waiting, Limit, Fun, Alias, Running, Results, Next, Acc) ->
     receive

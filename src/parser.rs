@@ -56,6 +56,7 @@
 use crate::ast::*;
 use crate::error::{CompileError, Result, Span};
 use crate::lexer::{SqlPart, TemplatePart, Tok, Token};
+use crate::provide;
 
 pub fn parse(tokens: Vec<Token>) -> Result<Module> {
     let mut module = parse_unresolved(tokens)?;
@@ -330,6 +331,20 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if p.word("partial") && p.tok_at(1) == Some(&Tok::Extern) {
             return Err(CompileError::new("an extern server cannot be partial yet", p.span()));
         }
+        // `provide struct DiskCheck(): Check { ... }`.
+        let marked = if p.word("provide") && matches!(p.tok_at(1), Some(Tok::Ident(_) | Tok::Module | Tok::Pure | Tok::Extern)) {
+            let at = p.advance().span;
+            if !(p.word("struct") || p.word("partial") && p.word_at(1, "struct")) {
+                let what = match p.peek() {
+                    Tok::Ident(w) if w == "server" => "a server runs under a supervisor, which says which one is provided: `supervisor App { provide Users(); }`",
+                    _ => "`provide` goes before a `struct`, before a server in a supervisor, or before `{` and what the program provides: `provide { TokenStore: App.MemoryTokens }`",
+                };
+                return Err(CompileError::new(what, at));
+            }
+            Some(at)
+        } else {
+            None
+        };
         // `partial` is only a word before a declaration's keyword.
         let partial_span = p.span();
         let partial = p.word("partial")
@@ -354,6 +369,17 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             d.uses = uses.clone();
             if let Some(prev) = decls.iter().find(|m| m.name == CONFIG_MODULE) {
                 return Err(CompileError::new(format!("a file has one `config` block (the first is on line {})", prev.span.line), d.span));
+            }
+            decls.push(d);
+            continue;
+        }
+        // `provide { TokenStore: App.MemoryTokens }`.
+        if !partial && p.word("provide") && p.tok_at(1) == Some(&Tok::LBrace) {
+            let mut d = p.provide_block()?;
+            d.namespace = namespace.clone();
+            d.uses = uses.clone();
+            if let Some(prev) = decls.iter().find(|m| m.name == provide::MODULE) {
+                return Err(CompileError::new(format!("a file has one `provide` block (the first is on line {})", prev.span.line), d.span));
             }
             decls.push(d);
             continue;
@@ -383,6 +409,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             p.module()?
         };
         d.partial = partial;
+        d.provide.marked = marked;
         if let Some(ns) = &namespace {
             d.name = format!("{ns}.{}", d.name);
         }
@@ -408,13 +435,13 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
             return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
         }
-        if d.is_module() && !d.is_hidden() && decls.iter().any(|m| m.is_module() && !m.is_hidden() && m.name != CONFIG_MODULE) {
+        if d.is_module() && !d.is_hidden() && decls.iter().any(|m| m.is_module() && !m.is_hidden() && !is_block(&m.name)) {
             return Err(CompileError::new("a file has one `module` (it may also declare structs, servers and supervisors)", d.span));
         }
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server` or `config`"));
+        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server`, `config` or `provide`"));
     }
     while *p.peek() == Tok::Extern {
         if p.at_extern_sql() {
@@ -429,7 +456,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls
         .iter()
-        .position(|m| m.is_module() && !m.is_hidden() && m.name != CONFIG_MODULE)
+        .position(|m| m.is_module() && !m.is_hidden() && !is_block(&m.name))
         .or_else(|| decls.iter().position(|m| m.is_module()))
         .unwrap_or(0);
     let mut module = decls.remove(main);
@@ -442,11 +469,17 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if d.name == CONFIG_MODULE {
             d.externs.push(config_extern(d.span));
         }
+        if d.name == provide::MODULE {
+            d.externs.extend(provide::externs());
+        }
     }
     module.externs = externs;
     module.sql_externs = sql_externs;
     if module.name == CONFIG_MODULE {
         module.externs.push(config_extern(module.span));
+    }
+    if module.name == provide::MODULE {
+        module.externs.extend(provide::externs());
     }
     module.structs = decls;
     Ok(module)
@@ -487,6 +520,7 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         lints: Vec::new(),
         interface: None,
         implements: Vec::new(),
+            provide: Default::default(),
         tests: Default::default(),
         docs: Default::default(),
         annotations: Vec::new(),
@@ -551,6 +585,22 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
 /// The module a `config { ... }` block becomes: its function `apply()` sets
 /// the applications' environments (see `potion run`).
 pub const CONFIG_MODULE: &str = "Config@";
+
+/// The module of a `provide` block at `span` without entries, for a program
+/// that only marks structs and servers `provide`.
+pub fn empty_provide_block(span: Span) -> Module {
+    let mut m = extern_file(span, provide::externs(), Vec::new());
+    m.name = provide::MODULE.into();
+    m.functions = provide::helpers();
+    resolve_types(&mut m, crate::builtin::prelude()).expect("the helpers' types");
+    m
+}
+
+/// Whether `name` is the module of a `config { ... }` or `provide { ... }`
+/// block, which is no module of the file.
+pub fn is_block(name: &str) -> bool {
+    name == CONFIG_MODULE || provide::is_block(name)
+}
 
 /// The name `apply()` calls Erlang's `application` module by.
 pub const CONFIG_EXTERN: &str = "PotionConfigApplication";
@@ -1788,7 +1838,7 @@ impl Parser {
                 return Err(CompileError::new(format!("field `{fname}` is declared twice"), fspan));
             }
             let ty = self.ty()?;
-            let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
+            let default = if self.eat(&Tok::Assign) { Some(self.default_value(&ty)?) } else { None };
             fields.push(StructField { name: fname, ty, default, span: fspan });
             if !self.eat(&Tok::Comma) {
                 break;
@@ -1833,6 +1883,84 @@ impl Parser {
         m.implements = implements;
         m.annotations.splice(0..0, field_annotations);
         Ok(m)
+    }
+
+    /// A `provide { ... }` block at the top of a file. Each entry becomes a
+    /// function, which [`provide::assemble`] turns into what `= provided`
+    /// calls.
+    fn provide_block(&mut self) -> Result<Module> {
+        let span = self.span();
+        let mut m = self.bodyless_struct(provide::MODULE.into(), span, None, Vec::new())?;
+        for (k, e) in self.provide_entries()?.into_iter().enumerate() {
+            let mut f = provide::function(&provide::entry(k), e.ty, e.value);
+            f.span = e.what.span;
+            m.functions.push(f);
+            m.provide.entries.push(e.what);
+        }
+        m.functions.extend(provide::helpers());
+        Ok(m)
+    }
+
+    /// `provide { SqlDatabase as Reports: App.ReportsDb, Settings: once Main.load() }`.
+    fn provide_entries(&mut self) -> Result<Vec<provide::Written>> {
+        self.advance();
+        self.expect(Tok::LBrace)?;
+        let mut out: Vec<provide::Written> = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            let span = self.span();
+            if !matches!(self.peek(), Tok::Ident(_)) {
+                return Err(self.unexpected("the type that is provided, as in `TokenStore: App.MemoryTokens`"));
+            }
+            let ty = self.ty()?;
+            let name = if self.word("as") {
+                self.advance();
+                let (n, nspan) = self.ident()?;
+                if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(CompileError::new(format!("the name of a provided value starts with an uppercase letter: `as {}`", upper_first(&n)), nspan));
+                }
+                Some(n)
+            } else {
+                None
+            };
+            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` and the value, as in `TokenStore: App.MemoryTokens`"))?;
+            let mut kind = ProvideKind::Each;
+            while (self.word("once") || self.word("scoped")) && !matches!(self.tok_at(1), Some(Tok::Comma | Tok::RBrace | Tok::Dot)) {
+                let word = if self.word("once") { ProvideKind::Once } else { ProvideKind::Scoped };
+                if kind != ProvideKind::Each {
+                    return Err(CompileError::new("a value is `once` or `scoped`, not both: `once` keeps one value, and `scoped` lets it change", self.span()));
+                }
+                kind = word;
+                self.advance();
+            }
+            let value = self.expr()?;
+            out.push(provide::Written { ty, value, what: ProvideEntry { name, kind, span } });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` in `provide`"))?;
+        Ok(out)
+    }
+
+    /// The default of a parameter or field of type `ty`: a constant, or
+    /// `provided`, `provided Reports`, `provided ?? SystemClock()`.
+    fn default_value(&mut self, ty: &Type) -> Result<Expr> {
+        if !self.word("provided") {
+            return self.expr();
+        }
+        let span = self.advance().span;
+        let name = match self.peek().clone() {
+            Tok::Ident(n) => {
+                if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(self.unexpected("the name of a provided value, as in `provided Reports`"));
+                }
+                self.advance();
+                Some(n)
+            }
+            _ => None,
+        };
+        let otherwise = if self.eat(&Tok::Default) { Some(self.expr()?) } else { None };
+        Ok(Expr::new(ExprKind::Provided(Box::new(Provided { ty: ty.clone(), name, otherwise, from: ProvidedFrom::Unknown })), span))
     }
 
     /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`
@@ -1923,6 +2051,7 @@ impl Parser {
             lints: Vec::new(),
             interface: None,
             implements: Vec::new(),
+            provide: Default::default(),
             tests: Default::default(),
             docs: Default::default(),
             annotations: Vec::new(),
@@ -1990,6 +2119,12 @@ impl Parser {
                     "a supervisor lists its children: `Cache();`, `Payments();`, and names a copy with `as`: `Cache() as Sessions;`",
                     self.span(),
                 ));
+            }
+            // `provide MemoryTokens();`: the `provided` value of its types.
+            let provide_at = self.span();
+            let provided = self.word("provide") && (matches!(self.tok_at(1), Some(Tok::Ident(n)) if n.starts_with(|c: char| c.is_ascii_uppercase())) || self.word_at(1, "manual"));
+            if provided {
+                self.advance();
             }
             // `manual Room(number: _);`: a contextual word before an entry.
             let manual = self.word("manual") && matches!(self.tok_at(1), Some(Tok::Ident(n)) if n.starts_with(|c: char| c.is_ascii_uppercase()));
@@ -2065,7 +2200,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, extern_server: false, database: false, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, provided, extern_server: false, database: false, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -2115,6 +2250,12 @@ impl Parser {
             if let Some(at) = stray(&value) {
                 return Err(CompileError::new("`_` stands for a whole field given at run time, as in `Cart(user_id: _)`", at));
             }
+            if provided && !keys.is_empty() {
+                return Err(CompileError::new(
+                    format!("`{ty}` is opened per key, so there is no single one to provide: pass the key where it is used, as in `{name}.{cname}(42)`"),
+                    provide_at,
+                ));
+            }
             if idle_timeout.is_some() && keys.is_empty() {
                 return Err(CompileError::new(
                     format!(
@@ -2159,7 +2300,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, extern_server: false, database: false, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, provided, extern_server: false, database: false, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
@@ -2199,7 +2340,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
         })
     }
 
@@ -2486,7 +2627,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false, replaced: Vec::new(),
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false, replaced: Vec::new(),
         })
     }
 
@@ -2968,7 +3109,7 @@ impl Parser {
                 self.expect(Tok::Colon)?;
                 let ty = self.ty()?;
                 // `greeting: string = "Hello"`: defaults come last.
-                let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
+                let default = if self.eat(&Tok::Assign) { Some(self.default_value(&ty)?) } else { None };
                 if default.is_none() {
                     if let Some((p, _)) = params.iter().find(|(p, _): &&(Param, Option<Pattern>)| p.default.is_some()) {
                         return Err(CompileError::new(
@@ -3985,10 +4126,32 @@ impl Parser {
         self.expect(Tok::LBrace)?;
         let mut stmts = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            if self.word("provide") && self.tok_at(1) == Some(&Tok::LBrace) {
+                self.provide_statement(&mut stmts)?;
+                continue;
+            }
             stmts.push(self.stmt()?);
         }
         self.expect(Tok::RBrace)?;
         Ok(stmts)
+    }
+
+    /// `provide { Tenant: Shop(id) }` in a function: for each entry, `const
+    /// back = <provide the value>; defer { back(); }`.
+    fn provide_statement(&mut self, stmts: &mut Vec<Stmt>) -> Result<()> {
+        for (k, entry) in self.provide_entries()?.into_iter().enumerate() {
+            let span = entry.what.span;
+            if entry.what.kind != ProvideKind::Each {
+                let word = if entry.what.kind == ProvideKind::Once { "once" } else { "scoped" };
+                return Err(CompileError::new(format!("`{word}` is for the program's own `provide` block: here the value is built now, and holds until the end of this block"), span));
+            }
+            let back = format!("{}{}@{}@{k}", provide::BACK, span.line, span.col);
+            let typed = Expr::new(ExprKind::Typed(Box::new(entry.value), entry.ty), span);
+            stmts.push(Stmt::Let { name: back.clone(), ty: None, value: Expr::new(ExprKind::Provide(Box::new(typed), entry.what.name), span), constant: true, span });
+            let call = Expr::new(ExprKind::Call(back, Vec::new()), span);
+            stmts.push(Stmt::Defer { body: vec![Stmt::Expr { expr: call, span }], span });
+        }
+        Ok(())
     }
 
     fn stmt(&mut self) -> Result<Stmt> {
@@ -6154,6 +6317,8 @@ mod tests {
             }
             ExprKind::ServerCall(r, _, f, args, _) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Typed(v, t) => format!("({}: {t})", show(v)),
+            ExprKind::Provided(_) => "provided".to_string(),
+            ExprKind::Provide(v, _) => format!("provide {{ {} }}", show(v)),
         }
     }
 

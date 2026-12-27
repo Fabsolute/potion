@@ -163,6 +163,7 @@ change(Mods, From, To, Load, Forced) ->
         end,
         case Loaded of
             {ok, Failed} ->
+                forget_provided(),
                 Results = [{M, case maps:find(P, Forced) of
                                    {ok, Why} -> resume(P), restart(P, M, Why);
                                    error -> server(P, M, Dir, From, To, Old, proplists:get_value(P, Down, ok))
@@ -177,6 +178,11 @@ change(Mods, From, To, Load, Forced) ->
         %% Whatever happened, no server stays suspended.
         [resume(P) || {P, _} <- Suspended]
     end.
+
+%% `Settings: once Main.load()` in a `provide` block (src/provide.rs): the
+%% new code builds its values again.
+forget_provided() ->
+    [persistent_term:erase(Key) || {{provided, _} = Key, _} <- persistent_term:get()].
 
 attempt(F) ->
     try F() catch Class:Reason -> {error, {Class, Reason}} end.

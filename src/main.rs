@@ -462,6 +462,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
                 println!("ok: extern declarations {}", out.path.display());
             } else if out.module == potion::parser::CONFIG_MODULE {
                 println!("ok: config block {}", out.path.display());
+            } else if potion::provide::is_block(&out.module) {
+                println!("ok: provide block {}", out.path.display());
             } else {
                 println!("ok: {} {}", out.kind, out.module);
             }

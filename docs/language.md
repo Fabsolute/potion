@@ -2209,6 +2209,8 @@ module Greetings {
 - A parameter may have a default, written as a struct field's: `greeting:
   string = "Hello"`. The default is a value a [constant](#constants) can
   have (`5 * SECOND`, `Files.READ`, `[]`), of the parameter's type. Parameters with a default come last.
+- `= provided` is a default that the program gives: see [Provided
+  values](#provided-values).
 - Defaults work for every Potion function with a body: in modules,
   structs and servers (`call`, `cast`), generic, `inline` and `pure`
   ones, and ones written as clauses (in the signature). Not for lambdas, extern functions,
@@ -4129,6 +4131,206 @@ module Office {
   cannot call one.
 - [examples/ExternServer.potion](../examples/ExternServer.potion) is a chat
   on `pg`.
+
+## Provided values
+
+Code often needs something the program decides on: a database, a store, a
+clock. A parameter or field with the default `provided` takes it from the
+program's `provide` block, so no call passes it along:
+
+```potion
+interface Store for S {
+    function get(s: S, key: string): Option<string>;
+}
+
+server Memory(items: map<string, string> = {}): Store {
+    export call get(s: Memory, key: string): Option<string> -> Map.get(s.items, key);
+}
+
+supervisor App {
+    Memory();
+}
+
+provide {
+    Store: App.Memory,
+}
+
+struct Account(user: string, store: Store = provided) {
+    export function token(a: Account): Option<string> -> a.store.get(a.user);
+}
+
+module Shop {
+    export function token(user: string): Option<string> -> Account(user).token();
+    export function other(user: string, store: Store): Option<string> -> Account(user, store).token();
+}
+```
+
+The compiler writes the value where it is left out. Nothing is looked up
+while the program runs, and what nothing provides is a compile error at the
+call that leaves it out.
+
+- **One block.** `provide { ... }` stands at the top of a file, as `config`
+  does, and a program has one. An entry is a type and an expression:
+  `Store: App.Memory`. The expression may take provided values itself
+  (`Store: SqlStore()` where `SqlStore` has `db: SqlDatabase = provided`),
+  read `Env`, or choose with `c ? a : b`.
+- **`provided` is a default** of a parameter (of a function with a body, not
+  a `pure` one) or of a struct's or server's field, and nothing else. A
+  value given by hand wins, by position or by name.
+- **By type.** The type of the parameter is the type of the entry, written
+  the same: an interface (`Store`), a struct (`Settings`), a server
+  (`server<Users>: App.Users`), a topic, one with type arguments
+  (`Repo<User>`), or a list of those (`list<Check>: [DiskCheck(),
+  DbCheck()]`). Not an `int` or a `string`, which say too little: put it in
+  a struct.
+- **By name.** `SqlDatabase as Reports: App.ReportsDb` is a second one,
+  taken with `db: SqlDatabase = provided Reports`.
+- **With a constant of its own.** `clock: Clock = provided ?? SystemClock()`
+  takes the program's, or this one if there is none.
+- **Each time or once.** The value is built each time it is left out: a
+  struct is cheap to build, and a server's entry is only its name.
+  `Settings: once Main.load()` builds it at the first use and keeps it for
+  the whole program (one on each node); two processes never build it at the
+  same time, an error keeps nothing, and a live update (`potion start
+  --watch`, `bin/<name> update`) builds it again.
+- **Servers** are started by a supervisor, and the block gives their names.
+  Starting one in the block (`Store: Memory.start()`) is an error, because
+  each value left out would start another.
+- Two entries for one type and name, a value of another type, and values that
+  wait for each other are compile errors.
+- **Packages** write `= provided` in what they export, and the program
+  fills it. A package's own block is not used by the programs that depend on
+  it, so its own code takes such a value as a parameter and passes it on. For
+  its tests it may have a block in its `test/` folder.
+- A function with [annotations](#annotations) may have `= provided`
+  parameters at its end: they are not part of the type the annotation asks
+  for.
+
+### Another value for a while
+
+An entry marked `scoped` may be replaced by a `provide` statement in any
+function, until the statement's block ends:
+
+```potion
+interface Tenant for T {
+    function name(t: T): string;
+}
+
+struct Shop(id: string): Tenant {
+    export function name(t: Shop): string -> t.id;
+}
+
+provide {
+    Tenant: scoped Shop("nobody"),
+}
+
+module Orders {
+    function title(id: int, tenant: Tenant = provided): string -> "order ${id} of ${tenant.name()}";
+
+    export function show(shop: string, id: int): string {
+        provide { Tenant: Shop(shop) }
+        return title(id);           // "order 1 of lund"
+    }
+}
+```
+
+- It holds in this process and in the [tasks](#tasks) it starts, not in
+  servers it calls or in other processes. An error that ends the block ends
+  it too.
+- The program's block has the value for everywhere else, so there always is
+  one.
+- A struct or server keeps the values of its fields, so a field cannot take a
+  `scoped` one: it would hold on to the value from when it was built. Take it
+  as a function's parameter. For the same reason a `once` entry cannot take
+  one, and another entry that does is `scoped` itself.
+
+### Marked `provide`
+
+A struct can say itself that it is the one to use:
+
+```potion
+interface Check for C {
+    function passes(c: C): bool;
+}
+
+interface Mail for M {
+    function send(m: M, text: string): string;
+}
+
+provide struct DiskCheck(): Check {
+    export function passes(c: DiskCheck): bool -> true;
+}
+
+provide struct ClockCheck(): Check {
+    export function passes(c: ClockCheck): bool -> true;
+}
+
+server Outbox(): Mail {
+    export call send(o: Outbox, text: string): string -> text;
+}
+
+supervisor App {
+    provide Outbox();
+}
+
+module Health {
+    export function passes(checks: list<Check> = provided): bool -> List.all(checks, c -> c.passes());
+    export function warn(mail: Mail = provided): string -> mail.send("something is wrong");
+}
+```
+
+- `provide struct DiskCheck(): Check` is the value for its own type and for
+  the interfaces it implements. Each of its fields has a default (`= provided`
+  too), as it is built without values.
+- All the marked ones together are the `list<Check>`, in the order of their
+  names. Where a single `Check` is wanted and two are marked, it is an error
+  until the block says which.
+- `provide Outbox();` in a supervisor does the same for that server: for its
+  interfaces and `server<Outbox>`.
+- An entry in the `provide` block wins over marks. Marks in packages do
+  nothing in the programs that use them.
+
+### In tests
+
+In a test, `provide` may replace any entry, scoped or not, in every process,
+until its block ends:
+
+```potion
+// file: provided/Mails.potion
+interface Mailer for M {
+    function send(m: M, to: string): string;
+}
+
+struct Smtp(host: string): Mailer {
+    export function send(m: Smtp, to: string): string -> "${m.host}: ${to}";
+}
+
+provide {
+    Mailer: Smtp("mail.example.com"),
+}
+
+module Mails {
+    export function welcome(name: string, mailer: Mailer = provided): string -> mailer.send(name);
+}
+```
+
+```potion
+// file: provided/Mails.test.potion
+partial module Mails {
+    test "welcomes" {
+        provide { Mailer: Smtp("fake") }
+        assert welcome("ada") == "fake: ada";
+    }
+}
+```
+
+- The entry must be there: in the program's block, among the marks, or in
+  a second `provide { ... }` block in the project's `test/` folder, whose
+  entries win over the program's in all its tests.
+- Here a server may be started: `provide { Store: Memory.start() }`.
+
+[examples/Provide.potion](../examples/Provide.potion) has all of these but the
+tests.
 
 ## Migrating state
 

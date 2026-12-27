@@ -472,6 +472,7 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
             }
         }
     }
+    crate::provide::fill_types(module);
     // Constants by their values.
     crate::consts::expand(module, modules)
 }

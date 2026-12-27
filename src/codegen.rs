@@ -2565,6 +2565,9 @@ fn const_code(l: usize, e: &Expr) -> String {
             entries.iter().map(|(k, v)| format!("{{map_field_assoc,{l},{},{}}}", const_code(l, k), const_code(l, v))).collect::<Vec<_>>().join(",")
         ),
         ExprKind::StructLit(name, fields) => remote(l, &beam_module(name), NEW_STRUCT, &fields.iter().map(|(_, x)| const_code(l, x)).collect::<Vec<_>>()),
+        ExprKind::RemoteCall(m, f, _) if crate::provide::is_call(e) => remote(l, &beam_module(m), f, &[]),
+        // Left out from Erlang or Elixir: nothing provides it.
+        ExprKind::Provided(p) => remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},not_provided}},{}]}}", binary_lit(l, &p.ty.to_string()))]),
         _ => unreachable!("the type checker allows only constants as defaults"),
     }
 }
@@ -5310,7 +5313,8 @@ impl FnGen {
                 let values: Vec<(String, String)> = fields.iter().map(|(f, v)| (f.clone(), self.expr(v, env))).collect();
                 struct_new(l, name, &values)
             }
-            ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::Typed(..) => unreachable!("the type checker removes these"),
+            ExprKind::Provided(_) => const_code(l, e),
+            ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::Typed(..) | ExprKind::Provide(..) => unreachable!("the type checker removes these"),
             // `{...user, age: 37}` (fields by name).
             ExprKind::MapUpdate(base, entries) if matches!(base.ty, Some(Type::Struct(..))) => {
                 let Some(Type::Struct(name, _)) = &base.ty else { unreachable!() };

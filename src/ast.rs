@@ -771,6 +771,9 @@ pub struct Module {
     /// (names until `resolve::qualified_types` makes them
     /// `Type::Interface`), with where each is written.
     pub implements: Vec<(Type, crate::error::Span)>,
+    /// `provide struct DiskCheck(): Check`, and the entries of a `provide {
+    /// ... }` block (see [`crate::provide`]).
+    pub provide: Provides,
     /// Tests: the `test` blocks, and where test code may be (see [`Tests`]).
     pub tests: Tests,
     /// The `///` documentation of the declaration and its items.
@@ -787,6 +790,60 @@ pub struct Module {
     /// In a program with modules named like lib modules: those names, each
     /// with the one the program's module has (see [`crate::own`]).
     pub replaced: Vec<(String, String)>,
+}
+
+/// What a declaration gives to `= provided` parameters and fields.
+#[derive(Debug, Clone, Default)]
+pub struct Provides {
+    /// `provide struct DiskCheck(): Check { ... }`: where `provide` is.
+    pub marked: Option<Span>,
+    /// The entries of a `provide { ... }` block; entry `k` is the function
+    /// `entry@k` of the block's module, whose return type is the entry's.
+    pub entries: Vec<ProvideEntry>,
+}
+
+/// `SqlDatabase as Reports: App.ReportsDb` in a `provide { ... }` block.
+#[derive(Debug, Clone)]
+pub struct ProvideEntry {
+    /// The name after `as`.
+    pub name: Option<String>,
+    pub kind: ProvideKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProvideKind {
+    /// Built each time a value is left out.
+    Each,
+    /// `once Main.load()`: built at the first use and kept.
+    Once,
+    /// `scoped NoTenant()`: a function's own `provide { ... }` may change it.
+    Scoped,
+}
+
+/// `= provided`, `= provided Reports ?? NoDb()`: the default of a parameter
+/// or field that the program's `provide { ... }` fills.
+#[derive(Debug, Clone)]
+pub struct Provided {
+    /// The type of the parameter or field (set once the types are known).
+    pub ty: Type,
+    pub name: Option<String>,
+    /// The constant after `??`, for a program that provides nothing.
+    pub otherwise: Option<Expr>,
+    pub from: ProvidedFrom,
+}
+
+/// Where a `provided` value comes from; set by [`crate::provide::assemble`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProvidedFrom {
+    /// Only this file is known (the editor's check of one file).
+    Unknown,
+    /// A function of a `provide` block's module.
+    Entry(String, String),
+    /// Nothing provides it.
+    Missing,
+    /// Several structs are marked `provide`: their names.
+    Several(Vec<String>),
 }
 
 /// `///` lines: the documentation of the declaration right below them.
@@ -918,6 +975,9 @@ pub struct Child {
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.
     pub supervisor: Option<String>,
+    /// `provide MemoryTokens();`: it is the `provided` value of its type
+    /// and of the interfaces it implements (see [`crate::provide`]).
+    pub provided: bool,
     /// The child is an extern server (set by `resolve::qualified_types`):
     /// its `start` starts the library's process, a child of the supervisor.
     pub extern_server: bool,
@@ -2059,6 +2119,13 @@ pub enum ExprKind {
     /// `r: float`). The type checker checks it and puts the value in its
     /// place.
     Typed(Box<Expr>, Type),
+    /// `= provided`: only the default of a parameter or field.
+    Provided(Box<Provided>),
+    /// An entry of a `provide { Tenant: Shop(id) }` statement: the value (a
+    /// `Typed` one) and the entry's name. It gives the function that puts
+    /// the value before it back, which a `defer` calls (see
+    /// [`crate::provide`]).
+    Provide(Box<Expr>, Option<String>),
 }
 
 /// `for x in xs, y in 1..n if x != y`: the sources (each runs for every
@@ -2322,7 +2389,8 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) | ExprKind::Provide(a, _) => vec![a],
+            ExprKind::Provided(p) => p.otherwise.iter().collect(),
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -2455,7 +2523,8 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Unchecked(a, _) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) | ExprKind::Provide(a, _) => vec![a],
+            ExprKind::Provided(p) => p.otherwise.iter_mut().collect(),
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()

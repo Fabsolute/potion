@@ -40,6 +40,13 @@ Potion is young. Things that do not exist yet:
   the settings through `extern` (`application:get_env`), with no lib
   module yet. `bin/<name> update` brings a new block or sys.config into
   use at the next start, not into the running system.
+- A `provide` statement does not reach servers, or processes other than
+  tasks (outside tests); a server opened per key (`Cart(id: _)`) cannot be
+  marked `provide`, and neither can a struct with type parameters (an entry in
+  the block can be one).
+- That provided values do not wait for each other is checked in the values
+  and in the functions they call by name, not through function values,
+  interfaces and servers' calls.
 - The prompt (`potion repl`) has no tab completion and cannot connect to a
   running `potion start`. A struct declared again
   at the prompt changes the values made after it only. The `.erl` and

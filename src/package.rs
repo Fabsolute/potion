@@ -217,7 +217,7 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         // pure functions.)
         .filter(|o| !o.extern_only && !o.lib && o.package.is_none() && o.kind != "runtime")
         // A `config` block is the running program's, never a dependency's.
-        .filter(|o| o.module != crate::parser::CONFIG_MODULE)
+        .filter(|o| !crate::parser::is_block(&o.module))
         .collect();
     let mut modules: Vec<String> = Vec::new();
     for path in write_erl_files(&own, &work, &src)? {

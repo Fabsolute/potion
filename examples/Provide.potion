@@ -1,0 +1,103 @@
+// Values that the program provides: `= provided` parameters and fields are
+// filled from its `provide { ... }` block, so no call passes them along.
+// Run: potion run examples/Provide.potion main
+interface Store for S {
+    function get(s: S, key: string): Option<string>;
+    function put(s: S, key: string, value: string): bool;
+}
+
+interface Log for L {
+    function line(l: L, text: string): string;
+}
+
+interface Tenant for T {
+    function name(t: T): string;
+}
+
+interface Check for C {
+    function passes(c: C): bool;
+}
+
+server Memory(items: map<string, string> = {}): Store {
+    export call get(s: Memory, key: string): Option<string> -> Map.get(s.items, key);
+
+    export call put(s: Memory, key: string, value: string): (bool, Memory) ->
+        (true, {...s, items: {...s.items, [key]: value}});
+}
+
+struct Console(prefix: string): Log {
+    export function line(l: Console, text: string): string -> "${l.prefix}: ${text}";
+}
+
+struct Shop(id: string): Tenant {
+    export function name(t: Shop): string -> t.id;
+}
+
+struct Settings(title: string);
+
+// The one place that says what is used. A value is built each time it is
+// left out; `once` builds it at the first use and keeps it.
+provide {
+    Store: App.Memory,
+    Log: Console("shop"),
+    Log as Audit: Console("audit"),
+    Settings: once Provide.load(),
+    Tenant: scoped Shop("nobody"),
+}
+
+supervisor App {
+    Memory();
+}
+
+// A field is filled as the struct is built: `Account("ada")`.
+struct Account(user: string, store: Store = provided) {
+    export function keep(a: Account, token: string): bool -> a.store.put(a.user, token);
+    export function token(a: Account): Option<string> -> a.store.get(a.user);
+}
+
+// Marked `provide`, a struct needs no entry: all the marked checks are the
+// program's `list<Check>`. Its own fields are filled too.
+provide struct StoreCheck(store: Store = provided): Check {
+    export function passes(c: StoreCheck): bool -> c.store.put("check", "x");
+}
+
+provide struct ClockCheck(): Check {
+    export function passes(c: ClockCheck): bool -> true;
+}
+
+module Provide {
+    export function load(): Settings {
+        IO.println("loading the settings");
+        return Settings("Tea shop");
+    }
+
+    export function title(settings: Settings = provided): string -> settings.title;
+
+    // By its name, and with a default for a program that provides none.
+    export function audit(text: string, log: Log = provided Audit): string -> log.line(text);
+    export function hello(log: Log = provided ?? Console("default")): string -> log.line("hello");
+
+    export function healthy(checks: list<Check> = provided): bool -> List.all(checks, c -> c.passes());
+
+    export function order(id: int, tenant: Tenant = provided): string -> "order ${id} of ${tenant.name()}";
+
+    // `Tenant` is `scoped`: a function may provide another one until its
+    // block ends, in this process and the tasks it starts.
+    export function request(shop: string): string {
+        provide { Tenant: Shop(shop) }
+        return "${order(1)}, ${Task.await(Task.start(() -> order(2)))}";
+    }
+
+    export function main() {
+        App.start();
+        Account("ada").keep("t1");
+        IO.println(Account("ada").token() ?? "none");
+        IO.println("${title()}, ${title()}");
+        IO.println(audit("opened"));
+        IO.println(hello());
+        IO.println(hello(Console("by hand")));
+        IO.println("healthy: ${healthy()}");
+        IO.println(request("lund"));
+        IO.println(order(3));
+    }
+}

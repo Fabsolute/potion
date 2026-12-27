@@ -121,6 +121,7 @@ repository that they were last tested with.
 | [examples/PureJson.potion](examples/PureJson.potion) | JSON in pure functions: `Json.decode<list<Order>>` with defaults, `Option` and `null`, error texts with the place, `Json.encode`, a recursive type, a number past 64 bits left to the BEAM copy |
 | [examples/Links.potion](examples/Links.potion) | links: `spawn_link`, a linked block, `link` and `unlink`; a crash ends both processes, a normal end neither |
 | [examples/Tasks.potion](examples/Tasks.potion) | tasks: `Task.start`, `await`, `await_within`, `stop`, `map`, `map_limit`; an error in the work is raised where it is awaited |
+| [examples/Provide.potion](examples/Provide.potion) | values the program provides: a `provide { }` block, `= provided` fields and parameters, `once`, names, `scoped` with `provide { }` in a function, `provide struct` |
 | [examples/Streams.potion](examples/Streams.potion) | lazy streams: `Stream.iterate`, `unfold`, `range`, `zip`, `chunk`, `filter`, `take`, `reduce`, `first`; a `for` over a stream stops asking at `break` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
