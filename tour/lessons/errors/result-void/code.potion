@@ -1,0 +1,23 @@
+module Main {
+    function check(cups: int): Result<void, string> {
+        if (cups < 1) {
+            return Error("order at least one cup");
+        }
+        if (cups > 12) {
+            return Error("we have only 12 cups");
+        }
+        return Ok();
+    }
+
+    function answer(cups: int): string -> match (check(cups)) {
+        Ok() -> "${cups} cups are on their way",
+        Error(why) -> "sorry, ${why}",
+    };
+
+    export function main(): Result<void, string> {
+        IO.println(answer(2));
+        IO.println(answer(0));
+        IO.println(answer(40));
+        return check(2);
+    }
+}

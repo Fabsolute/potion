@@ -59,7 +59,9 @@ lessons = [
     "private-structs",
     "immutability",
     "unions",
+    "number-unions",
     "named-patterns",
+    "pattern-names",
     "recursive-types",
     "unknown",
 ]
@@ -85,6 +87,7 @@ folder = "errors"
 lessons = [
     "option",
     "result",
+    "result-void",
     "default",
     "narrowing",
     "question-mark",

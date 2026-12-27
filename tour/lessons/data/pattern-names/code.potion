@@ -1,0 +1,16 @@
+module Main {
+    pattern Rect(side: float) -> (#square, side);
+    pattern Rect(width: float, height: float) -> (#rect, width, height);
+    type Shape = Rect(float) | Rect(float, float);
+
+    function area(shape: Shape): float -> match (shape) {
+        Rect(side) -> side * side,
+        Rect(width, height) -> width * height,
+    };
+
+    export function main(): (Shape, Shape, list<float>) {
+        const square = Rect(2);
+        const door = Rect(2, height: 3);
+        return (square, door, List.map([square, door], area));
+    }
+}
