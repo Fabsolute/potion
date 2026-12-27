@@ -16174,6 +16174,41 @@ fn config_function() {
     let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
     assert!(!ok && err.contains("sys.config (`sys_config` in potion.toml) is not there"), "{err}");
     std::fs::rename(root.join("config/old.config"), root.join("config/sys.config")).unwrap();
+    // Erlang's strings in sys.config, lists of characters, are read as
+    // `string`s where one is asked for.
+    let sys = root.join("config/sys.config");
+    let kept = std::fs::read(&sys).unwrap();
+    std::fs::write(
+        &sys,
+        "%% coding: utf-8\n[{shop, [{name, \"\u{c7}ay evi\"}, {empty, \"\"}, {tags, [\"tea\", <<\"cup\">>, \"\"]}, {ports, [80, 443]}, {none, []}, {bad, [-1]}, {surrogate, [16#D800]}]}].\n",
+    )
+    .unwrap();
+    let tests = root.join("test/settings.test.potion");
+    let kept_tests = std::fs::read(&tests).unwrap();
+    std::fs::write(
+        &tests,
+        r#"module SettingsTest {
+    test "reads Erlang's strings" {
+        assert Application.get<string>(#shop, #name) == Ok("Çay evi");
+        assert Application.get<string>(#shop, #empty) == Ok("");
+        assert Application.get<list<string>>(#shop, #tags) == Ok(["tea", "cup", ""]);
+        assert Application.get<list<int>>(#shop, #ports) == Ok([80, 443]);
+        assert Application.get<list<int>>(#shop, #name) == Ok([199, 97, 121, 32, 101, 118, 105]);
+        assert Application.get<list<string>>(#shop, #none) == Ok([]);
+        for (const key in [#bad, #surrogate]) {
+            const Error((_, why)) = try Application.get<string>(#shop, key) else { raise "read"; };
+            assert String.contains(why, "the setting `${key}` of `shop`");
+        }
+        const Error(_) = try Application.get<int>(#shop, #name) else { raise "read"; };
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = potion(&root, &["test"], &[]);
+    assert!(ok && out.contains("all passed"), "{out}{err}");
+    std::fs::write(&tests, kept_tests).unwrap();
+    std::fs::write(&sys, kept).unwrap();
     // The lists of the applications may hold different things.
     let file = root.join("src/Settings.potion");
     let example = std::fs::read_to_string(&file).unwrap();
