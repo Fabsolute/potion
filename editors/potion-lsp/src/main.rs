@@ -1,4 +1,4 @@
-//! potion-lsp: a small language server for Potion over stdio.
+//! potion-lsp: a language server for Potion over stdio.
 //!
 //! Features: diagnostics (compiler errors and warnings, including shared
 //! extern collisions), formatting (potion-fmt), outline, completion,

@@ -2,7 +2,7 @@
 
 # Potion
 
-Potion is a small statically typed language that compiles to the BEAM, the
+Potion is a statically typed language that compiles to the BEAM, the
 Erlang and Elixir virtual machine. The compiler is written in Rust. Pure
 functions can also be compiled to native code (Rust NIFs), and Potion code
 calls, and is called by, Erlang and Elixir.
