@@ -12363,6 +12363,171 @@ fn one_arrow() {
     }
 }
 
+/// Return types that are not written: found from what the functions return.
+#[test]
+fn return_types_found() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("return_types_found");
+    let files = [
+        ("ReturnTypes.potion", read_example("ReturnTypes.potion")),
+        // Modules that need each other's types, in both directions.
+        ("Prices.potion", r#"module Prices {
+    export function vat(price: float) -> price * Rates.rate(#food);
+    export function find(name: string) -> name == "tea" ? Ok(3.5) : #none;
+    export function base() -> 2;
+    export function log(x: string) -> IO.println(x);
+}
+"#.to_string()),
+        ("Rates.potion", r#"module Rates {
+    export function rate(kind: #food | #other) -> kind == #food ? 0.25 : low() * Prices.base();
+    function low() -> 0.1;
+    export function item(name: string) -> Item(name, Prices.vat(10));
+    export function area(s: Shape) -> s.area();
+}
+"#.to_string()),
+        ("Item.potion", "struct Item(name: string, price: float) { export function shout(i: Item) -> \"${i.name}!\"; }".to_string()),
+        ("Shape.potion", "interface Shape for T { function area(shape: T): float; }".to_string()),
+        // (An int is not enough: the interface says float.)
+        ("Square.potion", "struct Square(side: int): Shape { export function area(s: Square) -> s.side * s.side; }".to_string()),
+        ("Main.potion", r#"module Main {
+    export function all() -> (Prices.vat(10), Prices.find("tea"), Rates.item("x").shout(), Rates.area(Square(3)), Rates.rate(#other));
+    export function nothing() -> Prices.log("done");
+
+    // The same place of two tuples: an int and a float.
+    export function pair(n: int) -> n > 0 ? (#some, n * 0.5) : (#some, 0);
+    // The base case is not the whole type.
+    export function halves(n: int) {
+        if (n == 0) { return 1; }
+        const rest = halves(n - 1);
+        return rest * 0.5;
+    }
+    export function sum(xs: list<int>);
+    function sum([]) -> 0;
+    function sum([x, ...rest]) -> x + sum(rest);
+    export function evens(xs: list<int>) {
+        if (xs == []) { return []; }
+        const [x, ...rest] = xs;
+        return x % 2 == 0 ? [x, ...evens(rest)] : evens(rest);
+    }
+    export function found(xs: list<int>, n: int) {
+        for (const x in xs) {
+            if (x == n) { return #found; }
+        }
+        return #missing;
+    }
+    export function kind(s: string) -> match (s) { "a" | "b" -> #letter, _ -> raise "no kind" };
+    // A lambda's `return` is its own.
+    export function each(xs: list<int>) {
+        List.map(xs, x -> { return x + 1; });
+    }
+    export function adder(n: int) -> (x: int) -> x + n;
+    export function add(a: int, b: int) -> List.map([b], adder(a));
+}
+"#.to_string()),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let answers = [
+        "'Potion.ReturnTypes':demo() =:= {100.0, {8, <<\"haha\">>}, 120, {false, true}, {{ok, 42}, none}, 1.5, {ok, <<\"b\">>}, 144}",
+        "'Potion.Main':all() =:= {2.5, {ok, 3.5}, <<\"x!\">>, 9.0, 0.2}",
+        "'Potion.Main':nothing() =:= ok",
+        "{'Potion.Main':pair(1), 'Potion.Main':pair(0)} =:= {{some, 0.5}, {some, 0.0}}",
+        "{'Potion.Main':halves(0), 'Potion.Main':halves(2)} =:= {1.0, 0.25}",
+        "'Potion.Main':sum([1, 2, 3]) =:= 6",
+        "'Potion.Main':evens([1, 2, 3, 4]) =:= [2, 4]",
+        "{'Potion.Main':found([1, 2], 2), 'Potion.Main':found([], 2)} =:= {found, missing}",
+        "'Potion.Main':kind(<<\"a\">>) =:= letter",
+        "'Potion.Main':each([1]) =:= ok",
+        "'Potion.Main':add(1, 2) =:= [3]",
+    ];
+    for (name, options) in [("native", potion::Options::default()), ("no_nif", potion::Options { beam_fallback: true, no_nif: true, ..potion::Options::default() })] {
+        let dir = dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        build_bodies(&files, &options, &dir);
+        assert_erlang(&dir, &answers);
+    }
+    // The types, as the checker leaves them.
+    let types = |file: &str| -> Vec<(String, String)> {
+        let sources = files.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect();
+        let outputs = potion::compile_sources_with(sources, &[], &potion::Options { no_nif: true, keep_ast: true, ..potion::Options::default() }).unwrap_or_else(|e| panic!("{}", e.error.message));
+        let m = outputs.into_iter().find(|o| o.module == file).unwrap();
+        m.ast.unwrap().functions.iter().map(|f| (f.name.clone(), f.ret.to_string())).collect()
+    };
+    let main = types("Main");
+    for (name, ty) in [("pair", "(#some, float)"), ("halves", "float"), ("evens", "list<int>"), ("found", "#found | #missing"), ("kind", "#letter"), ("each", "void")] {
+        assert_eq!(main.iter().find(|(n, _)| n == name).map(|(_, t)| t.as_str()), Some(ty), "{name}");
+    }
+}
+
+#[test]
+fn return_types_not_found() {
+    let cases = [
+        ("function f(n: int) { if (n > 1) { return 3; } }", "`f` returns a value (`int`) on some paths only: return one on every path, or write `: void` if it gives none"),
+        ("function f(n: int) { if (n > 1) { return; } return 3; }", "`f` returns a value (`int`) on some paths only"),
+        ("function f(n: int) -> n > 1 ? [1] : [\"a\"];", "`f` returns values of types that cannot be told apart at run time: `list<int>`, `list<string>`"),
+        ("function f() -> [];", "cannot tell what `f` returns (`list<?>`): write its return type"),
+        ("function f(n: int) -> f(n - 1);", "cannot tell what `f` returns: every path calls itself; write its return type, as in `function f(...): int`"),
+        ("function f(n: int) -> g(n); function g(n: int) -> f(n);", "cannot tell what `f` returns: every path calls `g`, which calls it"),
+        ("function f(n: int) -> n > 3 ? 1 : (n, f(n - 1));", "cannot tell what `f` returns: the type grows with each call of itself; write its return type"),
+        (
+            "function f(n: int) -> n > 1 ? 1 : f(n - 1) + \"a\";",
+            "operator `+` cannot be applied to `int` and `string` (`f` calls itself, and its other paths return `int`; if it returns another type, write it)",
+        ),
+        ("function f(n: int) -> n + true;", "operator `+` cannot be applied to `int` and `bool`"),
+        ("function f(): void { return 1; }", "a `void` function cannot return a value"),
+        ("function f(s: string) { const n = Int.parse(s)?; IO.println(\"${n}\"); }", "`?` returns `#none` from `f`, which returns nothing (`void`)"),
+        ("function f() -> 1; function g(): string -> f();", "expected `string`, found `int`"),
+        ("struct S(n: int); export function f() -> S(1);", "struct `S` is private to module `M`, so exported function `f` cannot use it"),
+    ];
+    for (body, want) in cases {
+        for body in [body.to_string(), body.replacen("function", "export function", if body.contains("struct") { 0 } else { 1 })] {
+            let error = compile_error(&[("M.potion", &format!("module M {{ {body} }}"))], &potion::Options::default());
+            assert!(error.contains(want), "{body}\n  wanted: {want}\n  got: {error}");
+        }
+    }
+    let across = [("A.potion", "module A { export function even(n: int) -> n == 0 ? true : B.odd(n - 1); }"), ("B.potion", "module B { export function odd(n: int) -> n == 0 ? false : A.even(n - 1); }")];
+    let error = compile_error(&across, &potion::Options::default());
+    assert!(error.contains("cannot tell what `even` returns: it calls `B.odd`, whose return type is not written and could not be found"), "{error}");
+}
+
+/// Checking one file, as an editor does: the return types other files'
+/// functions do not write are found there.
+#[test]
+fn check_file_return_types_elsewhere() {
+    let dir = out_dir("return_types_elsewhere");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(dir.join("potion.toml"), "[project]\nname = \"returns\"\nversion = \"0.1.0\"\n").unwrap();
+    let files = [
+        // (`Item` is named nowhere in `Main`.)
+        ("Item.potion", "struct Item(name: string) { export function shout(i: Item) -> \"${i.name}!\"; }"),
+        ("Items.potion", "module Items {\n    export function first() -> make(Main.name());\n    function make(name: string) -> Item(name);\n}\nstruct Beside(n: int) { export function two() -> Items.first(); }"),
+        ("Main.potion", "module Main {\n    export function name() -> \"tea\";\n    export function main(): string -> \"${Items.first().shout()} ${Beside.two().name}\";\n}"),
+        ("Broken.potion", "module Broken {\n    export function bad() -> 1 + true;\n    export function good() -> 1;\n}"),
+    ];
+    for (name, text) in files {
+        std::fs::write(src.join(name), text).unwrap();
+    }
+    for (name, text) in &files[..3] {
+        let ((), bindings) = potion::typecheck::with_binding_types(|| {
+            let module = potion::check_file(&src.join(name), text, &[]).unwrap_or_else(|e| panic!("{}", e.render(name, text)));
+            assert!(module.functions.iter().all(|f| !f.infer));
+        });
+        // What is looked at to find types is not reported twice.
+        let mut spans: Vec<_> = bindings.iter().map(|b| (b.span, b.name.clone())).collect();
+        spans.sort_by_key(|(s, n)| (s.line, s.col, n.clone()));
+        let all = spans.len();
+        spans.dedup();
+        assert_eq!(spans.len(), all, "{name}");
+    }
+    // An error elsewhere is told where the function is used.
+    let user = "module User { export function f(): int -> Broken.bad(); }";
+    let e = potion::check_file(&src.join("User.potion"), user, &[]).unwrap_err();
+    assert_eq!(e.message, "the return type of `Broken.bad` is not written, and could not be found: write it there, or see the errors in its module");
+}
+
 #[test]
 fn functions_of_one_name() {
     // `factorial/1` and `factorial/2`: the number of arguments picks.
@@ -13183,6 +13348,7 @@ fn validated_annotation_errors_in() {
         ("@validates(from) pure function o(a: int): Option<string> { const b = a; return b > 1 ? Ok(\"\") : #none; }", "`o` cannot be: its body is more than one expression"),
         ("@validates(from) pure function o(a: int): Option<string> -> p(a); pure function p(a: int): Option<string> -> String.length(\"\") > a ? Ok(\"\") : #none;", "`o` cannot be: it calls `p`, and it calls `length`"),
         ("@annotation<Field> export function k(): Json.Key { const a = \"z\"; return Json.Key(a); }", "an annotation that gives a `Json.Key` is computed when compiling, and `k` cannot be"),
+        ("@annotation<Field> export pure function k() -> Json.Key(\"a\");", "write `: Json.Key` after the parameters of `k`"),
         ("@annotation<Field>(uniqe: true) export function k(): int -> 1;", "`@annotation<Field>(unique: true)`"),
     ];
     for (body, expected) in errors {
@@ -14919,7 +15085,7 @@ fn potion_doc() {
     // stray `///` is a warning; test files are left out; `-o`.
     std::fs::write(
         root.join("src/notes.potion"),
-        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n\n    /// How long.\n    export const MAX = 0x10;\n    export const LINE = \"a; ${MAX}${SECRET}\";\n    const SECRET = \"!\";\n}\n",
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n\n    /// How long.\n    export const MAX = 0x10;\n\n    export function lines(s: string) -> String.split(s, \"\\n\");\n\n    export const LINE = \"a; ${MAX}${SECRET}\";\n    const SECRET = \"!\";\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -14936,6 +15102,8 @@ fn potion_doc() {
     assert!(notes.contains("<span class=\"k\">function</span> kind(n: int): atom</code>"), "{notes}");
     assert!(notes.contains("Says what <code>n</code> is.") && notes.contains("The text."), "{notes}");
     assert!(!notes.contains("kinds"), "{notes}");
+    // A return type that is not written: the one found.
+    assert!(notes.contains("<span class=\"k\">function</span> lines(s: string): list&lt;string&gt;</code>"), "{notes}");
     // Exported patterns, with their shapes.
     assert!(notes.contains("<h2>Patterns</h2>") && notes.contains("id=\"pattern.Note\"") && notes.contains("A note and its number."), "{notes}");
     assert!(notes.contains("<span class=\"k\">pattern</span> <a href=\"GeoTools.Notes.html#pattern.Note\">Note</a>(n: int) -&gt; (#note, n)") && !notes.contains("Hidden"), "{notes}");

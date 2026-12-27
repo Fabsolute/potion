@@ -1571,6 +1571,8 @@ pub fn accessors(module: &Module) -> Vec<Function> {
         .iter()
         .filter(|c| c.export)
         .map(|c| Function {
+            infer: false,
+            found: false,
             bounds: Vec::new(),
             visibility: Visibility::Export,
             pure: false,

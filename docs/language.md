@@ -2094,7 +2094,7 @@ module Nap {
 
 ```potion
 module Functions {
-    // Without a return type a function returns `void` (`ok` on the BEAM).
+    // No `return` with a value and no return type: `void` (`ok` on the BEAM).
     export function log_twice(n: int) {
         if (n < 0) {
             return;
@@ -2115,10 +2115,62 @@ module Functions {
 }
 ```
 
-- Parameters and return values are typed. Every path of a function with a
-  return type must `return` a value; code after a `return` is an error.
+- Parameters are typed. The return type may be left out where the `return`s
+  tell it: see [Return types](#return-types).
+- Every path of a function that returns a value must `return` one; code after
+  a `return` is an error.
 - Functions may be recursive and call each other in any order.
 - A call whose result is not used is a statement (`twice(n);`).
+
+### Return types
+
+A function's return type may be left out: what it returns tells it. That goes
+for `export`ed functions too.
+
+```potion
+struct Order(id: int, price: float, paid: bool) {
+    export function total(order: Order) -> order.price * 1.25;            // float
+    export function state(order: Order) -> order.paid ? #paid : #open;    // #open | #paid
+}
+
+module Returns {
+    export function factorial(n: int) -> n <= 1 ? 1 : n * factorial(n - 1);    // int
+
+    export function parse(text: string) {                                 // Option<int>
+        const n = Int.parse(text)?;
+        return Ok(n * 2);
+    }
+
+    export function report(order: Order): void -> IO.println("${order.total()}");
+}
+```
+
+- A function without a `return value;` is `void`. One that returns a value on
+  some paths only is an error. `-> value;` returns the value, and is `void`
+  if it gives none (`-> log(x);` with a `void` `log`). To run a function and
+  drop its value, write `: void`.
+- Returned values of different types make a union, `int` and `float` make
+  `float`, and atoms stay what they are: `#open | #paid`, not `atom`. Types
+  that cannot be told apart at run time (`list<int>` and `list<string>`) are
+  an error. `?` adds the errors it returns.
+- In a function that calls itself, or functions that call each other, the
+  paths without such a call tell the type. Write it if there is no such path,
+  if the type is recursive (a function that builds a `Tree`), and if it should
+  be `int64` where a path returns a literal, which is an `int`.
+- Modules may use each other's functions in any order. Only where functions of
+  two modules call each other does one of them write its type.
+- The type is also written where nothing tells it: a function that returns
+  only `[]`, or a lambda whose parameters have no types
+  (`function adder(n: int): Fn<int, int> -> x -> x + n;`, and on an annotation that
+  gives a `Json.Key`, which is computed before types are found.
+- Without a return type these are `void`, as they are a contract with other
+  code: the functions of an `interface`, `extern` functions, and a server's
+  `init`, `terminate`, `call`, `cast` and `receive`. A struct's function that
+  implements an interface's takes its type from there.
+- The type that is found is the function's type everywhere: in calls, in
+  `potion doc` and in the `-spec` of the BEAM function. Changing the body of
+  an `export`ed function can thus change the type its callers see: write the
+  type where that should be an error in the function itself.
 
 ### Defaults and named arguments
 
@@ -2227,7 +2279,7 @@ module Shapes {
     function nth([x, ..._], 0) -> Ok(x);
     function nth([_, ...rest], i) -> nth(rest, i - 1);
 
-    function log(code: int);
+    function log(code: int): void;
     function log(0) -> File.append("log.txt", "ok\n");
     function log(code) {
         File.append("log.txt", "failed ${code}\n");
@@ -2240,8 +2292,8 @@ module Shapes {
 }
 ```
 
-- `-> value;` is a body: the same as `{ return value; }` (in a function
-  without a return type, the value is run as a statement, as in `-> log(x);`).
+- `-> value;` is a body: the same as `{ return value; }` (in a `void`
+  function the value is run as a statement, as in `-> log(x);`).
   It ends with `;`, also after `-> match (x) { ... };`. After `->` comes a
   value, never a block: `-> {...state, count: 0};` is a map, and `-> {}` or
   `-> { return x; }` are errors. `?` works as in `return f()?;`, and
@@ -5067,7 +5119,7 @@ module Pages {
 
 Besides types, the compiler checks that:
 
-- every path of a function with a return type returns a value, and nothing
+- every path of a function that returns a value returns one, and nothing
   follows a `return`;
 - variables are declared before use and only used in their block;
 - calls have the right number and types of arguments, and only call exported

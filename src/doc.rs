@@ -3,7 +3,7 @@
 //! README.md is the front page.
 
 use crate::arity;
-use crate::ast::{AnnotationTarget, Clauses, ConstDecl, Expr, ExprKind, Handler, Module, UnOp, Visibility};
+use crate::ast::{AnnotationTarget, Clauses, ConstDecl, Expr, ExprKind, Function, Handler, Module, Type, UnOp, Visibility};
 use crate::error::Span;
 use crate::lexer::Tok;
 use crate::CompileOutput;
@@ -118,11 +118,11 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             // Told apart by their types: each definition on its own line.
             (1..)
                 .map_while(|i| m.functions.iter().find(|g| g.name == arity::typed_clause(&f.name, f.params.len(), i)))
-                .map(|g| signature(text(g.span), g.span, true))
+                .map(|g| function_signature(text(g.span), g))
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
-            signature(text(f.span), f.span, true)
+            function_signature(text(f.span), f)
         };
         // `@deprecated("use f2")`: said first.
         let deprecated = m.annotations.iter().find(|a| a.name == "deprecated" && a.target == AnnotationTarget::Function(f.name.clone())).map(|a| match a.args.first().map(|x| &x.kind) {
@@ -159,6 +159,17 @@ fn offset(text: &str, span: Span) -> usize {
         at += line.len();
     }
     text.len()
+}
+
+/// A function's signature as written, with the return type the compiler found
+/// if none is.
+fn function_signature(text: &str, f: &Function) -> String {
+    let mut s = signature(text, f.span, true);
+    if f.found && f.ret != Type::Void {
+        let at = f.receives.as_ref().and_then(|_| s.rfind(" receives ")).unwrap_or(s.len());
+        s.insert_str(at, &format!(": {}", f.ret));
+    }
+    s
 }
 
 /// The declaration starting at `span`, up to its body (`{`, `;`, or `->`
