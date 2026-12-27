@@ -1031,13 +1031,29 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         }
         // `config { logger: [level: :info], }`: entries separated by `,`, as arms are
         let config_open = t == "{" && braces.is_empty() && !in_map && prev_code.is_some_and(|p| p.kind == Kind::Word && p.text == "config");
-        let match_open = t == "{" && (match_body || receive_open || config_open);
+        // `provide { Store: App.Memory, Log as Audit: Console("a"), }` at the
+        // top: laid out as `config`. As a statement (`provide { Tenant:
+        // Shop(shop) }`, after `{`, `}` or `;`) it stays on one line when
+        // written so.
+        let provide_word = t == "{" && !in_map && prev_code.is_some_and(|p| p.kind == Kind::Word && p.text == "provide");
+        let provide_top = provide_word && braces.is_empty();
+        let provide_stmt = provide_word
+            && !braces.is_empty()
+            && brackets.is_empty()
+            && idx >= 2
+            && tokens[..idx - 1]
+                .iter()
+                .rev()
+                .find(|t| t.kind != Kind::Comment)
+                .is_some_and(|t| t.kind == Kind::Punct && matches!(t.text.as_str(), "{" | "}" | ";"));
+        let config_open = config_open || provide_top;
+        let match_open = t == "{" && (match_body || receive_open || config_open || provide_stmt);
         // `receive { :ping -> n }` written on one line, with no block inside,
         // stays on one line.
         // A function's `match` body (`: atom match { 0 -> :zero, _ -> :other }`)
         // written on one line stays so, with several arms too.
         let fn_match_body = match_open && prev_code.is_some_and(|p| p.text == "match" && p.kind == Kind::Word);
-        let inline_match = match_open && !config_open && (one_line_body(&tokens, idx) || (fn_match_body && one_line_arms(&tokens, idx)));
+        let inline_match = match_open && !config_open && (one_line_body(&tokens, idx) || ((fn_match_body || provide_stmt) && one_line_arms(&tokens, idx)));
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
@@ -1226,7 +1242,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                         brackets.push(false);
                         braces.push(if inline_match { Brace::InlineMatch } else { Brace::Map });
                         if inline_match {
-                            inline_fn_body.push(fn_match_body);
+                            // (a one-line `provide { ... }` statement ends there too)
+                            inline_fn_body.push(fn_match_body || provide_stmt);
                         }
                     }
                     ")" | "]" => {
@@ -1519,6 +1536,16 @@ module I {
     fn keyword_lists() {
         let src = "module K {\ntype O = [port:int,\"x-id\":string,:inet,flag:int|string];\nfunction f(o: O): int {\nconst a = [port:4000,:inet,\"x-id\":\"a\",[key]:v,...rest];\nconst b = [\nport: 4000,\n:inet,\n];\nconst t = [(x: int), y];\nreturn match (o) {\n[port:p,\"x\":v,[k]:w,...rest] -> p,\n_ -> 0,\n};\n}\n}\n";
         let want = "module K {\n    type O = [port: int, \"x-id\": string, #inet, flag: int | string];\n    function f(o: O): int {\n        const a = [port: 4000, #inet, \"x-id\": \"a\", [key]: v, ...rest];\n        const b = [\n            port: 4000,\n            #inet,\n        ];\n        const t = [(x: int), y];\n        return match (o) {\n            [port: p, \"x\": v, [k]: w, ...rest] -> p,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn provide_blocks() {
+        // At the top as `config`; as a statement on one line when written so;
+        // `provide` elsewhere is a name; marked supervisor children.
+        let src = "provide {Store: App.Memory, Log as Audit: once Console(\"a\")}\nmodule M {\n    function f(provide: int): int {\n        provide {Tenant:Shop(\"x\"), Log: Console(\"b\")}\n        if (true) {\n            provide {\n                Tenant: Shop(\"y\"),\n                Log: Console(\"c\"),\n            }\n            g();\n        }\n        const x = provide;\n        return provide + 1;\n    }\n    test \"t\" {\n        provide { Mailer: Smtp(\"fake\") }\n        assert f(1) == 1;\n    }\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
+        let want = "provide {\n    Store: App.Memory,\n    Log as Audit: once Console(\"a\")\n}\nmodule M {\n    function f(provide: int): int {\n        provide { Tenant: Shop(\"x\"), Log: Console(\"b\") }\n        if (true) {\n            provide {\n                Tenant: Shop(\"y\"),\n                Log: Console(\"c\"),\n            }\n            g();\n        }\n        const x = provide;\n        return provide + 1;\n    }\n    test \"t\" {\n        provide { Mailer: Smtp(\"fake\") }\n        assert f(1) == 1;\n    }\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
