@@ -134,7 +134,7 @@ fn frame(title: &str, class: &str, main: &str) -> String {
 </head>
 <body class="{class}">
 <header>
-<a class="name" href="/"><img src="/favicon.svg" alt="" width="26" height="26">Potion <span>language tour</span></a>
+<a class="name" href="/"><img src="/favicon.svg" alt="" width="32" height="32">Potion <span>language tour</span></a>
 <nav><a href="/contents">Contents</a><a href="{SOURCE}">GitHub</a></nav>
 </header>
 {main}
