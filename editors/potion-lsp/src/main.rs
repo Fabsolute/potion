@@ -4124,6 +4124,21 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
             }
         }
     }
+    // `annotations<Route, Fn<..., Request, Reply>>(c)` and
+    // `annotations<string, Field, T>()`: the list the compiler gives.
+    if r.tokens[tok].text == "annotations" && r.lib_calls.get(&tok).is_some_and(|(m, _)| m == "Core") {
+        if let Some(args) = given.as_ref().filter(|a| a.len() == 2 || a.len() == 3) {
+            let doc = remote_target(docs, path, text, line0, col).map(|(_, tt, tr, sym)| doc_comment(&tt, &tr, sym)).unwrap_or_default();
+            let (v, w) = (&args[0], &args[1]);
+            let code = if args.len() == 3 {
+                format!("annotations<{v}, {w}, {}>(): list<Annotated<{v}, {w}>>", args[2])
+            } else {
+                format!("annotations<{v}, {w}>(value: unknown): list<Annotated<{v}, {w}>>")
+            };
+            let value = format!("```potion\n{code}\n```{doc}");
+            return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
+        }
+    }
     // `Topic<string, Msg>(all_nodes: true)`
     if r.tokens[tok].text == "all_nodes" && r.tokens.get(tok + 1).is_some_and(|t| t.text == ":") {
         let open = (0..tok).rev().find(|&k| r.tokens[k].text == "(");
@@ -6610,6 +6625,14 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn annotations_hover() {
+        let src = std::fs::read_to_string("../../examples/Annotations.potion").unwrap();
+        let (l, line) = src.lines().enumerate().find(|(_, t)| t.contains("annotations<string, Field, T>()")).unwrap();
+        let c = line.find("annotations<").unwrap();
+        assert_eq!(hover_text(&src, l, c).as_deref(), Some("annotations<string, Field, T>(): list<Annotated<string, Field>>"));
     }
 
     #[test]
