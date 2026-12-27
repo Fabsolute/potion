@@ -6823,6 +6823,15 @@ mod tests {
     }
 
     #[test]
+    fn patterns_of_one_name() {
+        let src = "module P {\n    export pattern Pair(a: int, b: int) -> (#pair, a, b);\n    export pattern Pair(a: int) -> (#pair, a, 0);\n    export function f(): Result<void, string> {\n        const x = Pair(3);\n        return match (x) { Pair(a, b) -> Ok(), Pair(a) -> Error(\"no\") };\n    }\n}\n";
+        let at = |line: usize, word: &str, nth: usize| (line, src.lines().nth(line).unwrap().match_indices(word).nth(nth).unwrap().0);
+        for ((l, c), want) in [(at(4, "Pair", 0), "export pattern Pair(a: int) -> (#pair, a, 0)"), (at(5, "Pair", 0), "export pattern Pair(a: int, b: int) -> (#pair, a, b)"), (at(5, "Pair", 1), "export pattern Pair(a: int) -> (#pair, a, 0)"), (at(5, "Ok", 0), "export pattern Ok() -> #ok")] {
+            assert_eq!(hover_text(src, l, c).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
     fn found_return_types() {
         let src = std::fs::read_to_string("../../examples/ReturnTypes.potion").unwrap();
         let hints = inlay_hints(None, &src, Range::new(Position::new(0, 0), Position::new(1000, 0)));

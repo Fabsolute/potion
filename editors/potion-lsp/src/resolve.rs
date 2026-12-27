@@ -1668,8 +1668,15 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `export pattern Circle(r: float) -> (#circle, r);` (`pattern` is
         // a word only there).
         if pattern_head(&tokens, i) {
-            let id = symbols.len();
-            symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Pattern, def: i + 1 });
+            // Patterns of one name (`Pair(a, b)` and `Pair(a)`) share a
+            // symbol, which `split_arities` splits by their parameters.
+            let id = match functions.get(&tokens[i + 1].text) {
+                Some(&e) if symbols[e].kind == SymKind::Pattern => e,
+                _ => {
+                    symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Pattern, def: i + 1 });
+                    symbols.len() - 1
+                }
+            };
             refs.insert(i + 1, id);
             functions.entry(tokens[i + 1].text.clone()).or_insert(id);
             continue;
@@ -2714,7 +2721,7 @@ fn list_parts(tokens: &[Token], open: usize) -> Option<Vec<(usize, usize)>> {
 /// Whether the name at `k` declares a function (`function f(`, `call
 /// count(`, `cast add(`, `function get as find(`).
 fn declares_function(tokens: &[Token], k: usize) -> bool {
-    let kw = |i: usize| matches!(text_at(tokens, i), "function" | "call" | "cast");
+    let kw = |i: usize| matches!(text_at(tokens, i), "function" | "call" | "cast" | "pattern");
     k > 0 && matches!(text_at(tokens, k + 1), "(" | "<") && (kw(k - 1) || k >= 3 && text_at(tokens, k - 1) == "as" && kw(k - 3))
 }
 
@@ -2801,7 +2808,8 @@ impl Resolved {
         keys.sort_unstable();
         for k in keys {
             let s = self.refs[&k];
-            if self.symbols[s].kind != SymKind::Function {
+            // (patterns of one name too: `Ok(value)` and `Ok()`)
+            if !matches!(self.symbols[s].kind, SymKind::Function | SymKind::Pattern) {
                 continue;
             }
             if let Some(range) = declared_arguments(&self.tokens, k) {
@@ -2818,7 +2826,7 @@ impl Resolved {
                         let id = if groups.is_empty() {
                             sym
                         } else {
-                            self.symbols.push(Symbol { name: self.symbols[sym].name.clone(), kind: SymKind::Function, def: k });
+                            self.symbols.push(Symbol { name: self.symbols[sym].name.clone(), kind: self.symbols[sym].kind, def: k });
                             self.symbols.len() - 1
                         };
                         groups.push((fewest, most, id));
