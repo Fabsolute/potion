@@ -805,7 +805,10 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         stack.pop();
         t
     };
-    let t = body(&args, stack)?;
+    let mut t = body(&args, stack)?;
+    if args.contains(&Type::Void) {
+        t = lenient(|| crate::patterns::without_void(&t))?;
+    }
     if !take_mark(&full, args.len()) {
         return Ok(t);
     }

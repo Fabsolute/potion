@@ -1,15 +1,15 @@
 extern module file {
     unchecked function read_file(path: string): Ok(bytes) | Error(atom);
-    unchecked function write_file(path: string, data: bytes, modes: list<atom>): #ok | Error(atom);
-    unchecked function delete(path: string): #ok | Error(atom);
+    unchecked function write_file(path: string, data: bytes, modes: list<atom>): Result<void, atom>;
+    unchecked function delete(path: string): Result<void, atom>;
     unchecked function copy(from: string, to: string): Ok(int) | Error(atom);
-    unchecked function rename(from: string, to: string): #ok | Error(atom);
+    unchecked function rename(from: string, to: string): Result<void, atom>;
     unchecked function list_dir(path: string): Ok(list<list<int>>) | Error(atom);
 }
 extern module filelib {
     unchecked function is_file(path: string): bool;
     unchecked function is_dir(path: string): bool;
-    unchecked function ensure_path(path: string): #ok | Error(atom);
+    unchecked function ensure_path(path: string): Result<void, atom>;
 }
 extern module unicode {
     unchecked function characters_to_binary(cs: list<int>): string;
@@ -45,32 +45,32 @@ module File {
 
     /// Writes the text as the whole file: it replaces a file that is there,
     /// and does not make missing folders (see `make_dir`).
-    export function write(path: string, text: string): #ok | Error(FileError) {
+    export function write(path: string, text: string): Result<void, FileError> {
         return done(file.write_file(path, String.to_bytes(text), []));
     }
 
-    export function write_bytes(path: string, data: bytes): #ok | Error(FileError) {
+    export function write_bytes(path: string, data: bytes): Result<void, FileError> {
         return done(file.write_file(path, data, []));
     }
 
     /// Adds the text at the end of the file, which is made if it is missing.
-    export function append(path: string, text: string): #ok | Error(FileError) {
+    export function append(path: string, text: string): Result<void, FileError> {
         return done(file.write_file(path, String.to_bytes(text), [#append]));
     }
 
     /// Deletes a file (not a folder: `#is_directory`).
-    export function delete(path: string): #ok | Error(FileError) {
+    export function delete(path: string): Result<void, FileError> {
         if (filelib.is_dir(path)) {
             return Error(#is_directory);
         }
         return done(file.delete(path));
     }
 
-    /// Makes the folder and the folders above it that are missing; `#ok` if
+    /// Makes the folder and the folders above it that are missing; `Ok()` if
     /// it is there already.
-    export function make_dir(path: string): #ok | Error(FileError) {
+    export function make_dir(path: string): Result<void, FileError> {
         if (filelib.is_dir(path)) {
-            return #ok;
+            return Ok();
         }
         if (filelib.is_file(path)) {
             return Error(#exists);
@@ -79,15 +79,15 @@ module File {
     }
 
     /// Copies a file, replacing `to` if it is there.
-    export function copy(from: string, to: string): #ok | Error(FileError) {
+    export function copy(from: string, to: string): Result<void, FileError> {
         return match (file.copy(from, to)) {
-            Ok(_) -> #ok,
+            Ok(_) -> Ok(),
             Error(reason) -> Error(error_of(reason)),
         };
     }
 
     /// Moves or renames a file or a folder.
-    export function rename(from: string, to: string): #ok | Error(FileError) {
+    export function rename(from: string, to: string): Result<void, FileError> {
         return done(file.rename(from, to));
     }
 
@@ -104,8 +104,8 @@ module File {
         };
     }
 
-    function done(result: #ok | Error(atom)): #ok | Error(FileError);
-    function done(#ok) -> #ok;
+    function done(result: Result<void, atom>): Result<void, FileError>;
+    function done(Ok()) -> Ok();
     function done(Error(reason)) -> Error(error_of(reason));
 
     function error_of(reason: atom): FileError;

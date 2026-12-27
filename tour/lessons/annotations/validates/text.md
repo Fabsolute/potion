@@ -1,6 +1,6 @@
 # @validates and unique: true
 
-Some annotations make no sense together, or not with these arguments. `@validates(from, to)` marks a function that the compiler calls for each field with both of them. It gets their arguments, in that order. `#none` means they are fine, and `Ok(text)` is a compile error with your text.
+Some annotations make no sense together, or not with these arguments. `@validates(from, to)` marks a function that the compiler calls for each field with both of them. It gets their arguments, in that order. `Ok()` means they are fine, and `Error(text)` is a compile error with your text.
 
 It runs while compiling, so it is a `pure function` with one expression as its body.
 

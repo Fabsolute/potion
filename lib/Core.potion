@@ -84,12 +84,12 @@ module Core {
 
     /// Marks a function that validates annotations of its module: where all
     /// those named are on one field (or function), the compiler calls it
-    /// with their arguments, in the order of the names. The text it gives is
-    /// the compile error there, `#none` means they are fine.
+    /// with their arguments, in the order of the names. `#ok` means they are
+    /// fine, and the text of an `Error` is the compile error there.
     ///
     ///     @validates(from, to)
-    ///     pure function order(low: int, high: int): Option<string> ->
-    ///         low > high ? Ok("no number is from ${low} to ${high}") : #none;
+    ///     pure function order(low: int, high: int): Result<void, string> ->
+    ///         low > high ? Error("no number is from ${low} to ${high}") : Ok();
     ///
     /// It runs only while compiling, so it is `pure` and its body is one
     /// expression: operators, `c ? a : b`, `match`, and calls of `pure`
@@ -264,11 +264,16 @@ module Core {
     /// in patterns (`Ok(u) -> ...`) and in types (`Ok(User)`).
     export pattern Ok<T>(value: T) -> (#ok, value);
 
+    /// A success with nothing to say more: `Ok()` is `#ok`. Its type is
+    /// `Ok(void)`, as in `Result<void, FileError>`.
+    export pattern Ok() -> #ok;
+
     /// A failure and its reason: `Error(#not_found)` is `(#error,
     /// #not_found)`.
     export pattern Error<E>(reason: E) -> (#error, reason);
 
-    /// The result of something that can fail.
+    /// The result of something that can fail. `Result<void, E>` has no value
+    /// to give: it is `Ok()` or `Error(reason)`.
     export type Result<T, E> = Ok(T) | Error(E);
 
     /// A value, or nothing. `Ok` rather than a `Some`, so that `?` works on it.

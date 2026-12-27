@@ -17,14 +17,14 @@ module ValidatedAnnotations {
 
     // `@hours(17, 9)` is a compile error: "no hour is from 17 to 9".
     @validates(hours)
-    pure function in_order(from: int, to: int): Option<string> ->
-        from > to ? Ok("no hour is from ${from} to ${to}") : #none;
+    pure function in_order(from: int, to: int): Result<void, string> ->
+        from > to ? Error("no hour is from ${from} to ${to}") : Ok();
 
     // Where both are on one field: the arguments of `hours`, then of `every`.
     @validates(hours, every)
-    pure function step_fits(from: int, to: int, step: int): Option<string> -> match (step) {
-        0 -> Ok("a step of 0 never ends"),
-        n -> fits(to - from, n) ? #none : Ok("${from} to ${to} is not made of steps of ${n}"),
+    pure function step_fits(from: int, to: int, step: int): Result<void, string> -> match (step) {
+        0 -> Error("a step of 0 never ends"),
+        n -> fits(to - from, n) ? Ok() : Error("${from} to ${to} is not made of steps of ${n}"),
     };
 
     // It may call other `pure` functions.

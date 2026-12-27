@@ -114,12 +114,12 @@ module Json {
     /// `struct User(@Json.min(18) age: int);` gives `age: must be at least 18`.
     @annotation<Field>(unique: true)
     export portable function min(bound: int | float): Check<int | float> ->
-        (x -> at_most(bound, x), "must be at least ${number_text(bound)}");
+        (x -> x >= bound, "must be at least ${bound}");
 
     /// The largest value of a number field, included.
     @annotation<Field>(unique: true)
     export portable function max(bound: int | float): Check<int | float> ->
-        (x -> at_most(x, bound), "must be at most ${number_text(bound)}");
+        (x -> x <= bound, "must be at most ${bound}");
 
     /// The smallest length of a `string` or list field, as `String.length`
     /// and `List.length` count it.
@@ -134,32 +134,17 @@ module Json {
         (x -> is_short(x, length) || size(x) <= length, "must have a length of at most ${length}");
 
     @validates(min, max)
-    portable function range(low: int | float, high: int | float): Option<string> ->
-        at_most(low, high) ? #none : Ok("no number is at least ${number_text(low)} and at most ${number_text(high)}");
+    portable function range(low: int | float, high: int | float): Result<void, string> ->
+        low > high ? Error("no number is at least ${low} and at most ${high}") : Ok();
 
     @validates(min_length, max_length)
-    portable function lengths(least: int, most: int): Option<string> ->
-        least > most ? Ok("nothing has a length of at least ${least} and at most ${most}") : #none;
+    portable function lengths(least: int, most: int): Result<void, string> ->
+        least > most ? Error("nothing has a length of at least ${least} and at most ${most}") : Ok();
 
     @validates(min_length)
     @validates(max_length)
-    portable function length(length: int): Option<string> -> length < 0 ? Ok("a length is not negative, as ${length} is") : #none;
-
-    portable function at_most(a: int | float, b: int | float): bool {
-        return match ((a, b)) {
-            (x: int, y: int) -> x <= y,
-            (x: int, y: float) -> x <= y,
-            (x: float, y: int) -> x <= y,
-            (x: float, y: float) -> x <= y,
-        };
-    }
-
-    portable function number_text(x: int | float): string {
-        return match (x) {
-            n: int -> "${n}",
-            f: float -> "${f}",
-        };
-    }
+    portable function length(length: int): Result<void, string> ->
+        length < 0 ? Error("a length is not negative, as ${length} is") : Ok();
 
     portable function size<T>(x: string | list<T>): int {
         return match (x) {

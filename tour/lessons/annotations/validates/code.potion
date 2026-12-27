@@ -23,6 +23,6 @@ module Hours {
     export function to(hour: int): Limit -> Limit("to", hour);
 
     @validates(from, to)
-    pure function in_order(first: int, last: int): Option<string> ->
-        first > last ? Ok("no hour is from ${first} to ${last}") : #none;
+    pure function in_order(first: int, last: int): Result<void, string> ->
+        first > last ? Error("no hour is from ${first} to ${last}") : Ok();
 }

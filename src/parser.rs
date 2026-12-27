@@ -893,7 +893,10 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             stack.pop();
             t
         };
-        let t = body(&args, stack)?;
+        let mut t = body(&args, stack)?;
+        if args.contains(&Type::Void) {
+            t = lenient(|| crate::patterns::without_void(&t))?;
+        }
         if !take_mark(&full, args.len()) {
             return Ok(t);
         }
@@ -2386,8 +2389,11 @@ impl Parser {
                 if is_struct || self.in_server {
                     return Err(CompileError::new("a `pattern` is declared in a module, not in a struct or a server", decl.span));
                 }
-                if let Some(prev) = patterns.iter().find(|p| p.name == decl.name) {
-                    return Err(CompileError::new(format!("pattern `{}` is declared twice (also at line {})", decl.name, prev.span.line), decl.span));
+                if let Some(prev) = patterns.iter().find(|p| p.name == decl.name && p.params.len() == decl.params.len()) {
+                    return Err(CompileError::new(
+                        format!("pattern `{}` is declared twice with as many parameters (also at line {})", decl.name, prev.span.line),
+                        decl.span,
+                    ));
                 }
                 patterns.push(decl);
                 continue;

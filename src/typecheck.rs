@@ -2508,7 +2508,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
 }
 
 /// `@validates(min, max)`: on a `pure` function that takes what those
-/// annotations of the module take, and gives an `Option<string>`.
+/// annotations of the module take, and gives a `Result<void, string>`.
 fn check_validates(module: &Module, a: &Annotation, sigs: &Interface) -> Result<()> {
     let AnnotationTarget::Function(name) = &a.target else {
         return Err(CompileError::new("`@validates` goes on a function, not on a field", a.span));
@@ -2549,8 +2549,9 @@ fn check_validates(module: &Module, a: &Annotation, sigs: &Interface) -> Result<
         let theirs = if params.is_empty() { "nothing".to_string() } else { shown(&params) };
         return wrong(format!("takes the arguments of {}: {theirs}", names.iter().map(|n| format!("`@{n}`")).collect::<Vec<_>>().join(" and ")));
     }
-    if crate::sql::option_of(&func.ret) != Some(&Type::String) {
-        return wrong(format!("gives an `Option<string>` (`Ok` of what is wrong, or `#none`), not a `{}`", func.ret));
+    let result = |ts: &[Type]| ts.len() == 2 && ts.contains(&Type::AtomLit("ok".into())) && ts.contains(&Type::Tuple(vec![Type::AtomLit("error".into()), Type::String]));
+    if !matches!(&func.ret, Type::Union(ts) if result(ts)) {
+        return wrong(format!("gives `Ok()`, or an `Error` with what is wrong: `Result<void, string>`, not `{}`", func.ret));
     }
     Ok(())
 }
@@ -5684,7 +5685,7 @@ impl FnCtx<'_> {
             }
             ExprKind::Cast(target, inner) => {
                 let from = self.expr(inner, scopes)?;
-                if !numeric(target) || !numeric(&from) {
+                if !numeric(target) || !(numeric(&from) || number_union(&from)) {
                     return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`"), span));
                 }
                 let target = target.clone();
@@ -6097,7 +6098,7 @@ impl FnCtx<'_> {
                     return Ok(t);
                 }
                 match op {
-                    UnOp::Neg if numeric(&t) => t,
+                    UnOp::Neg if numeric(&t) || number_union(&t) => t,
                     UnOp::Not if t == Type::Bool => t,
                     UnOp::BitNot if matches!(t, Type::Int | Type::Int64) => t,
                     UnOp::Neg => return Err(CompileError::new(format!("cannot negate a `{t}`"), span)),
@@ -6120,12 +6121,17 @@ impl FnCtx<'_> {
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
                 let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or) && !op.bitwise();
-                if numeric_op && integer(&lt) && rt == Type::Float {
+                if numeric_op && (integer(&lt) || number_union(&lt)) && rt == Type::Float {
                     to_float(l);
                     lt = Type::Float;
-                } else if numeric_op && lt == Type::Float && integer(&rt) {
+                } else if numeric_op && lt == Type::Float && (integer(&rt) || number_union(&rt)) {
                     to_float(r);
                     rt = Type::Float;
+                } else if number_union(&lt) || number_union(&rt) {
+                    if let Some(t) = number_operator(op, l, r, &lt, &rt, span)? {
+                        e.ty = Some(t.clone());
+                        return Ok(t);
+                    }
                 }
                 // A shift has the type of its left side, whatever the count's.
                 if matches!(op, BinOp::Shl | BinOp::Shr) {
@@ -11274,6 +11280,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
     match t {
         Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) => Ok(()),
         Type::Union(ms) if ms.iter().all(atomic) => Ok(()),
+        t if number_union(t) => Ok(()),
         Type::Union(ms) => {
             let option = ms.contains(&Type::AtomLit("none".into()))
                 && ms.iter().any(|m| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into())));
@@ -11671,6 +11678,12 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::ExternCall(c) if c.module == crate::codegen::NUM_MODULE => {
             return bad("arithmetic on a `T` of `<T: number>`, or `==` with a literal (they depend on what `T` is when the program runs); `<`, `>` and the like are fine");
         }
+        // Those the BEAM has no one operator for.
+        ExprKind::Binary(BinOp::Div, ..) if e.ty.as_ref().is_some_and(number_union) => return bad("`/` of an `int | float`"),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, ..) | ExprKind::Unary(UnOp::Neg, _) if e.ty.as_ref().is_some_and(|t| number_union(t) && has_int64(t)) => {
+            return bad("arithmetic on an `int64 | float`")
+        }
+        ExprKind::Cast(Type::Int, x) if x.ty.as_ref().is_some_and(number_union) => return bad("a cast of an `int | float` to `int`"),
         ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => {
             return Err(CompileError::new(
                 "a guard can only call the built-in functions the BEAM allows in guards: List.length, Map.size, \
@@ -12161,6 +12174,44 @@ fn common_type(types: &[Type]) -> Type {
 
 fn numeric(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Int64 | Type::Float) || number_var(t).is_some()
+}
+
+/// `int | float`, `int64 | float`: a union of number types.
+pub fn number_union(t: &Type) -> bool {
+    matches!(t, Type::Union(ms) if ms.iter().all(|m| matches!(m, Type::Int | Type::Int64 | Type::Float)))
+}
+
+/// Whether integers of the number type `t` are `int64`s.
+pub fn has_int64(t: &Type) -> bool {
+    t.members().contains(&Type::Int64)
+}
+
+/// The type `l op r` gives where one side is an `int | float` and none is a
+/// `float` alone (that one makes both sides floats): each pair of members
+/// gives what it gives by itself, integers an integer and a float with any
+/// number a float. `None`: not an operator of numbers, or no numbers.
+fn number_operator(op: BinOp, l: &mut Expr, r: &mut Expr, lt: &Type, rt: &Type, span: Span) -> Result<Option<Type>> {
+    let number = |t: &Type| number_union(t) || matches!(t, Type::Int | Type::Int64);
+    if !number(lt) || !number(rt) {
+        return Ok(None);
+    }
+    if op == BinOp::Rem {
+        let t = if number_union(lt) { lt } else { rt };
+        return Err(CompileError::new(format!("`%` is for integers, and a `{t}` may be a `float`: use `match` to take the integer"), span));
+    }
+    // (`==` too says whether they are the same number: `1` is `1.0`.)
+    if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
+        return Ok(Some(Type::Bool));
+    }
+    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+        return Ok(None);
+    }
+    // (A literal next to an `int64 | float` is an `int64`.)
+    let wide = |t: &Type| t.members().contains(&Type::Int);
+    let l64 = !wide(lt) || (*lt == Type::Int && !wide(rt) && literal_to_int64(l)?);
+    let r64 = !wide(rt) || (*rt == Type::Int && !wide(lt) && literal_to_int64(r)?);
+    let integer = if l64 && r64 { Type::Int64 } else { Type::Int };
+    Ok(Some(Type::union(vec![Type::Float, integer]).expect("numbers")))
 }
 
 /// Whether `t` contains the unknown element type of an empty list literal.

@@ -348,7 +348,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                 main.types.push(t);
             }
             for p in part.patterns {
-                if let Some(prev) = main.patterns.iter().find(|q| q.name == p.name) {
+                if let Some(prev) = main.patterns.iter().find(|q| q.name == p.name && q.params.len() == p.params.len()) {
                     return Err(CompileError::new(format!("pattern `{}` is also declared in {}", p.name, place(files, prev.span)), p.span));
                 }
                 main.patterns.push(p);

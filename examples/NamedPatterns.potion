@@ -68,6 +68,9 @@ module NamedPatterns {
         return Error("no shape is that big");
     }
 
+    // With nothing to give back, `Result<void, E>`: `Ok()` or `Error(e)`.
+    export function check(s: Shape): Result<void, string> -> area(s) > 0.0 ? Ok() : Error("an empty shape");
+
     export function demo(): (list<float>, list<Shape>, float, list<float>, list<string>, int, Result<Shape, string>, Moved(float, float, Shape)) {
         const all = shapes();
         return (

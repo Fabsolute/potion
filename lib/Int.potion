@@ -49,7 +49,8 @@ module Int {
 }
 
 // The run-time part of `<T: number>`: arithmetic on a `T`, which may be an
-// `int`, an `int64` or a `float`. The first argument says which: `0`,
+// `int`, an `int64` or a `float`, and on an `int | float`, where the BEAM has
+// no operator for it. The first argument says which: `0`,
 // `#int64` or `0.0` (the compiler passes it to each function with such a
 // `T`). Also `Int.parse` (`parse`).
 module "Potion.num@" {
@@ -91,6 +92,10 @@ module "Potion.num@" {
             (k: float, x: float, y: int) -> x / erlang.float(y),
             (k: float, x: int, y: int) -> erlang.float(x) / erlang.float(y),
             (_, x: int, y: int) -> fit(kind, x / y),
+            // (An `int | float`: the values say which.)
+            (_, x: float, y: float) -> x / y,
+            (_, x: int, y: float) -> erlang.float(x) / y,
+            (_, x: float, y: int) -> x / erlang.float(y),
             _ -> erlang.error(#badarith),
         };
     }
@@ -113,7 +118,16 @@ module "Potion.num@" {
         };
     }
 
-    // `x as int` and `x as int64` of a `T`.
+    // An `int | float` in a text.
+    export function text(x: unknown): unknown {
+        return match (x) {
+            n: int -> "${n}",
+            f: float -> "${f}",
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    // `(int) x` and `(int64) x` of a `T` or an `int | float`.
     export function to_int(x: unknown): unknown {
         return match (x) {
             f: float -> erlang.trunc(f),

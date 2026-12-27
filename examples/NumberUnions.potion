@@ -1,0 +1,30 @@
+// `int | float`: a number that is either. Operators work on it as they are,
+// and each value stays what it is: an integer is not made a float.
+module NumberUnions {
+    type Num = int | float;
+
+    // Two integers give an integer, a float with anything a float.
+    export function add(a: Num, b: Num): Num -> a + b;
+
+    // `/` too: two integers divide as integers (`7 / 2` is 3).
+    export function half(a: Num): Num -> a / 2;
+
+    // With a `float` the result is always one.
+    export function with_tip(price: Num, rate: float): float -> price + price * rate;
+
+    // They are compared by their value: `1 == 1.0`.
+    export pure function clamp(x: Num, low: Num, high: Num): Num -> x < low ? low : x > high ? high : x;
+
+    export function label(x: Num): string -> match (x) {
+        n if n == 0 -> "nothing",
+        n if n < 0 -> "${-n} less",
+        n -> "${n} more",
+    };
+
+    // To be sure of one kind, cast.
+    export function cents(price: Num): int -> (int) (price * 100);
+
+    // [3, 3.5, 3, 3.5, 11.0, 10, "2.5 less", 1250]
+    export function demo(): (Num, Num, Num, Num, float, Num, string, int) ->
+        (add(1, 2), add(1, 2.5), half(7), half(7.0), with_tip(10, 0.1), clamp(12, 0.5, 10), label(-2.5), cents(12.5));
+}

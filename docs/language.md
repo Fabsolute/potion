@@ -479,7 +479,8 @@ module Division {
   empty list is both), `map<...> | map<...>` and `bool | atom` are errors.
   `(#ok, int) | (#error, string)` is fine: the first elements differ.
 - A union value cannot be used as one of its members (`+` on `int | string`
-  is an error) until `match` has taken it apart.
+  is an error) until `match` has taken it apart. Numbers are the exception:
+  see [`int | float`](#numbers-that-are-either-int--float).
 - An atom literal is of its literal type: `let r = (#ok, 5);` is an
   `(#ok, int)`, which fits `DivideResult`. In lists and maps atoms count as
   `atom` (`[#a, #b]` is a `list<atom>`). List and map literals whose values
@@ -926,13 +927,13 @@ module Orders {
         return Error("user not found");
     }
 
-    function save(user: int): #ok | Error(string) {
-        return #ok;
+    function save(user: int): Result<void, string> {
+        return Ok();
     }
 
     export function order(id: int): Result<int, string> {
         const user = find_user(id)?;            // the int, or return the error
-        save(user)?;                          // `#ok`, or return the error
+        save(user)?;                          // `Ok()`, or return the error
         return Ok(user + 1);
     }
 
@@ -1026,8 +1027,13 @@ module Shapes {
 - In a pattern (`match`, `receive`, `let ... else`, `if (const ...)`,
   `for (const ...)`, function clauses, a parameter `Rect(w, _): Shape`), the
   arguments are patterns. Named arguments work, and a parameter left out
-  matches anything, as in a struct pattern. `Ok()` without its argument is
-  an error that points to `#ok`, the atom alone.
+  matches anything, as in a struct pattern. `Error()` without its argument
+  is an error that points to `#error`, the atom alone.
+- Patterns of one name are told apart by their numbers of parameters, as
+  [functions](#functions-of-one-name) are: `Core` has `Ok(value)` and
+  `Ok()`. A pattern (in a `match`) with fewer than any of them has is the
+  smallest that takes them, the others being left out; as a function value
+  (`List.map(xs, Ok)`) the name means the smallest one with parameters.
 - In a type, the arguments are types for the parameters: `Circle(float)`,
   `Ok(User)`. A pattern whose shape holds a list, a map or a struct cannot
   be a type.
@@ -1038,8 +1044,8 @@ module Shapes {
   a pattern. With a `struct Crash(...)` of the program, `Crash(why)` is that
   struct and `Core.Crash(why)` the pattern; an error that comes of it says
   so.
-- `Core` has four, which every module knows by name: `pattern Ok<T>(value:
-  T) -> (#ok, value);`, `pattern Error<E>(reason: E) -> (#error,
+- `Core` has five, which every module knows by name: `pattern Ok<T>(value:
+  T) -> (#ok, value);`, `pattern Ok() -> #ok;`, `pattern Error<E>(reason: E) -> (#error,
   reason);`, and for [monitors](#monitors) `pattern Down<K>(key: K,
   reason: ExitReason) -> (#down, key, reason);` and `pattern
   Crash(reason: string) -> (#crash, reason);`. `Result<T, E>` is `Ok(T) |
@@ -1381,6 +1387,11 @@ module Boxes {
   type Result<T, E> = Ok(T) | Error(E);     // (#ok, T) | (#error, E)
   type Option<T> = Ok(T) | #none;           // (#ok, T) | #none
   ```
+
+  What can fail and has no value to give is a `Result<void, E>`: `Ok()` or
+  `Error(reason)`, `#ok | (#error, E)`. With `void` for a type parameter, a
+  tagged pair is its tag alone: `Ok(void)`, which is `(#ok, void)`, is
+  `#ok`. In any other tuple `void` is an error.
 
   `Option` uses `Ok` (not a `Some`) so that `?` works on it. A module may
   define its own `Result` or `Option`, which then replaces the built-in one
@@ -2678,8 +2689,8 @@ module Slots {
     export function to(hour: int): int -> hour;
 
     @validates(from, to)
-    pure function order(first: int, last: int): Option<string> ->
-        first > last ? Ok("no hour is from ${first} to ${last}") : #none;
+    pure function order(first: int, last: int): Result<void, string> ->
+        first > last ? Error("no hour is from ${first} to ${last}") : Ok();
 }
 
 struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
@@ -2687,13 +2698,13 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
 
 - `@validates(from, to)` marks a function that the compiler calls for each
   field (or function) that has all the annotations named, with their
-  arguments in that order. `Ok(text)` is a compile error with that text, at
+  arguments in that order. `Error(text)` is a compile error with that text, at
   the last of them: `@Slots.from(9) @Slots.to(8)` gives `no hour is from 9
-  to 8`. `#none` means they are fine. One name is enough:
+  to 8`. `Ok()` means they are fine. One name is enough:
   `@validates(from)`.
 - The names are annotations of the same module. The function takes the
   parameters of all of them, one after the other, and gives an
-  `Option<string>`. It need not be exported, may have several
+  `Result<void, string>`. It need not be exported, may have several
   `@validates(...)`, and is left out of the output when nothing else calls
   it. An annotation that is on a field several times is validated for each.
 - It is computed while compiling, as a [constant](#constants) is, so it is
@@ -2701,7 +2712,7 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
   `match` (with values, names, types, tuples and lists as patterns, and
   guards), and calls of `pure` functions that are made of these too. Anything
   else (a block with statements, a lambda, `String.length`) is an error at
-  the function. It gives an error or none, and never changes the program.
+  the function. It only says whether they are fine, and never changes the program.
 
 ### Reading annotations: `annotations<V, Where>(value)`
 
@@ -3140,6 +3151,40 @@ From lowest to highest precedence:
 
 `...` is not an operator: it only appears inside list and map literals and
 list patterns.
+
+### Numbers that are either: `int | float`
+
+```potion
+module Price {
+    type Num = int | float;
+
+    export function total(price: Num, count: int): Num -> price * count;   // 5 * 2 is 10, 2.5 * 2 is 5.0
+
+    export function with_tip(price: Num, rate: float): float -> price + price * rate;
+
+    export function label(price: Num): string -> price == 0 ? "free" : "costs ${price}";
+}
+```
+
+- `+ - * /`, unary `-`, `== != < <= > >=`, the casts `(int)`, `(int64)` and
+  `(float)`, and `"${x}"` work on an `int | float` (and an `int64 | float`)
+  as it is, in pure functions too. The value says what happens, and an
+  integer stays an integer:
+
+  | `a` | `b` | `a + b`, `a - b`, `a * b`, `a / b` |
+  |---|---|---|
+  | `int \| float` | `int \| float` or `int` | `int \| float`: two integers give an integer (`7 / 2` is `3`), a float with anything a float |
+  | `int \| float` | `float` | `float` |
+
+- Comparisons are by value, `==` too: `1` equals `1.0`. (Inside a list,
+  tuple or map, as in `(1, x) == (1, y)`, and in a pattern, an `int` and a
+  `float` are never equal.)
+- `%`, the bit operators and shifts are for integers: an `int | float` is
+  an error there. Take the integer with `match`, or cast.
+- An `int` literal next to an `int64 | float` is an `int64`, and integer
+  results are checked for its range, as for an `int64`.
+- In a guard, `/` and arithmetic on an `int64 | float` are errors: the BEAM
+  has no one operator for them there.
 
 ### The conditional `c ? a : b`
 
@@ -4434,7 +4479,7 @@ module LibTour {
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
@@ -4523,7 +4568,7 @@ module Notes {
         return Ok(List.length(String.split(text, "\n")) - 1);
     }
 
-    export function backup(path: string): #ok | Error(FileError) {
+    export function backup(path: string): Result<void, FileError> {
         if (!File.exists(path)) {
             return Error(#not_found);
         }
@@ -4540,7 +4585,7 @@ module Notes {
   reason)` with Erlang's reason (`"eloop"`).
 - `write` and `write_bytes` replace the whole file and make no missing
   folders; `append` adds at the end and makes a missing file. `make_dir`
-  makes the folders above too, and is `#ok` when the folder is there
+  makes the folders above too, and is `Ok()` when the folder is there
   already (`#exists` when a file is). `delete` deletes files only
   (`#is_directory` for a folder); there is no recursive delete. `copy`
   replaces `to`; `rename` moves files and folders.

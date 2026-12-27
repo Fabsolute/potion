@@ -1070,6 +1070,7 @@ impl Folder<'_> {
                         let a = &mut annotations[last];
                         let span = a.span;
                         match self.run(&home, &f, args, span) {
+                            // `Error(text)`: `(#error, text)`.
                             Ok(Value::Tuple(vs)) => {
                                 if let [_, v] = vs.as_slice() {
                                     if let Value::Str(message) = v.bare() {

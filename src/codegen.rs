@@ -2930,6 +2930,23 @@ fn assigned(body: &[Stmt], out: &mut std::collections::HashSet<String>) {
     }
 }
 
+/// [`compare_op`] for these two sides: `==` of an `int | float` and a number
+/// compares the numbers (`1` is `1.0`), others as they are.
+fn compared(op: BinOp, a: &Expr, b: &Expr) -> &'static str {
+    let either = |is: &dyn Fn(&Type) -> bool| [a, b].iter().any(|x| x.ty.as_ref().is_some_and(is));
+    match op {
+        BinOp::Eq if either(&crate::typecheck::number_union) => "==",
+        BinOp::Ne if either(&crate::typecheck::number_union) => "/=",
+        _ => compare_op(op),
+    }
+}
+
+/// What the number runtime takes first where `e` gives an `int64 | float`:
+/// its integers are `int64`s.
+fn checked_integers(l: usize, e: &Expr) -> Option<String> {
+    e.ty.as_ref().filter(|t| crate::typecheck::number_union(t) && crate::typecheck::has_int64(t)).map(|_| format!("{{atom,{l},int64}}"))
+}
+
 type Env = HashMap<String, String>;
 
 /// Declares `name` (a `let`, `const` or parameter) as the Erlang variable
@@ -3680,13 +3697,13 @@ impl FnGen {
                 // so the failure shows both sides, each computed once.
                 let mut out = Vec::new();
                 let (test, detail) = match &value.kind {
-                    ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) => {
-                        let (a, b) = (self.expr(a, &env), self.expr(b, &env));
+                    ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a_expr, b_expr) => {
+                        let (a, b) = (self.expr(a_expr, &env), self.expr(b_expr, &env));
                         let (l, r) = (var(line, &self.fresh_var("assert@left")), var(line, &self.fresh_var("assert@right")));
                         out.push(format!("{{match,{line},{l},{a}}}"));
                         out.push(format!("{{match,{line},{r},{b}}}"));
                         let detail = format!("{{tuple,{line},[{{atom,{line},compare}},{},{l},{r}]}}", binary_lit(line, &op.to_string()));
-                        (op2(line, compare_op(*op), l, r), detail)
+                        (op2(line, compared(*op, a_expr, b_expr), l, r), detail)
                     }
                     _ => (self.expr(value, &env), format!("{{atom,{line},false}}")),
                 };
@@ -5093,6 +5110,7 @@ impl FnGen {
                                 _ if literal_text(&x).is_some() => binary_lit(l, &literal_text(&x).expect("a literal")),
                                 Type::Int | Type::Int64 => remote(l, "erlang", "integer_to_binary", &[x]),
                                 Type::Float => remote(l, "erlang", "float_to_binary", &[x, list_of(l, &[format!("{{atom,{l},short}}")])]),
+                                t if crate::typecheck::number_union(t) => remote(l, NUM_MODULE, "text", &[x]),
                                 _ => remote(l, "erlang", "atom_to_binary", &[x, format!("{{atom,{l},utf8}}")]),
                             };
                             if pieces.len() == 1 {
@@ -5454,11 +5472,17 @@ impl FnGen {
                     (Some(Type::Float), Type::Int) => remote(l, "erlang", "trunc", &[a]),
                     (Some(Type::Int | Type::Int64), Type::Float) => remote(l, "erlang", "float", &[a]),
                     (Some(Type::Int), Type::Int64) => self.int_check(l, a),
+                    (Some(t), Type::Float) if crate::typecheck::number_union(t) => remote(l, "erlang", "float", &[a]),
+                    (Some(t), Type::Int) if crate::typecheck::number_union(t) => remote(l, NUM_MODULE, "to_int", &[a]),
+                    (Some(t), Type::Int64) if crate::typecheck::number_union(t) => remote(l, NUM_MODULE, "to_int64", &[a]),
                     _ => a,
                 }
             }
             ExprKind::Unary(op, inner) => {
                 let a = self.expr(inner, env);
+                if let Some(kind) = checked_integers(l, e).filter(|_| *op == UnOp::Neg) {
+                    return remote(l, NUM_MODULE, "neg", &[kind, a]);
+                }
                 let v = op1(
                     l,
                     match op {
@@ -5501,8 +5525,22 @@ impl FnGen {
             ExprKind::Binary(op, a_expr, b_expr) => {
                 let is_float = a_expr.ty == Some(Type::Float);
                 let (a, b) = (self.expr(a_expr, env), self.expr(b_expr, env));
+                // An `int | float`: the BEAM's `+` takes both; `/` differs, and
+                // so does an `int64`, whose range is checked.
+                if e.ty.as_ref().is_some_and(crate::typecheck::number_union) {
+                    let kind = checked_integers(l, e).or_else(|| (*op == BinOp::Div).then(|| int_lit(l, 0)));
+                    if let Some(kind) = kind {
+                        let f = match op {
+                            BinOp::Add => "add",
+                            BinOp::Sub => "sub",
+                            BinOp::Mul => "mul",
+                            _ => "divide",
+                        };
+                        return remote(l, NUM_MODULE, f, &[kind, a, b]);
+                    }
+                }
                 let f = match op {
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => compare_op(*op),
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => compared(*op, a_expr, b_expr),
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
                     BinOp::Mul => "*",

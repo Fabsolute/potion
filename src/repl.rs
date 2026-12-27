@@ -835,7 +835,7 @@ impl Session {
                         takes = t.takes();
                         format!("type {}", t.name)
                     }
-                    (None, None, Some(p)) => format!("pattern {}", p.name),
+                    (None, None, Some(p)) => format!("pattern {}/{}", p.name, p.params.len()),
                     _ => return Err(render("expected a function, a type or a pattern", &text, 1, 1)),
                 }
             }

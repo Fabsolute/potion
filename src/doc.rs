@@ -75,11 +75,13 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             doc: m.doc(t.span),
         }));
     }
-    for p in m.patterns.iter().filter(|p| p.export) {
+    let exported: Vec<_> = m.patterns.iter().filter(|p| p.export).collect();
+    for (i, p) in exported.iter().enumerate() {
+        let first = !exported[..i].iter().any(|q| q.name == p.name);
         items.push((p.span, Item {
             name: p.name.clone(),
             kind: "pattern",
-            anchor: format!("pattern.{}", p.name),
+            anchor: if first { format!("pattern.{}", p.name) } else { format!("pattern.{}.{}", p.name, p.params.len()) },
             signature: signature(text(p.span), p.span, false),
             doc: m.doc(p.span),
         }));

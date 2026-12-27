@@ -2718,15 +2718,16 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
         .find_map(|t| potion::parser::parse_unresolved(potion::lexer::lex(t).ok()?).ok())
         .map(|m| m.patterns)
         .unwrap_or_default();
-    for p in potion::builtin::core_unresolved().patterns.iter().filter(|p| p.export) {
-        if !patterns.iter().any(|o| o.name == p.name) {
-            patterns.push(p.clone());
-        }
-    }
+    // (All of a name: `Ok(_)` and `Ok()`.)
+    let own: Vec<String> = patterns.iter().map(|p| p.name.clone()).collect();
+    patterns.extend(potion::builtin::core_unresolved().patterns.iter().filter(|p| p.export && !own.contains(&p.name)).cloned());
     let named = |m: &Type| -> Option<String> {
         use potion::ast::ExprKind;
         if let Type::Pattern(n, args) = m {
             return Some(format!("{n}({})", vec!["_"; args.len()].join(", ")));
+        }
+        if let Type::AtomLit(a) = m {
+            return patterns.iter().find(|p| p.params.is_empty() && matches!(&p.body.kind, ExprKind::Atom(b) if a == b)).map(|p| format!("{}()", p.name));
         }
         let Type::Tuple(ts) = m else { return None };
         patterns.iter().find_map(|p| {
@@ -7156,7 +7157,7 @@ mod tests {
 
     #[test]
     fn validating_annotations() {
-        let src = "module Slots {\n    @annotation<Field>(unique: true)\n    export function from(hour: int): int -> hour;\n\n    @validates(from)\n    pure function early(hour: int): Option<string> -> hour < 0 ? Ok(\"no\") : #none;\n}\n";
+        let src = "module Slots {\n    @annotation<Field>(unique: true)\n    export function from(hour: int): int -> hour;\n\n    @validates(from)\n    pure function early(hour: int): Result<void, string> -> hour < 0 ? Error(\"no\") : #ok;\n}\n";
         assert!(hover_text(src, 4, 7).unwrap().contains("function validates("));
         // the name in it is the annotation's function
         assert!(hover_text(src, 4, 17).unwrap().contains("function from(hour: int): int"));
@@ -8254,6 +8255,8 @@ mod tests {
         let head = "module M {\n    pattern Circle(r: float) -> (#circle, r);\n    pattern Rect(w: float, h: float) -> (#rect, w, h);\n";
         let m = format!("{head}    export function f(x: Result<int, string>): int -> match (x) {{\n        \n    }};\n}}\n");
         assert_eq!(cases(&m, 4, 8), ["Error(_)", "Ok(_)"]);
+        let m = format!("{head}    export function f(x: Result<void, string>): int -> match (x) {{\n        \n    }};\n}}\n");
+        assert_eq!(cases(&m, 4, 8), ["Error(_)", "Ok()"]);
         let m = format!("{head}    export function g(s: Circle(float) | Rect(float, float)): int -> match (s) {{\n        \n    }};\n}}\n");
         assert_eq!(cases(&m, 4, 8), ["Circle(_)", "Rect(_, _)"]);
     }

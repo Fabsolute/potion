@@ -13,7 +13,8 @@
 //! Another module's exported pattern is reached through its module,
 //! `Shapes.Circle(2.0)`, which is found as a call finds it. As a value or a
 //! pattern, a struct or module of that name that the module can see comes
-//! before `Core`'s pattern of the name.
+//! before `Core`'s pattern of the name. Several patterns of one name are
+//! told apart by their numbers of parameters (`Ok()` and `Ok(value)`).
 //!
 //! - [`early`], at parse time: the types that use the module's own patterns
 //!   or `Core`'s, so that a recursive type can be written with them.
@@ -145,6 +146,51 @@ struct Found {
     decl: PatternDecl,
 }
 
+/// What a use of a pattern gives, which says which of several patterns of
+/// one name it means (`Ok()` or `Ok(value)`).
+#[derive(Clone, Copy)]
+enum Takes {
+    /// All its parameters (a value, a type).
+    All(usize),
+    /// At least so many: a pattern may leave some out.
+    UpTo(usize),
+    /// None written, as a function value (`List.map(users, Ok)`): the one
+    /// with parameters.
+    Some,
+}
+
+/// The pattern `name` that fits `takes`, else any of the name (whose
+/// parameters the error then lists).
+fn pattern_named<'a>(patterns: &'a [PatternDecl], name: &str, exported: bool, takes: Takes) -> Option<&'a PatternDecl> {
+    let all = || patterns.iter().filter(|p| p.name == name && (p.export || !exported));
+    let exact = |n: usize| all().find(|p| p.params.len() == n);
+    match takes {
+        Takes::All(n) => exact(n),
+        Takes::UpTo(n) => exact(n).or_else(|| all().filter(|p| p.params.len() > n).min_by_key(|p| p.params.len())),
+        Takes::Some => all().filter(|p| !p.params.is_empty()).min_by_key(|p| p.params.len()),
+    }
+    .or_else(|| all().max_by_key(|p| p.params.len()))
+}
+
+/// `t`, which was given `void` for a parameter: a value that is `void` is
+/// left out of its tagged tuple (`Ok(void)`, `(#ok, void)`, is `#ok`). In
+/// other tuples it has no place.
+pub fn without_void(t: &Type) -> Result<Type, String> {
+    let all = |ts: &[Type]| ts.iter().map(without_void).collect::<Result<Vec<_>, _>>();
+    Ok(match t {
+        Type::Tuple(ts) if ts.contains(&Type::Void) => match ts.as_slice() {
+            [tag @ Type::AtomLit(_), Type::Void] => tag.clone(),
+            _ => return Err(format!("a tuple cannot hold `void`: this is `{t}`")),
+        },
+        Type::Tuple(ts) => Type::Tuple(all(ts)?),
+        Type::Union(ts) => Type::union(all(ts)?)?,
+        Type::List(e) => Type::list(without_void(e)?),
+        Type::Map(k, v) => Type::map(without_void(k)?, without_void(v)?),
+        Type::Fn(ps, r) => Type::Fn(all(ps)?, Box::new(without_void(r)?)),
+        _ => t.clone(),
+    })
+}
+
 /// Finds patterns, and replaces their uses.
 struct Finder<'a> {
     /// The module whose uses are replaced (as it was before).
@@ -204,16 +250,17 @@ impl<'a> Finder<'a> {
     /// The pattern `name` written in `from` (at `file`), or `None` when no
     /// pattern has that name. `value`: as a value or a pattern, where a
     /// struct or module of the name comes before `Core`'s pattern.
-    fn find(&self, from: &Rc<Module>, name: &str, file: Option<u32>, value: bool) -> Result<Option<Found>, String> {
+    /// `takes`: which of several patterns of the name.
+    fn find(&self, from: &Rc<Module>, name: &str, takes: Takes, file: Option<u32>, value: bool) -> Result<Option<Found>, String> {
         let Some((mref, pname)) = name.rsplit_once('.') else {
-            if let Some(d) = from.patterns.iter().find(|p| p.name == name) {
+            if let Some(d) = pattern_named(&from.patterns, name, false, takes) {
                 return Ok(Some(Found { home: from.clone(), decl: d.clone() }));
             }
             if from.name == "Core" || (value && self.visible(from, name, file)) {
                 return Ok(None);
             }
             let core = self.core();
-            let found = core.patterns.iter().find(|p| p.name == name && p.export).cloned();
+            let found = pattern_named(&core.patterns, name, true, takes).cloned();
             return Ok(found.map(|decl| Found { home: core.clone(), decl }));
         };
         if !upper(pname) {
@@ -251,7 +298,9 @@ impl<'a> Finder<'a> {
             }
         };
         crate::resolve::note_use(from, &target.name, mref);
-        let Some(d) = target.patterns.iter().find(|p| p.name == pname) else { return Ok(None) };
+        // (Another module sees the exported ones.)
+        let own = target.name == from.name;
+        let Some(d) = pattern_named(&target.patterns, pname, !own, takes).or_else(|| pattern_named(&target.patterns, pname, false, takes)) else { return Ok(None) };
         if !d.export && target.name != from.name {
             return Err(format!("pattern `{pname}` of module `{}` is not exported (mark it `export pattern`)", target.name));
         }
@@ -260,7 +309,7 @@ impl<'a> Finder<'a> {
 
     /// Runs `f` with `found` on the stack of patterns being replaced.
     fn within<T>(&self, found: &Found, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let key = format!("{}.{}", found.home.name, found.decl.name);
+        let key = format!("{}.{}/{}", found.home.name, found.decl.name, found.decl.params.len());
         if self.stack.borrow().contains(&key) {
             return Err(format!("pattern `{}` refers to itself: a pattern stands for a fixed shape", found.decl.name));
         }
@@ -298,7 +347,7 @@ impl<'a> Finder<'a> {
     /// `t`, written in `from`, with each pattern in it replaced by its shape.
     fn type_of(&self, from: &Rc<Module>, t: &Type, file: Option<u32>) -> Result<Type, String> {
         map_patterns(t, &mut |name, args| {
-            let found = match self.find(from, name, file, false)? {
+            let found = match self.find(from, name, Takes::All(args.len()), file, false)? {
                 Some(f) => f,
                 None if self.loader.is_none() => return Err(LATER.into()),
                 None => return Err(unknown(name)),
@@ -310,8 +359,10 @@ impl<'a> Finder<'a> {
     /// The type `found` stands for, its parameters given by `args`.
     fn type_shape(&self, found: &Found, args: Vec<(Option<String>, Type)>) -> Result<Type, String> {
         let given = all_given(&found.decl, bind(&found.decl, args)?)?;
+        let void = given.contains(&Type::Void);
         let map: HashMap<&str, Type> = found.decl.params.iter().map(|p| p.name.as_str()).zip(given).collect();
-        self.within(found, || self.shape_type(found, &found.decl.body, &map))
+        let shape = self.within(found, || self.shape_type(found, &found.decl.body, &map))?;
+        if void { without_void(&shape) } else { Ok(shape) }
     }
 
     fn shape_type(&self, found: &Found, e: &Expr, map: &HashMap<&str, Type>) -> Result<Type, String> {
@@ -327,7 +378,7 @@ impl<'a> Finder<'a> {
             ExprKind::Var(p) if map.contains_key(p.as_str()) => Ok(map[p.as_str()].clone()),
             ExprKind::Call(..) | ExprKind::RemoteCall(..) => {
                 let (name, args) = call_parts(e).expect("a call");
-                let Some(inner) = self.find(&found.home, &name, None, false)? else { return not("a struct") };
+                let Some(inner) = self.find(&found.home, &name, Takes::All(args.len()), None, false)? else { return not("a struct") };
                 let args = args.iter().map(|a| arg(a, |v| self.shape_type(found, v, map))).collect::<Result<Vec<_>, _>>()?;
                 self.type_shape(&inner, args)
             }
@@ -401,7 +452,7 @@ impl<'a> Finder<'a> {
             ExprKind::Call(..) | ExprKind::RemoteCall(..) => {
                 let (name, args) = call_parts(e).expect("a call");
                 let args = args.iter().map(|a| arg(a, |v| self.shape_value(found, v, map, span))).collect::<Result<Vec<_>, _>>()?;
-                match self.find(&found.home, &name, None, true)? {
+                match self.find(&found.home, &name, Takes::All(args.len()), None, true)? {
                     Some(inner) => {
                         // Its arguments are parts of this shape: put in as they are.
                         let given = all_given(&inner.decl, bind(&inner.decl, args)?)?;
@@ -473,7 +524,7 @@ impl<'a> Finder<'a> {
             ExprKind::Call(..) | ExprKind::RemoteCall(..) => {
                 let (name, args) = call_parts(e).expect("a call");
                 let args = args.iter().map(|a| arg(a, |v| self.shape_pattern(found, v, map, span))).collect::<Result<Vec<_>, _>>()?;
-                match self.find(&found.home, &name, None, true)? {
+                match self.find(&found.home, &name, Takes::UpTo(args.len()), None, true)? {
                     Some(inner) => self.pattern(&inner, args, span)?,
                     None => Pattern::Struct(self.qualify(&found.home, &name), args, span),
                 }
@@ -509,7 +560,7 @@ impl<'a> Finder<'a> {
         if let Pattern::Struct(name, fields, span) = p {
             let span = *span;
             let err = |m: String| CompileError::new(m, span);
-            if let Some(found) = self.find(&self.me, name, self.file(span), true).map_err(err)? {
+            if let Some(found) = self.find(&self.me, name, Takes::UpTo(fields.len()), self.file(span), true).map_err(err)? {
                 *p = self.pattern(&found, std::mem::take(fields), span).map_err(err)?;
             }
         }
@@ -540,12 +591,12 @@ impl<'a> Finder<'a> {
         let span = e.span;
         let file = self.file(span);
         let replaced = match &mut e.kind {
-            ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) => match self.find(&self.me, name, file, true) {
+            ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) => match self.find(&self.me, name, Takes::All(args.len()), file, true) {
                 Ok(Some(found)) => Some(self.value(&found, owned_args(std::mem::take(args)), None, span)),
                 Ok(None) => None,
                 Err(m) => Some(Err(m)),
             },
-            ExprKind::RemoteCall(m, f, args) if upper(f) => match self.find(&self.me, &format!("{m}.{f}"), file, true) {
+            ExprKind::RemoteCall(m, f, args) if upper(f) => match self.find(&self.me, &format!("{m}.{f}"), Takes::All(args.len()), file, true) {
                 Ok(Some(found)) => Some(self.value(&found, owned_args(std::mem::take(args)), None, span)),
                 Ok(None) => None,
                 Err(m) => Some(Err(m)),
@@ -567,7 +618,7 @@ impl<'a> Finder<'a> {
     }
 
     fn function_named(&self, name: &str, file: Option<u32>, span: Span) -> Option<Result<Expr, String>> {
-        match self.find(&self.me, name, file, true) {
+        match self.find(&self.me, name, Takes::Some, file, true) {
             Ok(Some(found)) => Some(self.function(&found, span)),
             Ok(None) => None,
             Err(m) => Some(Err(m)),
@@ -586,13 +637,18 @@ impl<'a> Finder<'a> {
             _ => (&mut **rhs, false),
         };
         let cspan = call.span;
-        let name = match &call.kind {
-            ExprKind::Call(name, _) if upper(name.rsplit('.').next().unwrap_or(name)) => name.clone(),
-            ExprKind::RemoteCall(m, f, _) if upper(f) => format!("{m}.{f}"),
+        let (name, args) = match &call.kind {
+            ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) => (name.clone(), args),
+            ExprKind::RemoteCall(m, f, args) if upper(f) => (format!("{m}.{f}"), args),
             _ => return Ok(false),
         };
         let err = |m: String| CompileError::new(m, cspan);
-        let Some(found) = self.find(&self.me, &name, self.file(cspan), true).map_err(err)? else { return Ok(false) };
+        let slot = args.iter().any(|a| match &a.kind {
+            ExprKind::NamedArg(_, v) => matches!(v.kind, ExprKind::Placeholder),
+            k => matches!(k, ExprKind::Placeholder),
+        });
+        let takes = Takes::All(args.len() + usize::from(!slot));
+        let Some(found) = self.find(&self.me, &name, takes, self.file(cspan), true).map_err(err)? else { return Ok(false) };
         self.expr(lhs)?;
         let (ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args)) = &mut call.kind else { unreachable!() };
         for a in args.iter_mut() {
@@ -682,7 +738,7 @@ fn check(module: &Module) -> Result<(), CompileError> {
         }
     }
     for d in &module.patterns {
-        let mut path = vec![d.name.clone()];
+        let mut path = vec![(d.name.clone(), d.params.len())];
         if let Some(through) = cycle(module, &d.body, &mut path) {
             let via = if through.len() > 2 { format!(" (through `{}`)", through[1..through.len() - 1].join("`, `")) } else { String::new() };
             return Err(CompileError::new(format!("pattern `{}` refers to itself{via}: a pattern stands for a fixed shape", d.name), d.span));
@@ -749,16 +805,15 @@ fn shape_only(e: &Expr, uses: &mut HashMap<&str, usize>) -> Result<(), CompileEr
 
 /// The patterns of `module` that `e` names, followed while they lead back to
 /// `path[0]`: the path from it to itself.
-fn cycle(module: &Module, e: &Expr, path: &mut Vec<String>) -> Option<Vec<String>> {
-    if let ExprKind::Call(name, _) = &e.kind {
-        if let Some(d) = module.patterns.iter().find(|p| p.name == *name) {
-            if *name == path[0] {
-                let mut out = path.clone();
-                out.push(name.clone());
-                return Some(out);
+fn cycle(module: &Module, e: &Expr, path: &mut Vec<(String, usize)>) -> Option<Vec<String>> {
+    if let ExprKind::Call(name, args) = &e.kind {
+        if let Some(d) = pattern_named(&module.patterns, name, false, Takes::All(args.len())) {
+            let key = (name.clone(), d.params.len());
+            if key == path[0] {
+                return Some(path.iter().map(|(n, _)| n.clone()).chain([name.clone()]).collect());
             }
-            if !path.contains(name) {
-                path.push(name.clone());
+            if !path.contains(&key) {
+                path.push(key);
                 let found = cycle(module, &d.body, path);
                 path.pop();
                 if found.is_some() {

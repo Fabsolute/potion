@@ -1165,6 +1165,159 @@ pure module Rounds {
     }
 }
 
+/// `Ok()` beside `Ok(value)`, and `Result<void, E>`: `#ok | (#error, E)`.
+#[test]
+fn void_results() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+module Saves {
+    pattern Done() -> #done;
+    pattern Done<T>(value: T) -> (#done, value);
+    pattern Done<A, B>(a: A, b: B) -> (#done, a, b);
+
+    export type Saved<E = string> = Result<void, E>;
+    type Work<T> = Done(T) | #waiting;
+
+    export pure function save(n: int): Result<void, string> -> n < 0 ? Error("negative") : Ok();
+    export function named(n: int): Saved -> save(n);
+    export function both(a: int, b: int): Result<int, string> {
+        save(a)?;
+        save(b)?;
+        return Ok(a + b);
+    }
+    export function text(r: Result<void, string>): string -> match (r) {
+        Ok() -> "saved",
+        Error(why) -> why,
+    };
+    export function wait(o: Option<void>): bool -> o == Ok();
+    export function all(xs: list<int>): list<Ok(int)> -> List.map(xs, Ok);
+    export function piped(): (Ok(int), Done(int, int), Done(int)) -> (1 |> Ok(), 1 |> Done(2), 3 |> Done(_));
+    export function work(w: Work<void>): int -> match (w) { Done() -> 1, #waiting -> 0 };
+    export function count(w: Done(int) | Done() | Done(int, int)): int;
+    function count(Done()) -> 0;
+    function count(Done(x)) -> x;
+    function count(Done(x, _)) -> -x;
+    // Left out, the result's type is what the `return`s say.
+    export function told(n: int) {
+        if (n > 9) {
+            return Error("too big");
+        }
+        return Ok();
+    }
+    export function first_told(n: int) {
+        told(n)?;
+        return Ok();
+    }
+    export function told_type(n: int): Result<void, string> -> first_told(n);
+    export pure function twice(a: int | float) -> a + a;
+    export function twice_type(a: int | float): int | float -> twice(a);
+    export function log(r: Result<list<void_free>, int>): int -> match (r) { Ok(xs) -> List.length(xs), Error(n) -> n };
+    type void_free = string;
+}
+"#;
+    let user = "module User { export function f(): Saves.Saved<int> -> Error(4); export function g(): Saves.Saved -> Ok(); }";
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("void_results-{mode:?}"));
+        build_with("Saves.potion", src, &dir, mode);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Saves"),
+                "{'Potion.Saves':save(1), 'Potion.Saves':save(-1), 'Potion.Saves':named(1)} =:= {ok, {error, <<\"negative\">>}, ok}",
+                "{'Potion.Saves':both(1, 2), 'Potion.Saves':both(1, -2)} =:= {{ok, 3}, {error, <<\"negative\">>}}",
+                "{'Potion.Saves':text(ok), 'Potion.Saves':text({error, <<\"x\">>})} =:= {<<\"saved\">>, <<\"x\">>}",
+                "{'Potion.Saves':told_type(1), 'Potion.Saves':told_type(10)} =:= {ok, {error, <<\"too big\">>}}",
+                "{'Potion.Saves':twice_type(2), 'Potion.Saves':twice_type(1.5)} =:= {4, 3.0}",
+                "{'Potion.Saves':wait(ok), 'Potion.Saves':wait(none)} =:= {true, false}",
+                "'Potion.Saves':all([1, 2]) =:= [{ok, 1}, {ok, 2}]",
+                "'Potion.Saves':piped() =:= {{ok, 1}, {done, 1, 2}, {done, 3}}",
+                "{'Potion.Saves':work(done), 'Potion.Saves':work(waiting)} =:= {1, 0}",
+                "['Potion.Saves':count(X) || X <- [done, {done, 5}, {done, 6, 7}]] =:= [0, 5, -6]",
+            ],
+        );
+    }
+    let dir = out_dir("void_results-user");
+    build_files(&[("Saves.potion", src), ("User.potion", user)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["{'Potion.User':f(), 'Potion.User':g()} =:= {{error, 4}, ok}"]);
+}
+
+/// Operators on `int | float` and `int64 | float`: native code, its BEAM copy
+/// and ordinary functions give the same, for every pair of values.
+#[test]
+fn number_unions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"
+    export pure function all(a: int | float, b: int | float): list<string> {
+        return ["${a + b}", "${a - b}", "${a * b}", "${a / b}", "${-a}", "${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b}", "${(float) a} ${(int) a} ${(int64) a}"];
+    }
+    export pure function mixed(a: int | float, n: int, f: float): list<string> {
+        const x: float = a + f;
+        const y: int | float = a * n;
+        let z = a;
+        z += 1;
+        z++;
+        return ["${x}", "${y}", "${z}", "${a / n}", "${n / a}", "${a / f}", "${a == 1} ${a == 1.0} ${1.0 == a}", "${a < f}", "${a + 1}"];
+    }
+    export pure function wide(a: int64 | float, b: int64 | float): list<string> {
+        const c: int64 | float = a + 1;
+        return ["${a + b}", "${a - b}", "${a * b}", "${a / b}", "${-a}", "${c}", "${a < b}"];
+    }
+    export pure function guard(a: int | float, b: int | float): string -> match (a) {
+        x if x + 1 > b && -x != b -> "big",
+        x if x == b -> "same",
+        _ -> "small",
+    };
+}
+"#;
+    let native = format!("module Native {{{body}");
+    let plain = format!("module Plain {{{}", body.replace("pure function", "function"));
+    let values = "Max = 9223372036854775807, Vs = [0, 1, -7, 3, 1.0, 2.5, -0.0, -3.7, 1.0e300, 9007199254740993, 9007199254740992.0, Max, -Max-1, 9223372036854775808.0, 1 bsl 70]";
+    let agree = format!(
+        "begin {values}, T = fun(M, F, A) -> try apply(M, F, A) catch error:R -> R end end, \
+         Cs = [{{F, [A, B]}} || F <- [all, guard, wide], A <- Vs, B <- Vs, F =/= wide orelse (A =/= 1 bsl 70 andalso B =/= 1 bsl 70)] ++ [{{mixed, [A, N, X]}} || A <- Vs, N <- [0, 2, Max], X <- [1.0, 2.5, 1.0e300]], \
+         [] =:= [C || {{F, A}} = C <- Cs, T('Potion.Native', F, A) =/= T('Potion.Plain', F, A)] end"
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("number_unions-{mode:?}"));
+        build_with("Native.potion", &native, &dir, mode);
+        build_with("Plain.potion", &plain, &dir, Mode::BeamOnly);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Native"),
+                &agree,
+                "'Potion.Native':all(7, 2) =:= [<<\"9\">>, <<\"5\">>, <<\"14\">>, <<\"3\">>, <<\"-7\">>, <<\"false false true true false true\">>, <<\"7.0 7 7\">>]",
+                "'Potion.Native':all(7, 2.0) =:= [<<\"9.0\">>, <<\"5.0\">>, <<\"14.0\">>, <<\"3.5\">>, <<\"-7\">>, <<\"false false true true false true\">>, <<\"7.0 7 7\">>]",
+                "'Potion.Native':guard(1, 1.0) =:= <<\"big\">>",
+                "try 'Potion.Native':wide(9223372036854775807, 1) of _ -> false catch error:int_overflow -> true end",
+                "try 'Potion.Native':all(1, 0) of _ -> false catch error:badarith -> true end",
+            ],
+        );
+    }
+    let dir = out_dir("number_unions-example");
+    build("NumberUnions.potion", &dir);
+    assert_erlang(&dir, &["'Potion.NumberUnions':demo() =:= {3, 3.5, 3, 3.5, 11.0, 10, <<\"2.5 less\">>, 1250}", "'Potion.NumberUnions':label(0.0) =:= <<\"nothing\">>"]);
+
+    let one = |body: &str| format!("module U {{\n    {body}\n}}\n");
+    for (src, want) in [
+        ("export function f(a: int | float): int -> a % 2;", "`%` is for integers, and a `float | int` may be a `float`: use `match` to take the integer"),
+        ("export function f(a: int | float): int -> a + 1;", "expected `int`, found `float | int`"),
+        ("export function f(a: int | float, s: string): int | float -> a + s;", "string"),
+        ("export function f(a: int | #none): int -> a + 1;", "`"),
+        ("export function f(a: int | float): int -> match (a) { x if x / 2 > 1 -> 1, _ -> 0 };", "a guard cannot use `/` of an `int | float`"),
+        ("export function f(a: int64 | float): int -> match (a) { x if x + 1 > 1 -> 1, _ -> 0 };", "a guard cannot use arithmetic on an `int64 | float`"),
+    ] {
+        let e = compile_error(&[("U.potion", &one(src))], &potion::Options::default());
+        assert!(e.contains(want), "{src}\n{e}");
+    }
+}
+
 #[test]
 fn pure_int_native_and_beam_agree() {
     if !have_erlang() {
@@ -5224,9 +5377,14 @@ module PurePatterns {
     assert!(e.contains("pattern `Hidden` of module `S` is not exported (mark it `export pattern`)"), "{e}");
     let one = |body: &str| format!("module U {{\n    {body}\n    export function z(): int -> 1;\n}}\n");
     for (src, want) in [
-        (one("export function f(): (#ok, int) -> Ok();"), "`Ok()` leaves out `value`: a pattern is used with its parameters; for the atom alone, write `#ok`"),
-        (one("export function f(x: (#ok, int)): int -> match (x) { Ok() -> 1 };"), "`Ok()` leaves out `value`"),
-        (one("export function f(): Ok() -> Ok(1);"), "`Ok()` leaves out `value`"),
+        (one("export function f(): (#error, int) -> Error();"), "`Error()` leaves out `reason`: a pattern is used with its parameters; for the atom alone, write `#error`"),
+        (one("export function f(x: (#ok, int)): int -> match (x) { Ok() -> 1 };"), "this pattern can never match a `(#ok, int)`"),
+        (one("export function f(): Ok() -> Ok(1);"), "expected `#ok`, found `(#ok, int)`"),
+        (one("export function f(): Ok(int) -> Ok();"), "expected `(#ok, int)`, found `#ok`"),
+        (one("pattern A(x: int) -> (#a, x);\n    pattern A(y: int) -> (#b, y);"), "pattern `A` is declared twice with as many parameters (also at line 2)"),
+        (one("pattern A() -> #a;\n    pattern A(x: int) -> (#a, x);\n    function f(): #a -> A(1, 2);"), "pattern `A` takes 1 argument(s) (`x`), found 2"),
+        (one("pattern A() -> A(1);\n    pattern A(x: int) -> (x, A());"), "pattern `A` refers to itself"),
+        (one("type P<T> = (int, T);\n    export function f(p: P<void>): int -> 1;"), "a tuple cannot hold `void`: this is `(int, void)`"),
         (one("struct Circle(r: float) {}\n    pattern Circle(r: float) -> (#circle, r);"), "`Circle` is both a struct and a pattern of this module"),
         (one("pattern A(x: int) -> B(x);\n    pattern B(x: int) -> A(x);"), "pattern `A` refers to itself (through `B`): a pattern stands for a fixed shape"),
         (one("pattern A(x: int) -> (x, x);"), "parameter `x` is used twice in the shape"),
@@ -13306,10 +13464,10 @@ fn validated_annotation_errors_in() {
     // On the annotations: after what is wrong with their types.
     let decl = r#"@annotation<Field> export function from(n: int): string -> "";
         @annotation<Field>(unique: true) export function to(n: int, m: int = 9): string -> "";
-        @validates(from, to) pure function order(a: int, b: int, c: int): Option<string> -> match ((a, b)) {
-            (0, _) -> Ok("zero"),
-            (x, y) if x > y -> Ok("${x} is after ${y}, ${c}"),
-            _ -> deep(a) ? #none : Ok("deep"),
+        @validates(from, to) pure function order(a: int, b: int, c: int): Result<void, string> -> match ((a, b)) {
+            (0, _) -> Error("zero"),
+            (x, y) if x > y -> Error("${x} is after ${y}, ${c}"),
+            _ -> deep(a) ? Ok() : Error("deep"),
         };
         pure function deep(n: int): bool -> n == 50 || deep(n + 1);
         @annotation<Field> export pure function key(k: string): Json.Key -> Json.Key("${k}!");
@@ -13339,14 +13497,14 @@ fn validated_annotation_errors_in() {
     // On the declarations.
     let from = "@annotation<Field> export function from(n: int): string -> \"\";";
     let errors = [
-        ("@validates(from) pure function o(a: string): Option<string> -> #none;", "it takes the arguments of `@from`: `int`"),
-        ("@validates(from) function o(a: int): Option<string> -> #none;", "it is `pure`: `pure function o`"),
-        ("@validates(from) pure function o(a: int): string -> \"\";", "it gives an `Option<string>`"),
-        ("@validates(from, from) pure function o(a: int, b: int): Option<string> -> #none;", "`@validates` names `from` twice"),
-        ("@validates(form) pure function o(a: int): Option<string> -> #none;", "`form` is not an annotation of this module"),
-        ("@validates pure function o(): Option<string> -> #none;", "`@validates` names the annotations whose arguments"),
-        ("@validates(from) pure function o(a: int): Option<string> { const b = a; return b > 1 ? Ok(\"\") : #none; }", "`o` cannot be: its body is more than one expression"),
-        ("@validates(from) pure function o(a: int): Option<string> -> p(a); pure function p(a: int): Option<string> -> String.length(\"\") > a ? Ok(\"\") : #none;", "`o` cannot be: it calls `p`, and it calls `length`"),
+        ("@validates(from) pure function o(a: string): Result<void, string> -> Ok();", "it takes the arguments of `@from`: `int`"),
+        ("@validates(from) function o(a: int): Result<void, string> -> Ok();", "it is `pure`: `pure function o`"),
+        ("@validates(from) pure function o(a: int): string -> \"\";", "it gives `Ok()`, or an `Error`"),
+        ("@validates(from, from) pure function o(a: int, b: int): Result<void, string> -> Ok();", "`@validates` names `from` twice"),
+        ("@validates(form) pure function o(a: int): Result<void, string> -> Ok();", "`form` is not an annotation of this module"),
+        ("@validates pure function o(): Result<void, string> -> Ok();", "`@validates` names the annotations whose arguments"),
+        ("@validates(from) pure function o(a: int): Result<void, string> { const b = a; return b > 1 ? Error(\"\") : Ok(); }", "`o` cannot be: its body is more than one expression"),
+        ("@validates(from) pure function o(a: int): Result<void, string> -> p(a); pure function p(a: int): Result<void, string> -> String.length(\"\") > a ? Error(\"\") : Ok();", "`o` cannot be: it calls `p`, and it calls `length`"),
         ("@annotation<Field> export function k(): Json.Key { const a = \"z\"; return Json.Key(a); }", "an annotation that gives a `Json.Key` is computed when compiling, and `k` cannot be"),
         ("@annotation<Field> export pure function k() -> Json.Key(\"a\");", "write `: Json.Key` after the parameters of `k`"),
         ("@annotation<Field>(uniqe: true) export function k(): int -> 1;", "`@annotation<Field>(unique: true)`"),

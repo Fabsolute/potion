@@ -34,6 +34,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::typecheck::number_union;
 use crate::error::Span;
 use crate::ast::*;
 use crate::arity::beam;
@@ -1416,6 +1417,16 @@ fn trunc_i64(x: f64) -> R<i64> {{
     let t = x.trunc();
     // i64 covers [-2^63, 2^63); `as` would saturate silently outside it.
     if t >= -9223372036854775808.0 && t < 9223372036854775808.0 {{ Ok(t as i64) }} else {{ Err(Fb::Overflow) }}
+}}
+
+// An integer and a float, exactly, as the BEAM compares them.
+#[inline(always)]
+fn num_cmp(a: i64, b: f64) -> std::cmp::Ordering {{
+    use std::cmp::Ordering::*;
+    if b >= 9223372036854775808.0 {{ return Less; }}
+    if b < -9223372036854775808.0 {{ return Greater; }}
+    let t = b.trunc();
+    a.cmp(&(t as i64)).then(if b > t {{ Less }} else if b < t {{ Greater }} else {{ Equal }})
 }}
 
 #[inline(always)]
@@ -3140,6 +3151,10 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                             Type::String => format!("tb.extend_from_slice({code}.bytes());"),
                             Type::Int | Type::Int64 => format!("tb.extend_from_slice({code}.to_string().as_bytes());"),
                             Type::Float => format!("tb.extend_from_slice(erl_float({code}).as_bytes());"),
+                            t if number_union(t) => {
+                                let text = each_number(cx, v, |x, t| if *t == Type::Float { format!("erl_float({x})") } else { format!("{x}.to_string()") });
+                                format!("tb.extend_from_slice({text}.as_bytes());")
+                            }
                             // An atom's text: the type tells it (`atom` itself
                             // is kept out by the type checker).
                             _ => format!("match {code}.view() {{ V::A(a) => tb.extend_from_slice(a.as_bytes()), _ => unreachable!() }}"),
@@ -3152,7 +3167,12 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             s
         }
         // Round-to-nearest, like erlang:float/1.
-        ExprKind::ToFloat(a) => format!("({} as f64)", expr(cx, a)),
+        ExprKind::ToFloat(a) => each_number(cx, a, |x, t| if *t == Type::Float { x.to_string() } else { format!("({x} as f64)") }),
+        ExprKind::Cast(target, a) if a.ty.as_ref().is_some_and(number_union) => each_number(cx, a, |x, t| match (t, target) {
+            (Type::Float, Type::Int64 | Type::Int) => format!("trunc_i64({x})?"),
+            (Type::Int64 | Type::Int, Type::Float) => format!("({x} as f64)"),
+            _ => x.to_string(),
+        }),
         ExprKind::Cast(target, a) => match (&a.ty, target) {
             // trunc toward zero; outside i64 the BEAM body raises int_overflow.
             // (Outside i64, an `int` falls back to the BEAM copy.)
@@ -3252,10 +3272,50 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             let (x, m) = if low_mask(r) { (l, r) } else { (r, l) };
             format!("(({}) & {})", wrapped(cx, x), expr(cx, m))
         }
+        ExprKind::Unary(UnOp::Neg, a) if a.ty.as_ref().is_some_and(number_union) => each_number(cx, a, |x, t| {
+            let v = if *t == Type::Float { format!("(-{x})") } else { format!("({x}.checked_neg().ok_or(Fb::Overflow)?)") };
+            conv(&v, t, &ty())
+        }),
         ExprKind::Unary(UnOp::Neg, a) => match &a.ty {
             Some(Type::Float) => format!("(-{})", expr(cx, a)),
             _ => format!("({}.checked_neg().ok_or(Fb::Overflow)?)", expr(cx, a)),
         },
+        // An `int | float` on one side: by what the values are.
+        ExprKind::Binary(op, l, r) if [l, r].iter().any(|x| x.ty.as_ref().is_some_and(number_union)) => {
+            let float = |t: &Type| *t == Type::Float;
+            let t = ty();
+            let (a, b) = (format!("na{}", crate::rusttypes::fresh()), format!("nb{}", crate::rusttypes::fresh()));
+            let sides = |x: &Expr, n: &str| number_cases(x.ty.as_ref().expect("typed"), n);
+            let mut arms = String::new();
+            for (p, lt) in sides(l, &a) {
+                for (q, rt) in sides(r, &b) {
+                    use BinOp::*;
+                    let value = match op {
+                        Lt | Le | Gt | Ge | Eq | Ne => match (float(&lt), float(&rt)) {
+                            (false, true) => format!("(num_cmp({a}, {b}) {op} std::cmp::Ordering::Equal)"),
+                            (true, false) => format!("(num_cmp({b}, {a}).reverse() {op} std::cmp::Ordering::Equal)"),
+                            _ => format!("({a} {op} {b})"),
+                        },
+                        _ if !float(&lt) && !float(&rt) => {
+                            let v = match op {
+                                Add => format!("({a}.checked_add({b}).ok_or(Fb::Overflow)?)"),
+                                Sub => format!("({a}.checked_sub({b}).ok_or(Fb::Overflow)?)"),
+                                Mul => format!("({a}.checked_mul({b}).ok_or(Fb::Overflow)?)"),
+                                _ => format!("idiv({a}, {b})?"),
+                            };
+                            let integer = crate::rusttypes::members(&t).into_iter().find(|m| !float(m)).expect("an integer");
+                            conv(&v, &integer, &t)
+                        }
+                        _ => {
+                            let f = |x: &str, t: &Type| if float(t) { x.to_string() } else { format!("({x} as f64)") };
+                            conv(&format!("fin({} {op} {})?", f(&a, &lt), f(&b, &rt)), &Type::Float, &t)
+                        }
+                    };
+                    write!(arms, "({p}, {q}) => {value}, ").unwrap();
+                }
+            }
+            format!("(match ({}, {}) {{ {arms}}})", expr(cx, l), expr(cx, r))
+        }
         // `int` arithmetic that only feeds `/`, `%` or a comparison
         // (`x * x % m`) is computed in i128, so its intermediate may pass 64 bits.
         ExprKind::Binary(op, l, r)
@@ -3646,6 +3706,26 @@ fn shifts(e: &Expr) -> bool {
 /// bits of `x`.
 fn low_mask(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Int(text) if text.parse::<i64>().is_ok())
+}
+
+/// The members of the number type `t`, each with the pattern that calls its
+/// value `name`.
+fn number_cases(t: &Type, name: &str) -> Vec<(String, Type)> {
+    match number_union(t) {
+        true => crate::rusttypes::members(t).into_iter().enumerate().map(|(i, m)| (format!("{}({name})", crate::rusttypes::variant(t, i)), m)).collect(),
+        false => vec![(name.to_string(), t.clone())],
+    }
+}
+
+/// The number `e`, given to `f` as what it is when it is an `int | float`.
+fn each_number(cx: &Ctx, e: &Expr, f: impl Fn(&str, &Type) -> String) -> String {
+    let t = e.ty.as_ref().expect("typed");
+    if !number_union(t) {
+        return f(&expr(cx, e), t);
+    }
+    let name = format!("n{}", crate::rusttypes::fresh());
+    let arms: String = number_cases(t, &name).iter().map(|(p, m)| format!("{p} => {}, ", f(&name, m))).collect();
+    format!("(match {} {{ {arms}}})", expr(cx, e))
 }
 
 /// The low 64 bits of an `int`, its `+ - * << - ~ & | ^` wrapping (exact
