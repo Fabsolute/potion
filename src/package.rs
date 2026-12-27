@@ -216,8 +216,8 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         // (With `no_nif`, a module's "native" one holds the BEAM code of its
         // pure functions.)
         .filter(|o| !o.extern_only && !o.lib && o.package.is_none())
-        // The package's `provide` block goes along, for its own calls (a
-        // `config` block is the running program's).
+        // The package's `provide` block goes along, for its own calls (the
+        // `config` function is the running program's).
         .filter(|o| o.kind != "runtime" || (crate::provide::is_block(&o.module) && o.module != crate::provide::TEST_MODULE))
         .map(|o| if o.kind == "runtime" { CompileOutput { bridge: String::new(), ..o } } else { o })
         .collect();

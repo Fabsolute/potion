@@ -6,6 +6,7 @@ pub mod ast;
 pub mod builtin;
 pub mod codegen;
 pub mod comptime;
+pub mod config;
 pub mod consts;
 pub mod deps;
 pub mod doc;
@@ -663,6 +664,19 @@ fn compile_units(
             }
         }
     }
+    // `[application] config`: the module that calls the function it names.
+    let config = project.and_then(|p| p.config.as_ref());
+    if let Some((module, name)) = config {
+        let Some(k) = units.iter().position(|u| u.package == 0 && !u.module.tests.dir && u.module.name == *module) else {
+            let message = format!("[application] `config = \"{module}.{name}\"`: the project has no `{module}`");
+            return Err(FileError { path: project.map(|p| p.root.join(project::FILE)).unwrap_or_default(), source: String::new(), error: CompileError::new(message, Default::default()) });
+        };
+        let f = config::function(&mut units[k].module, name).cloned().map_err(|e| units[k].err(e))?;
+        let u = &units[k];
+        // (Its source is only the function's: see `config_text`.)
+        let text = config::text(&f, u.parts.get(f.span.file as usize).map_or(u.source.as_str(), |(_, t)| t.as_str()));
+        units.push(Unit { package: 0, path: u.path.clone(), source: text, module: config::module(&format!("{module}.{name}")), lib: false, parts: Vec::new(), group: usize::MAX / 2 + 1, notes: Vec::new() });
+    }
     // `portable` belongs to the lib for now.
     for u in &units {
         if let Some(f) = u.module.functions.iter().find(|f| f.portable) {
@@ -898,9 +912,6 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
-    // A package's `config` block is not the program's: only the running
-    // project's counts.
-    units.retain(|u| !(u.package > 0 && u.module.name == parser::CONFIG_MODULE));
     for (k, u) in units.iter().enumerate() {
         if u.module.is_extern_only() {
             continue;
@@ -910,9 +921,7 @@ fn compile_units(
                 path: u.path.clone(),
                 source: u.source.clone(),
                 error: CompileError::new(
-                    if u.module.name == parser::CONFIG_MODULE {
-                        format!("a program has one `config` block, and {}:{} has one too", prev.path.display(), prev.module.span.line)
-                    } else if prev.path == u.path {
+                    if prev.path == u.path {
                         format!("`{}` is declared twice in this file", u.module.name)
                     } else {
                         format!("{} `{}` is also defined in {} (as a {})", u.module.kind(), u.module.name, prev.path.display(), prev.module.kind())
@@ -1101,6 +1110,10 @@ fn compile_units(
         if let Err(error) = migrate::check(&u.module, version.as_deref()) {
             return Err(u.err(error));
         }
+    }
+    if let Some((module, name)) = config {
+        let u = units.iter_mut().find(|u| u.package == 0 && u.module.name == *module).expect("found above");
+        config::function(&mut u.module, name).and_then(config::check).map_err(|e| u.err(e))?;
     }
     let modules: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
     if let Err((module, error)) = provide::check(&modules, &provision) {
@@ -1666,7 +1679,14 @@ pub fn check_file_open(
         d.span.file == me
             || ((d.partial || d.tests.part.is_some()) && (d.functions.iter().any(|f| f.span.file == me) || d.types.iter().any(|t| t.span.file == me)))
     };
-    let decls: Vec<ast::Module> = decls.into_iter().filter(mine).collect();
+    let mut decls: Vec<ast::Module> = decls.into_iter().filter(mine).collect();
+    // `[application] config` of potion.toml names a function of this file.
+    let config = project::Project::find(path).and_then(|p| p.ok()).filter(|_| !test_dir).and_then(|p| p.config);
+    if let Some((module, name)) = &config {
+        if let Some(d) = decls.iter_mut().find(|d| d.name == *module) {
+            config::function(d, name).map(drop).map_err(here)?;
+        }
+    }
     if decls.is_empty() {
         return Err(CompileError::new("nothing to check", error::Span { line: 1, col: 1, file: me }));
     }
@@ -1703,6 +1723,11 @@ pub fn check_file_open(
     let mut checked = Vec::new();
     for d in &decls {
         checked.push(check_declaration(path, source, search, &index, d.clone(), &decls).map_err(here)?);
+    }
+    if let Some((module, name)) = &config {
+        if let Some(d) = checked.iter_mut().find(|d| d.name == *module) {
+            config::function(d, name).and_then(config::check).map_err(here)?;
+        }
     }
     let mut main = checked.remove(0);
     for s in &mut checked {
@@ -1937,9 +1962,7 @@ fn ready_declaration(
         let block = parser::is_block(&module.name).then(|| home(path));
         let apart = |p: &Path| block.as_ref().is_some_and(|mine| *mine != home(p));
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !apart(p) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
-            let message = if module.name == parser::CONFIG_MODULE {
-                format!("a program has one `config` block, and {} has one too", other.display())
-            } else if module.name == provide::MODULE {
+            let message = if module.name == provide::MODULE {
                 format!("a project has one `provide` block, and {} has one too", other.display())
             } else {
                 format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display())
@@ -2964,53 +2987,23 @@ pub fn start_apps(apps: &[String]) -> String {
         .collect()
 }
 
-/// The Erlang code that runs the program's `config { }` block, if the
-/// build has one, before anything starts (`potion run`, `start`, `test`,
-/// `repl`): it stops the VM with a message when the block fails.
+/// The Erlang code that sets what the program's `[application] config` function
+/// gives, if it has one, before anything starts (`potion run`, `start`,
+/// `test`, `repl`): it stops the VM with a message when the function fails.
 pub fn config_call(outputs: &[CompileOutput]) -> String {
-    if !outputs.iter().any(|o| o.module == parser::CONFIG_MODULE) {
+    if !outputs.iter().any(|o| o.module == config::MODULE) {
         return String::new();
     }
     format!(
-        "try {}:apply() catch _:ConfigWhy -> io:format(standard_error, \"error: the config block failed: ~ts~n\",          [case ConfigWhy of {{missing_env, ConfigName}} -> [\"the environment variable \", ConfigName, \" is not set\"]; ConfigText when is_binary(ConfigText) -> ConfigText; _ -> io_lib:format(\"~tp\", [ConfigWhy]) end]), halt(1) end, ",
-        codegen::atom(&codegen::beam_module(parser::CONFIG_MODULE))
+        "try {}:apply() catch _:ConfigWhy -> io:format(standard_error, \"error: the settings (`config` in potion.toml) failed: ~ts~n\",          [case ConfigWhy of {{missing_env, ConfigName}} -> [\"the environment variable \", ConfigName, \" is not set\"]; ConfigText when is_binary(ConfigText) -> ConfigText; _ -> io_lib:format(\"~tp\", [ConfigWhy]) end]), halt(1) end, ",
+        codegen::atom(&codegen::beam_module(config::MODULE))
     )
 }
 
-/// The `config { }` block of a build as its tokens, without places:
-/// whether it changed, apart from the code around it.
+/// The program's `[application] config` function as its tokens, without
+/// places: whether it changed, apart from the code around it.
 pub fn config_text(outputs: &[CompileOutput]) -> Option<String> {
-    let out = outputs.iter().find(|o| o.module == parser::CONFIG_MODULE)?;
-    let tokens = lexer::lex(&out.source).ok()?;
-    let mut depth = 0i32;
-    let mut start = None;
-    let mut text = String::new();
-    for (i, t) in tokens.iter().enumerate() {
-        if start.is_none() {
-            if depth == 0 && matches!(&t.tok, lexer::Tok::Ident(w) if w == "config") && tokens.get(i + 1).is_some_and(|n| n.tok == lexer::Tok::LBrace) {
-                start = Some(i);
-            } else {
-                match t.tok {
-                    lexer::Tok::LParen | lexer::Tok::LBracket | lexer::Tok::LBrace => depth += 1,
-                    lexer::Tok::RParen | lexer::Tok::RBracket | lexer::Tok::RBrace => depth -= 1,
-                    _ => {}
-                }
-                continue;
-            }
-        }
-        text.push_str(&format!("{:?}\n", t.tok));
-        match t.tok {
-            lexer::Tok::LParen | lexer::Tok::LBracket | lexer::Tok::LBrace => depth += 1,
-            lexer::Tok::RParen | lexer::Tok::RBracket | lexer::Tok::RBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(text)
+    outputs.iter().find(|o| o.module == config::MODULE).map(|o| o.source.clone())
 }
 
 /// The options a unit is compiled with: those given, but the prompt's own

@@ -25,6 +25,7 @@ libm = "0.2"
 
 [application]            # optional: the project is an OTP application
 supervisor = "App"       # the supervisor it starts
+config = "Settings.all"  # optional: the function that gives settings (see below)
 sys_config = "config/sys.config"   # optional: settings the VM reads as it boots
 
 [env]                    # optional: .env files for `potion run` and `potion start`
@@ -126,7 +127,7 @@ into it, without stopping it:
 - A change of `[dependencies]`, `[rust-dependencies]`, `[application]`, the
   project's name or `[build]` needs a restart: it is said, and nothing else
   happens. `.erl` and `.ex` files are not watched.
-- A changed [`config` block](#settings-of-applications) or sys.config starts
+- A changed [`config` function](#settings-of-applications) or sys.config starts
   the program again in a new VM, with a message that says why.
 - Ctrl-C stops the system.
 
@@ -169,7 +170,7 @@ module Config {
 For development, `[env] files` lists `.env` files that `potion run` and
 `potion start` read before starting the program. Without `[env]` no file is
 read. The settings of applications (the program's own and its
-dependencies') go in a [`config` block](#settings-of-applications).
+dependencies') come from a [`config` function](#settings-of-applications).
 
 ```toml
 [project]
@@ -201,34 +202,47 @@ greeting this way.
 ## Settings of applications
 
 Erlang and Elixir libraries read their settings from their application's
-environment (`application:get_env`). A `config` block sets them:
+environment (`application:get_env`). A function of the program gives them,
+and potion.toml names it:
 
 ```potion
-// file: src/Config.potion
-config {
-    logger: [level: #info],
-    my_dep: [url: Env.require("DB_URL"), pool_size: 5],
+// file: src/Settings.potion
+module Settings {
+    export function all() -> {
+        my_dep: [url: Env.require("DB_URL"), pool_size: 5, mode: #fast],
+        logger: [level: #info],
+    };
 }
 ```
 
-- The block goes at the top level of any `.potion` file of the project
-  (after its `extern` declarations, next to a module or alone); it is found
-  by what it is, as modules are. A program has one: a second one is an
-  error that names both places. Nothing goes in potion.toml.
-- Each entry is an application's name and a list of its settings, usually a
-  [keyword list](language.md#keyword-lists); the values need no declared
-  type. An application named twice is an error.
-- It runs when the program starts, on the machine it starts on: after the
-  `.env` files are read (so `Env` works) and before the dependencies start,
-  in `potion run`, `potion start`, `potion test`, `potion repl` (also with
-  `--no-start`) and in a [release](#releases). A failure stops the start
-  with one line, such as
-  `error: the config block failed: the environment variable DB_URL is not set`.
+```toml
+[project]
+name = "shop"
+
+[application]
+supervisor = "App"
+config = "Settings.all"
+```
+
+- It is an ordinary exported function without parameters, in any module of
+  the project, with its full name in potion.toml (`Shop.Settings.all`). It
+  may call others and use `if`. `supervisor` may be left out: a program
+  without one can have settings too.
+- It gives a map from applications to lists of their settings, usually
+  [keyword lists](language.md#keyword-lists). Without a written return type
+  it is a `map<atom, list<(atom, unknown)>>`, so the values are of any
+  type.
+- It runs once when the program starts, on the machine it starts on: after
+  the `.env` files are read (so `Env` works) and before the dependencies
+  start, in `potion run`, `potion start`, `potion test`, `potion repl` (also
+  with `--no-start`) and in a [release](#releases). A failure stops the start
+  with one line, such as ``error: the settings (`config` in potion.toml)
+  failed: the environment variable DB_URL is not set``.
 - The values are set with `application:set_env(..., [{persistent, true}])`,
-  so loading the application later keeps them, and a key given in the
-  block wins over the same key of a sys.config file.
-- Only the running project's block counts: a Potion package's block is left
-  out when another project uses it.
+  so loading the application later keeps them, and a key given by the
+  function wins over the same key of a sys.config file.
+- Only the running project's `config` counts: a Potion package's is left out
+  when another project uses it.
 
 Some settings must be there as the VM boots, before any Potion code runs
 (`kernel`'s, such as `logger_level`). For these, a ready Erlang config file
@@ -246,8 +260,8 @@ sys_config = "config/sys.config"
 The path starts at the folder of potion.toml, and the name ends in
 `.config`. `potion release` packs the file as `releases/<vsn>/sys.config`.
 
-With `potion start --watch`, a changed `config` block (not other code of
-its file) or a changed sys.config starts the program again in a new VM,
+With `potion start --watch`, a changed `config` function (its own code, not
+that of functions it calls) or a changed sys.config starts the program again in a new VM,
 with a message that says why; the servers' state is lost. A change that
 does not build leaves the program running; a start that fails (a missing
 `Env.require`) prints its error, and the program starts again at the next
@@ -289,7 +303,7 @@ bin/settings run Settings show         # calls a function, prints the result
   [`potion run`](#environment-variables), relative paths starting at the
   package's folder. On a server, the variables are usually set by the
   service manager instead.
-- The program's [`config` block](#settings-of-applications) runs at
+- The program's [`config` function](#settings-of-applications) runs at
   `start` and `run`, after the `.env` files are read and before the
   dependencies start; the `sys_config` file is packed as
   `releases/<vsn>/sys.config` and read as the VM boots.

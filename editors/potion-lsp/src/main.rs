@@ -6344,16 +6344,14 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     if let Some(p) = pending {
         modules.push(p);
     }
-    // `config { shop: [...], logger: [...] }`: the block, its applications inside.
+    // `provide { Store: App.Memory, Log as Audit: ... }`: the block, its
+    // entries inside by type (and name).
     let mut depth = 0usize;
     for (i, t) in toks.iter().enumerate() {
         match t.text.as_str() {
             "{" | "(" | "[" => depth += 1,
             "}" | ")" | "]" => depth = depth.saturating_sub(1),
-            // `provide { Store: App.Memory, Log as Audit: ... }`: the same, its
-            // entries by type (and name).
-            "config" | "provide" if depth == 0 && toks.get(i + 1).is_some_and(|n| n.text == "{") && (i == 0 || matches!(toks[i - 1].text.as_str(), "}" | ";")) => {
-                let provide = t.text == "provide";
+            "provide" if depth == 0 && toks.get(i + 1).is_some_and(|n| n.text == "{") && (i == 0 || matches!(toks[i - 1].text.as_str(), "}" | ";")) => {
                 let mut past = 0usize;
                 let mut d = 0usize;
                 let mut children = Vec::new();
@@ -6368,7 +6366,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                                 break;
                             }
                         }
-                        _ if provide && j >= past && d == 1 && u.kind == potion_fmt::Kind::Word && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
+                        _ if j >= past && d == 1 && u.kind == potion_fmt::Kind::Word && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
                             // The type up to `:` (`server<Users>`, `Log as Audit`).
                             let mut name = String::new();
                             let mut q = j;
@@ -6392,11 +6390,6 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                             let r = token_range(text, u);
                             #[allow(deprecated)]
                             children.push(DocumentSymbol { name, detail: None, kind: SymbolKind::PROPERTY, tags: None, deprecated: None, range: r, selection_range: r, children: None });
-                        }
-                        _ if !provide && d == 1 && u.kind == potion_fmt::Kind::Word && toks.get(j + 1).is_some_and(|n| n.text == ":") && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
-                            let r = token_range(text, u);
-                            #[allow(deprecated)]
-                            children.push(DocumentSymbol { name: u.text.clone(), detail: None, kind: SymbolKind::PROPERTY, tags: None, deprecated: None, range: r, selection_range: r, children: None });
                         }
                         _ => {}
                     }
@@ -8118,7 +8111,6 @@ mod tests {
         let typing = "provide {\n    Store: o\n}\n";
         let labels: Vec<String> = provide_completions(typing, &tdp(typing, 1, 12)).into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["once", "scoped"]);
-        assert!(provide_completions("config {\n    shop: o\n}\n", &tdp("", 1, 11)).is_empty());
         assert_eq!(provide_completions("module M {\n    function f() {\n        p\n", &tdp("", 2, 9)).into_iter().map(|i| i.label).collect::<Vec<_>>(), ["provide"]);
         assert!(!completions(&src).iter().any(|i| i.label.contains('@')));
         // the top block, `once`
@@ -8133,16 +8125,18 @@ mod tests {
     }
 
     #[test]
-    fn config_blocks() {
-        let src = "config {\n    shop: [currency: #eur, db_url: Env.require(\"DB_URL\")],\n    logger: [level: #info],\n}\nmodule M {\n    export function config(config: int): int -> config;\n}\n";
-        let syms = document_symbols(src);
-        let names: Vec<(String, Vec<String>)> = syms.iter().map(|s| (s.name.clone(), s.children.iter().flatten().map(|c| c.name.clone()).collect())).collect();
-        assert_eq!(names[0], ("config".to_string(), vec!["shop".to_string(), "logger".to_string()]));
-        assert_eq!(names[1].0, "M");
-        // a value's calls resolve; the hidden module and extern are never offered
-        let col = src.lines().nth(1).unwrap().find("require").unwrap() + 1;
-        assert!(hover_text_full(src, 1, col).contains("function require(name: string): string"), "{}", hover_text_full(src, 1, col));
+    fn settings_function() {
+        // The function that `[application] config` names: its lists may hold
+        // different things, and the compiler's own module is never offered.
+        let dir = std::env::temp_dir().join(format!("potion-lsp-settings-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("potion.toml"), "[project]\nname = \"shop\"\n\n[application]\nconfig = \"Settings.all\"\n").unwrap();
+        let src = "module Settings {\n    export function all() -> {\n        shop: [port: 1],\n        logger: [level: #info],\n    };\n}\n";
+        let file = dir.join("src/Settings.potion");
+        std::fs::write(&file, src).unwrap();
+        assert!(potion::check_file(&file, src, &[]).is_ok());
         assert!(!completions(src).iter().any(|i| i.label.contains('@') || i.label.contains("PotionConfig")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

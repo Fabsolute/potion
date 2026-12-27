@@ -2913,7 +2913,7 @@ fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warn
     for f in std::iter::once(module).chain(siblings.iter().copied()).flat_map(|m| &m.functions) {
         f.body.iter().for_each(|s| extern_calls_stmt(s, &mut called));
     }
-    for ext in module.externs.iter().filter(|e| e.name != crate::parser::CONFIG_EXTERN) {
+    for ext in &module.externs {
         // A Rust call keeps the Rust path as its module.
         let beam = if ext.rust { ext.target.clone() } else { ext.beam_name() };
         for f in ext.functions.iter().filter(|f| !f.export) {

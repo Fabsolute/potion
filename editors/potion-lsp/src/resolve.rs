@@ -1937,13 +1937,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::Str)
             && i > 0
             && matches!(txt(i - 1), "{" | "}" | ";");
-        // `config { shop: [url: Env.require("DB_URL")] }` at the top level:
-        // its values are walked like a body.
-        let config_item = txt(i) == "config" && txt(i + 1) == "{" && (i == 0 || matches!(txt(i - 1), "}" | ";"));
-        // The program's `provide { ... }` block: the same.
-        let config_item = config_item || provide_top.contains(&i);
+        // The program's `provide { ... }` block: its values are walked like
+        // a body.
+        let provide_item = provide_top.contains(&i);
         // A pattern declaration: its parameters, then its shape like a `-> value;` body.
-        if txt(i) != "function" && handler.is_none() && !test_item && !config_item && !pattern_head(&tokens, i) {
+        if txt(i) != "function" && handler.is_none() && !test_item && !provide_item && !pattern_head(&tokens, i) {
             i += 1;
             continue;
         }
@@ -1957,7 +1955,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // Open `User(` constructions: (open.len() inside, struct).
         let mut ctor: Vec<(usize, String)> = Vec::new();
         let mut j = match handler {
-            _ if config_item => i + 1,
+            _ if provide_item => i + 1,
             _ if test_item => i + 2,
             // `receive(state: Cache, message: T)`
             Some(n) if n == i => i + 1,

@@ -362,16 +362,12 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         }
         let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
         let (at_struct, at_server, at_supervisor, at_interface) = (at("struct"), at("server"), at("supervisor"), at("interface"));
-        // `config { ... }`: `config` is a word only here.
+        // (What Potion had before `[application] config`.)
         if !partial && p.word("config") && p.tok_at(1) == Some(&Tok::LBrace) {
-            let mut d = p.config_block()?;
-            d.namespace = namespace.clone();
-            d.uses = uses.clone();
-            if let Some(prev) = decls.iter().find(|m| m.name == CONFIG_MODULE) {
-                return Err(CompileError::new(format!("a file has one `config` block (the first is on line {})", prev.span.line), d.span));
-            }
-            decls.push(d);
-            continue;
+            return Err(CompileError::new(
+                "the settings of applications are given by a function: write `module Settings { export function all() -> {logger: [level: #info]}; }`, and `config = \"Settings.all\"` under [application] in potion.toml",
+                p.span(),
+            ));
         }
         // `provide { TokenStore: App.MemoryTokens }`.
         if !partial && p.word("provide") && p.tok_at(1) == Some(&Tok::LBrace) {
@@ -441,7 +437,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server`, `config` or `provide`"));
+        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server` or `provide`"));
     }
     while *p.peek() == Tok::Extern {
         if p.at_extern_sql() {
@@ -466,18 +462,12 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     // Every declaration can call the file's extern modules.
     for d in decls.iter_mut() {
         d.externs = externs.clone();
-        if d.name == CONFIG_MODULE {
-            d.externs.push(config_extern(d.span));
-        }
         if d.name == provide::MODULE {
             d.externs.extend(provide::externs());
         }
     }
     module.externs = externs;
     module.sql_externs = sql_externs;
-    if module.name == CONFIG_MODULE {
-        module.externs.push(config_extern(module.span));
-    }
     if module.name == provide::MODULE {
         module.externs.extend(provide::externs());
     }
@@ -582,10 +572,6 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
     Ok(())
 }
 
-/// The module a `config { ... }` block becomes: its function `apply()` sets
-/// the applications' environments (see `potion run`).
-pub const CONFIG_MODULE: &str = "Config@";
-
 /// The module of a `provide` block at `span` without entries, for a project
 /// that only marks structs and servers `provide`.
 pub fn empty_provide_block(name: String, span: Span) -> Module {
@@ -596,40 +582,10 @@ pub fn empty_provide_block(name: String, span: Span) -> Module {
     m
 }
 
-/// Whether `name` is the module of a `config { ... }` or `provide { ... }`
-/// block, which is no module of the file.
+/// Whether `name` is the module of a `provide { ... }` block or
+/// [`crate::config::MODULE`], which is no module of the file.
 pub fn is_block(name: &str) -> bool {
-    name == CONFIG_MODULE || provide::is_block(name)
-}
-
-/// The name `apply()` calls Erlang's `application` module by.
-pub const CONFIG_EXTERN: &str = "PotionConfigApplication";
-
-/// `application:set_env/2`, as `config`'s `apply()` calls it.
-fn config_extern(span: Span) -> ExternModule {
-    let param = |name: &str, ty: Type| Param { name: name.into(), ty, span, default: None, label: None };
-    ExternModule {
-        name: CONFIG_EXTERN.into(),
-        target: "application".into(),
-        elixir: false,
-        rust: false,
-        structure: None,
-        functions: vec![ExternFunction {
-            name: "set_env".into(),
-            target: "set_env".into(),
-            type_params: vec!["T".into()],
-            params: vec![
-                param("config", Type::list(Type::Tuple(vec![Type::Atom, Type::list(Type::Var("T".into()))]))),
-                param("options", Type::list(Type::Tuple(vec![Type::Atom, Type::Bool]))),
-            ],
-            ret: Type::AtomLit("ok".into()),
-            unchecked: true,
-            export: false,
-            body: None,
-            span,
-        }],
-        span,
-    }
+    name == crate::config::MODULE || provide::is_block(name)
 }
 
 /// Gives the `///` lines of `tokens` to the declarations, functions,
@@ -1964,103 +1920,6 @@ impl Parser {
     }
 
     /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`
-    /// `config { logger: [level: #info], my_dep: [pool_size: 5] }`: the
-    /// settings of applications, set when the program starts.
-    fn config_block(&mut self) -> Result<Module> {
-        let span = self.advance().span;
-        self.expect(Tok::LBrace)?;
-        let mut apps: Vec<String> = Vec::new();
-        let mut body = Vec::new();
-        while *self.peek() != Tok::RBrace {
-            let at = self.span();
-            let app = match self.peek().clone() {
-                Tok::Ident(n) => n,
-                t => match t.keyword() {
-                    Some(k) => k.to_string(),
-                    None => return Err(self.unexpected("an application's name, as in `logger: [level: #info]`")),
-                },
-            };
-            self.advance();
-            if apps.contains(&app) {
-                return Err(CompileError::new(format!("`{app}` is set twice in `config`: give all its settings in one list"), at));
-            }
-            apps.push(app.clone());
-            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the application's name, as in `logger: [level: #info]`"))?;
-            let value = self.expr()?;
-            let entry = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom(app), at), value]), at);
-            let persistent = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom("persistent".into()), at), Expr::new(ExprKind::Bool(true), at)]), at);
-            let call = ExprKind::RemoteCall(
-                CONFIG_EXTERN.into(),
-                "set_env".into(),
-                vec![Expr::new(ExprKind::List(vec![entry]), at), Expr::new(ExprKind::List(vec![persistent]), at)],
-            );
-            body.push(Stmt::Expr { expr: Expr::new(call, at), span: at });
-            if !self.eat(&Tok::Comma) {
-                break;
-            }
-        }
-        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` in `config`"))?;
-        let apply = Function {
-            infer: false,
-            found: false,
-            visibility: Visibility::Export,
-            pure: false,
-            portable: false,
-            native: false,
-            inline: false,
-            name: "apply".into(),
-            type_params: Vec::new(),
-            bounds: Vec::new(),
-            params: Vec::new(),
-            ret: Type::Void,
-            receives: None,
-            handler: None,
-            clauses: Clauses::None,
-            body,
-            span,
-        };
-        Ok(Module {
-            name: CONFIG_MODULE.into(),
-            namespace: None,
-            uses: Vec::new(),
-            pure: false,
-            functions: vec![apply],
-            natives: Vec::new(),
-            span,
-            externs: Vec::new(),
-            sql_externs: Vec::new(),
-            types: Vec::new(),
-            fields: None,
-            type_params: Vec::new(),
-            type_defaults: Vec::new(),
-            structs: Vec::new(),
-            extern_structs: Vec::new(),
-            checked_structs: Vec::new(),
-            private_to: None,
-            private_structs: Vec::new(),
-            server: false,
-            supervisor: None,
-            extern_server: false,
-            partial: false,
-            parens: false,
-            parts: Vec::new(),
-            migrations: Vec::new(),
-            patterns: Vec::new(),
-            sigils: Vec::new(),
-            notes: Vec::new(),
-            lints: Vec::new(),
-            interface: None,
-            implements: Vec::new(),
-            provide: Default::default(),
-            tests: Default::default(),
-            docs: Default::default(),
-            annotations: Vec::new(),
-            consts: Vec::new(),
-            lib: false,
-            replaced: Vec::new(),
-        })
-    }
-
     fn supervisor(&mut self) -> Result<Module> {
         let span = self.advance().span;
         let (name, nspan) = self.ident()?;

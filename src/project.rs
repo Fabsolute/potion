@@ -24,6 +24,7 @@
 //!
 //! [application]            # optional: the project is an OTP application
 //! supervisor = "App"       # started with it, after its dependencies
+//! config = "Settings.all"  # optional: the function that gives the settings of applications
 //! sys_config = "config/sys.config"   # optional: settings read as the VM boots
 //!
 //! [env]                    # optional: `.env` files for `run` and `start`
@@ -84,6 +85,10 @@ pub struct Project {
     /// `[application] supervisor = "App"`: the project is an OTP application
     /// that starts this supervisor. `None`: a library.
     pub application: Option<String>,
+    /// `[application] config = "Settings.all"`: the module and the function
+    /// that gives the settings of applications, called as the program starts
+    /// (see [`crate::config`]).
+    pub config: Option<(String, String)>,
     /// `[application] sys_config = "config/sys.config"`: an Erlang config
     /// file the VM reads as it boots (`-config`), absolute.
     pub sys_config: Option<PathBuf>,
@@ -177,7 +182,8 @@ struct EnvSection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplicationSection {
-    supervisor: String,
+    supervisor: Option<String>,
+    config: Option<String>,
     sys_config: Option<String>,
 }
 
@@ -229,6 +235,14 @@ fn default_source() -> Vec<String> {
 }
 fn default_output() -> String {
     "_build".into()
+}
+
+/// `Settings.all` as its module and function.
+fn function_name(name: &str) -> Option<(String, String)> {
+    let (module, function) = name.rsplit_once('.')?;
+    let word = |w: &str, first: fn(char) -> bool| w.starts_with(first) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let valid = module.split('.').all(|part| word(part, |c| c.is_ascii_uppercase())) && word(function, |c| c.is_ascii_lowercase() || c == '_');
+    valid.then(|| (module.to_string(), function.to_string()))
 }
 
 fn valid_app_name(name: &str) -> bool {
@@ -452,7 +466,14 @@ impl Project {
             Some(f) => Some(root.join(f)),
             None => None,
         };
-        let application = parsed.application.map(|a| a.supervisor);
+        let config = match parsed.application.as_ref().and_then(|a| a.config.as_ref()) {
+            Some(f) => Some(function_name(f).ok_or_else(|| format!("[application] `config = \"{f}\"` needs a function with its module, as in `config = \"Settings.all\"`"))?),
+            None => None,
+        };
+        if parsed.application.as_ref().is_some_and(|a| a.supervisor.is_none() && a.config.is_none()) {
+            return Err("[application] needs `supervisor = \"App\"`, the supervisor it starts, or `config = \"Settings.all\"`, the function that gives the settings of applications".into());
+        }
+        let application = parsed.application.and_then(|a| a.supervisor);
         if let Some(s) = &application {
             let valid = !s.is_empty()
                 && s.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_uppercase()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
@@ -484,6 +505,7 @@ impl Project {
             has_env,
             include_erlang: parsed.release.is_none_or(|r| r.include_erlang),
             application,
+            config,
             sys_config,
             rust: parsed.build.rust,
             rust_dependencies,

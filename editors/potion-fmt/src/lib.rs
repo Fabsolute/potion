@@ -1029,10 +1029,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         if match_body {
             match_pending.pop();
         }
-        // `config { logger: [level: :info], }`: entries separated by `,`, as arms are
-        let config_open = t == "{" && braces.is_empty() && !in_map && prev_code.is_some_and(|p| p.kind == Kind::Word && p.text == "config");
         // `provide { Store: App.Memory, Log as Audit: Console("a"), }` at the
-        // top: laid out as `config`. As a statement (`provide { Tenant:
+        // top: entries separated by `,`, as arms are. As a statement (`provide { Tenant:
         // Shop(shop) }`, after `{`, `}` or `;`) it stays on one line when
         // written so.
         let provide_word = t == "{" && !in_map && prev_code.is_some_and(|p| p.kind == Kind::Word && p.text == "provide");
@@ -1046,14 +1044,13 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 .rev()
                 .find(|t| t.kind != Kind::Comment)
                 .is_some_and(|t| t.kind == Kind::Punct && matches!(t.text.as_str(), "{" | "}" | ";"));
-        let config_open = config_open || provide_top;
-        let match_open = t == "{" && (match_body || receive_open || config_open || provide_stmt);
+        let match_open = t == "{" && (match_body || receive_open || provide_top || provide_stmt);
         // `receive { :ping -> n }` written on one line, with no block inside,
         // stays on one line.
         // A function's `match` body (`: atom match { 0 -> :zero, _ -> :other }`)
         // written on one line stays so, with several arms too.
         let fn_match_body = match_open && prev_code.is_some_and(|p| p.text == "match" && p.kind == Kind::Word);
-        let inline_match = match_open && !config_open && (one_line_body(&tokens, idx) || ((fn_match_body || provide_stmt) && one_line_arms(&tokens, idx)));
+        let inline_match = match_open && !provide_top && (one_line_body(&tokens, idx) || ((fn_match_body || provide_stmt) && one_line_arms(&tokens, idx)));
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
@@ -1542,7 +1539,7 @@ module I {
 
     #[test]
     fn provide_blocks() {
-        // At the top as `config`; as a statement on one line when written so;
+        // At the top one entry to a line; as a statement on one line when written so;
         // `provide` elsewhere is a name; marked supervisor children.
         let src = "provide {Store: App.Memory, Log as Audit: once Console(\"a\")}\nmodule M {\n    function f(provide: int): int {\n        provide {Tenant:Shop(\"x\"), Log: Console(\"b\")}\n        if (true) {\n            provide {\n                Tenant: Shop(\"y\"),\n                Log: Console(\"c\"),\n            }\n            g();\n        }\n        const x = provide;\n        return provide + 1;\n    }\n    test \"t\" {\n        provide { Mailer: Smtp(\"fake\") }\n        assert f(1) == 1;\n    }\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
         let want = "provide {\n    Store: App.Memory,\n    Log as Audit: once Console(\"a\")\n}\nmodule M {\n    function f(provide: int): int {\n        provide { Tenant: Shop(\"x\"), Log: Console(\"b\") }\n        if (true) {\n            provide {\n                Tenant: Shop(\"y\"),\n                Log: Console(\"c\"),\n            }\n            g();\n        }\n        const x = provide;\n        return provide + 1;\n    }\n    test \"t\" {\n        provide { Mailer: Smtp(\"fake\") }\n        assert f(1) == 1;\n    }\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
@@ -1554,11 +1551,11 @@ module I {
     }
 
     #[test]
-    fn config_blocks() {
-        // entries one to a line, as arms; `config` elsewhere is a name;
-        // `level::info` is `level: :info` (`::` only in `extern rust`)
-        let src = "extern module m {\nunchecked function f(): int;\n}\nconfig{\nlogger:[level::info],\n  my_dep:[url:Env.require(\"DB_URL\"),pool:5],}\nmodule M {\nfunction config(config: int): int {\nreturn config;\n}\n}\nconfig {shop: [currency: :eur]}\n";
-        let want = "extern module m {\n    unchecked function f(): int;\n}\nconfig {\n    logger: [level: #info],\n    my_dep: [url: Env.require(\"DB_URL\"), pool: 5],\n}\nmodule M {\n    function config(config: int): int {\n        return config;\n    }\n}\nconfig {\n    shop: [currency: #eur]\n}\n";
+    fn settings_functions() {
+        // `level::info` is `level: :info` (`::` only in `extern rust`);
+        // `config` is a name like any other
+        let src = "module Settings {\nexport function config(config:int)->{\nlogger:[level::info],\n  my_dep:[pool:config]\n};\n}\n";
+        let want = "module Settings {\n    export function config(config: int) -> {\n        logger: [level: #info],\n        my_dep: [pool: config]\n    };\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
         let rust = "extern rust module std::cmp as Cmp {}\n";

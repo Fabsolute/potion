@@ -4169,8 +4169,8 @@ The compiler writes the value where it is left out. Nothing is looked up
 while the program runs, and what nothing provides is a compile error at the
 call that leaves it out.
 
-- **One block.** `provide { ... }` stands at the top of a file, as `config`
-  does, and a project has one. An entry is a type and an expression:
+- **One block.** `provide { ... }` stands at the top of a file, and a
+  project has one. An entry is a type and an expression:
   `Store: App.Memory`. The expression may take provided values itself
   (`Store: SqlStore()` where `SqlStore` has `db: SqlDatabase = provided`),
   read `Env`, or choose with `c ? a : b`.

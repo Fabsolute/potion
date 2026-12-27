@@ -16126,12 +16126,12 @@ fn keyword_lists() {
 }
 
 #[test]
-fn config_block() {
+fn config_function() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
-    // The example: the block runs after the `.env` files, before the
+    // The example: the function runs after the `.env` files, before the
     // application starts, and wins over sys.config.
     let root = out_dir("config_example");
     copy_dir(Path::new("examples/config"), &root);
@@ -16160,22 +16160,58 @@ fn config_block() {
     // A missing `Env.require` stops the start with one line.
     std::fs::remove_file(root.join(".env")).unwrap();
     let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
-    assert!(!ok && err.contains("error: the config block failed: the environment variable DB_URL is not set"), "{err}");
+    assert!(!ok && err.contains("error: the settings (`config` in potion.toml) failed: the environment variable DB_URL is not set"), "{err}");
     // A missing sys.config is named.
     std::fs::write(root.join(".env"), "DB_URL=x\n").unwrap();
     std::fs::rename(root.join("config/sys.config"), root.join("config/old.config")).unwrap();
     let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
     assert!(!ok && err.contains("sys.config (`sys_config` in potion.toml) is not there"), "{err}");
     std::fs::rename(root.join("config/old.config"), root.join("config/sys.config")).unwrap();
-    // One block in a program.
-    std::fs::write(root.join("src/again.potion"), "config {\n    shop: [pool_size: 1],\n}\n").unwrap();
-    let (ok, _, err) = potion(&root, &["build"], &[]);
-    assert!(!ok && err.contains("a program has one `config` block, and") && err.contains("has one too"), "{err}");
-    std::fs::remove_file(root.join("src/again.potion")).unwrap();
-    let message = compile_error(&[("C.potion", "config {\n    shop: [a: 1],\n    shop: [b: 2],\n}\nmodule C {}\n")], &potion::Options::default());
-    assert!(message.contains("`shop` is set twice in `config`"), "{message}");
+    // The lists of the applications may hold different things.
+    let file = root.join("src/Settings.potion");
+    let example = std::fs::read_to_string(&file).unwrap();
+    let write = |body: &str| std::fs::write(&file, format!("module Settings {{\n    {body}\n}}\n")).unwrap();
+    write("export function all() {\n        if (Env.get(\"NOPE\") == #none) { return {other: [a: 1], shop: [currency: #sek, db_url: \"u\", pool_size: 1]}; }\n        return {};\n    }");
+    let (_, out, err) = potion(&root, &["run", "Shop", "settings"], &[]);
+    assert_eq!(out, "{sek,<<\"u\">>,1,warning}", "{err}");
+    // What potion.toml names is an exported function that gives settings.
+    for (body, message) in [
+        ("export function some() -> {shop: [a: 1]};", "`Settings` has no function `all`, which `config` in potion.toml names"),
+        ("function all() -> {shop: [a: 1]};", "so it is exported: `export function all()`"),
+        ("export function all(x: int) -> {shop: [a: x]};", "so it has no parameters"),
+        ("export function all() -> {shop: 1};", "expected `list<(atom, unknown)>`, found `int`"),
+        ("export function all() -> {shop: [a: 1, #b]};", "expected `(atom, unknown)`, found `#b`"),
+        ("export function all(): list<int> -> [1];", "a map from each application to its settings, as in `{logger: [level: #info]}`, not `list<int>`"),
+        ("export function all(): void {}", "a map from each application to its settings, as in `{logger: [level: #info]}`, not `void`"),
+    ] {
+        write(body);
+        let (ok, _, err) = potion(&root, &["check"], &[]);
+        assert!(!ok && err.contains(message), "{body}: {err}");
+        // An editor's check of the file says the same.
+        let source = std::fs::read_to_string(&file).unwrap();
+        let e = potion::check_file(&file, &source, &[]).unwrap_err();
+        assert!(e.message.contains(message), "{body}: {}", e.message);
+    }
+    std::fs::write(&file, &example).unwrap();
+    assert!(potion::check_file(&file, &example, &[]).is_ok());
+    let toml = std::fs::read_to_string(root.join("potion.toml")).unwrap();
+    for (from, to, message) in [
+        ("Settings.all", "Setings.all", "the project has no `Setings`"),
+        ("Settings.all", "settings", "needs a function with its module"),
+        ("supervisor = \"App\"\nconfig = \"Settings.all\"\n", "", "[application] needs `supervisor = \"App\"`"),
+    ] {
+        let plain = toml.replace("# Gives the settings of applications, as the program starts.\n", "");
+        assert!(plain.contains(from));
+        std::fs::write(root.join("potion.toml"), plain.replace(from, to)).unwrap();
+        let (ok, _, err) = potion(&root, &["check"], &[]);
+        assert!(!ok && err.contains(message), "{to}: {err}");
+    }
+    std::fs::write(root.join("potion.toml"), &toml).unwrap();
+    // The block it replaced says what to write.
+    let message = compile_error(&[("C.potion", "config {\n    shop: [a: 1],\n}\nmodule C {}\n")], &potion::Options::default());
+    assert!(message.contains("the settings of applications are given by a function"), "{message}");
 
-    // The release: sys.config is packed, the block runs at start.
+    // The release: sys.config is packed, the function runs at start.
     let (ok, _, err) = potion(&root, &["release"], &[]);
     assert!(ok, "{err}");
     let pkg = root.join("unpacked");
@@ -16191,7 +16227,7 @@ fn config_block() {
     let (_, err) = bin(&[]);
     assert!(err.contains("the environment variable DB_URL is not set"), "{err}");
 
-    // A package's block is not the program's.
+    // A package's function is not the program's.
     let base = out_dir("config_package");
     let lib_dir = base.join("geo_tools");
     let app = base.join("geo_app");
@@ -16200,16 +16236,24 @@ fn config_block() {
     for d in [&lib_dir, &app] {
         let _ = std::fs::remove_dir_all(d.join("_build"));
     }
-    std::fs::write(lib_dir.join("src/config.potion"), "config {\n    geo_tools: [from: #package],\n}\n").unwrap();
+    let name = |d: &Path, function: &str| {
+        let toml = std::fs::read_to_string(d.join("potion.toml")).unwrap();
+        std::fs::write(d.join("potion.toml"), format!("{toml}\n[application]\nconfig = \"{function}\"\n")).unwrap();
+    };
+    let app_toml = std::fs::read_to_string(app.join("potion.toml")).unwrap();
+    std::fs::write(lib_dir.join("src/config.potion"), "namespace GeoTools;\n\nmodule Defaults {\n    export function all() -> {geo_tools: [from: #package]};\n}\n").unwrap();
+    name(&lib_dir, "GeoTools.Defaults.all");
     std::fs::write(
         app.join("src/config.potion"),
-        "extern module application {\n    unchecked function get_env(app: atom, key: atom): Option<atom>;\n}\n\nconfig {\n    geo_tools: [from: #program],\n}\n\nmodule Settings {\n    export function from(): Option<atom> -> application.get_env(#geo_tools, #from);\n}\n",
+        "extern module application {\n    unchecked function get_env(app: atom, key: atom): Option<atom>;\n}\n\nmodule Settings {\n    export function all() -> {geo_tools: [from: #program]};\n    export function from(): Option<atom> -> application.get_env(#geo_tools, #from);\n}\n",
     )
     .unwrap();
+    name(&app, "Settings.all");
     let (ok, out, err) = potion(&app, &["run", "Settings", "from"], &[]);
     assert!(ok, "{err}");
     assert_eq!(out, "{ok,program}");
     std::fs::remove_file(app.join("src/config.potion")).unwrap();
+    std::fs::write(app.join("potion.toml"), app_toml).unwrap();
     let (ok, out, err) = potion(&app, &["run", "Plan", "demo"], &[]);
     assert!(ok && !out.is_empty(), "{err}");
     let _ = std::fs::remove_dir_all(&base);
@@ -16217,13 +16261,13 @@ fn config_block() {
 }
 
 #[test]
-fn config_block_watch() {
+fn config_function_watch() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
     use std::io::BufRead;
-    // `potion start --watch`: a changed block starts the program again;
+    // `potion start --watch`: a changed function starts the program again;
     // other code in its file does not; a failed start waits for a save.
     let root = out_dir("config_watch");
     copy_dir(Path::new("examples/config"), &root);
@@ -16259,7 +16303,7 @@ fn config_block_watch() {
         }
         panic!("no `{text}` in {seen:#?}");
     };
-    let file = root.join("src/Config.potion");
+    let file = root.join("src/Settings.potion");
     let source = std::fs::read_to_string(&file).unwrap();
     let save = |text: &str| {
         std::thread::sleep(std::time::Duration::from_millis(1100));
@@ -16269,7 +16313,7 @@ fn config_block_watch() {
     save(&format!("{source}// a note\n"));
     std::thread::sleep(std::time::Duration::from_secs(3));
     save(&source.replace("pool_size: 5", "pool_size: 6"));
-    let lines = wait("the config block changed: starting the program again");
+    let lines = wait("the `config` function changed: starting the program again");
     assert_eq!(lines.iter().filter(|l| l.contains("starting the program again")).count(), 1, "{lines:#?}");
     wait("watching for changes");
     save(&source.replace("Env.require(\"DB_URL\")", "Env.require(\"POTION_NOPE\")"));

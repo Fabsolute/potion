@@ -901,7 +901,7 @@ bin/shop migrate               # in a release (`potion release`)
 - They go to the database entry of the program's supervisors, an extern
   server that implements `SqlDatabase` (`Postgres(url: ...) as Db;` in
   `supervisor App`), so the connection settings are written once. Only
-  that entry starts, with the `config { }` block, the `.env` files and the
+  that entry starts, with the `config` function, the `.env` files and the
   Hex packages' applications before it; the rest of the application does
   not. With several entries, `migrate.database` names the one (`"App.Db"`,
   the supervisor and the entry's name); a name that is no entry is an

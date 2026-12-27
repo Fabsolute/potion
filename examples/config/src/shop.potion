@@ -1,4 +1,4 @@
-// Reads the settings that the `config` block set.
+// Reads the settings that `Settings.all` gave.
 extern module application {
     unchecked function get_env(app: atom, key: atom): Option<string | int | atom>;
 }

@@ -35,10 +35,10 @@ Potion is young. Things that do not exist yet:
   use it (their own supervisor starts what they need). A package with a
   folder dependency cannot be published, and a package's Elixir Hex
   dependencies need Mix (rebar3 alone builds only Erlang ones).
-- The `config` block sets applications' settings only: there is no
-  per-environment block (read `Env` in it instead), and Potion code reads
+- The `config` function sets applications' settings only: there is none per
+  environment (read `Env` in it instead), and Potion code reads
   the settings through `extern` (`application:get_env`), with no lib
-  module yet. `bin/<name> update` brings a new block or sys.config into
+  module yet. `bin/<name> update` brings new settings or sys.config into
   use at the next start, not into the running system.
 - A `provide` statement does not reach servers, or processes other than
   tasks (outside tests); a server opened per key (`Cart(id: _)`) cannot be

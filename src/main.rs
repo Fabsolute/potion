@@ -457,11 +457,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "check" {
-        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none() && !o.lib) {
+        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none() && !o.lib && o.module != potion::config::MODULE) {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
-            } else if out.module == potion::parser::CONFIG_MODULE {
-                println!("ok: config block {}", out.path.display());
             } else if potion::provide::is_block(&out.module) {
                 println!("ok: provide block {}", out.path.display());
             } else {
@@ -590,7 +588,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // `[application]`: started first (`run`), or only (`start`); not for
     // tests, which start what they need.
     let app = app.filter(|_| cmd != "test");
-    // The `config { }` block runs first, before anything starts.
+    // The `[application] config` function runs first, before anything starts.
     let config = if project.is_some() { potion::config_call(&outputs) } else { String::new() };
     let only_app = app.map(|(p, _)| {
         format!(
@@ -643,7 +641,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return result;
     }
     if cmd == "migrate" {
-        // The config block and the Hex packages' applications, as for
+        // The `config` function and the Hex packages' applications, as for
         // tests; then only the database entry, which applies the schema.
         let call = format!("{config}{}{}", potion::start_apps(&apps), potion::MIGRATE_CALL);
         let status = Command::new(&erl)
@@ -876,7 +874,7 @@ fn show_failure(title: &str, result: &serde_json::Value, test: Option<&potion::T
 
 /// `potion start --watch`: runs the application, and loads each saved
 /// change into it (see `potion::watch`). A change that does not build
-/// leaves the running code as it is. A changed `config { }` block, or
+/// leaves the running code as it is. A changed `config` function, or
 /// sys.config, starts the program again in a new VM.
 #[allow(clippy::too_many_arguments)]
 fn watch(
@@ -921,7 +919,7 @@ fn watch(
         let stdin = child.stdin.take().unwrap();
         Ok((child, stdin))
     };
-    // What a restart is for: the block, and sys.config's name and text.
+    // What a restart is for: the `config` function, and sys.config's name and text.
     let settings = |p: &potion::project::Project, outputs: &[potion::CompileOutput]| {
         (potion::config_text(outputs), p.sys_config.clone(), p.sys_config.as_ref().and_then(|f| std::fs::read(f).ok()))
     };
@@ -1003,7 +1001,7 @@ fn watch(
             let why = if running.is_none() {
                 "starting the program again"
             } else if new_settings.0 != now_settings.0 {
-                "the config block changed: starting the program again (the servers' state is lost)"
+                "the `config` function changed: starting the program again (the servers' state is lost)"
             } else {
                 "sys.config changed: starting the program again (the servers' state is lost)"
             };
