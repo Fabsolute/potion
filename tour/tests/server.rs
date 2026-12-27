@@ -329,6 +329,7 @@ fn webhook_asks_for_an_update() {
         ("ping", good.clone()),
         ("push", push("Fabsolute/potion", "main", "")),
         ("push", push("someone/potion", "tour", "")),
+        ("push", push("potion-language/web", "tour", "")),
         ("push", push("Fabsolute/potion", "tour", r#","deleted":true"#)),
     ] {
         assert_eq!(send(event, &sign(&body), &body), 204, "{event} {body}");
@@ -343,6 +344,13 @@ fn webhook_asks_for_an_update() {
     assert_eq!(send("push", &sign(&long), &long), 202);
     assert_eq!(send("push", &sign(&good), &good), 202);
     assert!(s.request.exists());
+    // The addresses it is moving to.
+    for repository in ["potion-language/potion", "potion-language/tour"] {
+        std::fs::remove_file(&s.request).unwrap();
+        let moved = push(repository, "tour", "");
+        assert_eq!(send("push", &sign(&moved), &moved), 202, "{repository}");
+        assert!(s.request.exists(), "{repository}");
+    }
 }
 
 #[test]
