@@ -377,6 +377,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = sql_completions(docs, text, tdp)
                     .or_else(|| annotation_completions(text, here.as_deref(), tdp))
+                    .or_else(|| annotation_parameter_completions(text, tdp))
                     .or_else(|| in_string_text(text, tdp).then(Vec::new))
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| spread_completions(text, here.as_deref(), tdp))
@@ -3616,6 +3617,94 @@ fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey>
     r.project_key_at(line0, col)
 }
 
+/// In an annotation's arguments, a name (`room`) or `${...}` in a text:
+/// the parameters of the function under it (docs/language.md).
+fn annotation_parameter_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let line0 = tdp.position.line as usize;
+    let line = lines.get(line0)?;
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let head = before.trim_start();
+    // `@Http.get(` on this line, still open at the cursor
+    let open = head.strip_prefix('@')?.find('(')?;
+    if !head[1..1 + open].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+        return None;
+    }
+    let args = &head[open + 2..];
+    if args.matches('(').count() + args.matches('[').count() < args.matches(')').count() + args.matches(']').count() {
+        return None;
+    }
+    // In a text, only right after `${`.
+    let word_start = args.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let quotes = word_start.matches('"').count() - word_start.matches("\\\"").count();
+    if quotes % 2 == 1 && !word_start.ends_with("${") {
+        return None;
+    }
+    // The function under it: its parameter list.
+    let rest = lines[line0 + 1..].join("\n");
+    let decl = rest.split_inclusive('\n').position(|l| {
+        let l = l.trim_start();
+        let l = l.trim_start_matches(|c: char| c.is_alphabetic() || c == ' ');
+        !l.starts_with('@') && l.contains('(')
+    })?;
+    let decl_text: String = rest.split_inclusive('\n').skip(decl).collect();
+    let k = ["function ", "call ", "cast "].iter().filter_map(|kw| decl_text.find(kw).map(|i| i + kw.len())).min()?;
+    let after = &decl_text[k..];
+    let paren = after.find('(')?;
+    let mut depth = 0i32;
+    let mut params = Vec::new();
+    let mut cur = String::new();
+    for c in after[paren..].chars() {
+        match c {
+            '(' | '[' | '{' | '<' => {
+                depth += 1;
+                if depth == 1 {
+                    continue;
+                }
+            }
+            ')' | ']' | '}' | '>' if !cur.ends_with('-') => {
+                depth -= 1;
+                if depth == 0 {
+                    params.push(std::mem::take(&mut cur));
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                params.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    // (not the struct of a struct's function, which the annotation never names)
+    let earlier = lines[..line0].join("\n");
+    let receiver = |p: &String| {
+        p.split_once(':').is_some_and(|(_, ty)| {
+            let ty = ty.trim();
+            ["struct", "server", "partial struct"].iter().any(|kw| earlier.contains(&format!("{kw} {ty}(")) || earlier.contains(&format!("{kw} {ty} {{")))
+        })
+    };
+    let skip = usize::from(params.first().is_some_and(receiver));
+    let items: Vec<CompletionItem> = params
+        .iter()
+        .skip(skip)
+        .filter_map(|p| {
+            let (name, ty) = p.split_once(':')?;
+            let name = name.trim();
+            (!name.is_empty() && name != "_").then(|| CompletionItem {
+                label: name.to_string(),
+                kind: Some(CompletionItemKind::VARIABLE),
+                detail: Some(ty.split('=').next().unwrap_or(ty).trim().to_string()),
+                documentation: Some(Documentation::String("A parameter of the function under the annotation.".into())),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
+
 /// How many parameters the first list in a completion's detail has
 /// (`export (n: int, acc: int): int` has 2); `None` without one.
 fn detail_params(detail: &str) -> Option<usize> {
@@ -6521,6 +6610,25 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn annotation_parameters() {
+        let src = "struct Command(words: list<string | Param>);\n\nmodule Chat {\n    @annotation<Fn<..., string, string>>\n    export function command(text: Template): Command -> Command([]);\n}\n\nstruct Bot(name: string) {\n    @Chat.command(\"/add ${a} ${b}\")\n    export function add(bot: Bot, a: int, b: int, _: string): string -> \"that is ${a + b}\";\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let l = 8;
+        let c = src.lines().nth(l).unwrap().find("${b}").unwrap() + 2;
+        let k = r.token_at(l, c).unwrap();
+        // `${b}` is the parameter `b`
+        assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 10);
+        assert_eq!(r.symbols[r.refs[&k]].kind, resolve::SymKind::Parameter);
+        // completion in `${`: the parameters, not the struct
+        let typing = src.replace("${b}\")", "${\")");
+        let line = typing.lines().nth(l).unwrap();
+        let col = line.find("${\"").unwrap() + 2;
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, col as u32) };
+        let labels: Vec<String> = annotation_parameter_completions(&typing, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["a", "b"]);
     }
 
     #[test]

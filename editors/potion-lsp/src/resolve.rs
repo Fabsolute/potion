@@ -2577,6 +2577,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             remote.remove(&last);
             lib_calls.insert(last, ("Core".to_string(), name));
         }
+        // `@Http.get("/orders/${id}")`, `@Queue.on(["sensors", room])`: the
+        // parameters of the function under it (docs/language.md).
+        if txt(last + 1) == "(" {
+            let close = matching_close(&tokens, last + 1);
+            let params = annotated_parameters(&tokens, close + 1, &refs, &symbols);
+            for j in last + 2..close {
+                let plain = tokens[j].kind == Kind::Word && txt(j - 1) != "." && !matches!(txt(j + 1), "." | "(" | ":");
+                if let Some(&(_, sym)) = params.iter().find(|(n, _)| plain && *n == tokens[j].text) {
+                    remote.remove(&j);
+                    lib_calls.remove(&j);
+                    refs.insert(j, sym);
+                }
+            }
+        }
     }
     // A used function's name (`text(...)`, `xs |> text()`, `text` as a
     // value) and an alias's prefix (`W.Http`), where nothing nearer has it.
@@ -2866,6 +2880,45 @@ impl Resolved {
     pub fn arity_group_of(&self, s: usize) -> Option<&Vec<(usize, usize, usize)>> {
         self.arity_groups.values().find(|g| g.iter().any(|x| x.2 == s))
     }
+}
+
+/// The parameters (name, symbol) of the function declared after the
+/// annotations at `k`: past other annotations and modifiers.
+fn annotated_parameters(tokens: &[Token], mut k: usize, refs: &HashMap<usize, usize>, symbols: &[Symbol]) -> Vec<(String, usize)> {
+    let txt = |i: usize| tokens.get(i).map_or("", |t| t.text.as_str());
+    loop {
+        match txt(k) {
+            "@" => {
+                k += 2;
+                while txt(k) == "." {
+                    k += 2;
+                }
+                if txt(k) == "(" {
+                    k = matching_close(tokens, k) + 1;
+                }
+            }
+            "export" | "pure" | "inline" | "portable" | "native" | "unchecked" => k += 1,
+            "function" | "call" | "cast" => break,
+            _ => return Vec::new(),
+        }
+    }
+    let mut open = k + 2;
+    if txt(open) == "<" {
+        match closing(tokens, open) {
+            Some(c) => open = c + 1,
+            None => return Vec::new(),
+        }
+    }
+    if txt(open) != "(" {
+        return Vec::new();
+    }
+    let close = matching_close(tokens, open);
+    (open + 1..close)
+        .filter_map(|p| {
+            let &s = refs.get(&p)?;
+            (symbols[s].kind == SymKind::Parameter && symbols[s].def == p).then(|| (tokens[p].text.clone(), s))
+        })
+        .collect()
 }
 
 /// `pattern Name(` or `pattern Name<` at item level (after `{`, `}`, `;` or
