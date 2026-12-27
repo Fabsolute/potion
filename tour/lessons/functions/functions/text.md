@@ -1,6 +1,6 @@
 # Functions
 
-A function lists its parameters with their types, and then the type it returns. Every path through it must return a value.
+A function lists its parameters with their types, and then the type it returns, which the next lesson leaves out. Every path through it must return a value.
 
 A body that is only one value can be written after `->`, without `return`.
 

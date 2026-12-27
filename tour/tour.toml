@@ -23,6 +23,7 @@ title = "Functions"
 folder = "functions"
 lessons = [
     "functions",
+    "return-types",
     "named-arguments",
     "same-names",
     "clauses",

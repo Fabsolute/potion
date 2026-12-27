@@ -1,0 +1,32 @@
+module Main {
+    // float
+    export function total(price: float, cups: int) -> price * cups * 1.25;
+
+    // #open | #paid
+    export function state(left: float) -> left > 0 ? #open : #paid;
+
+    // int: the path that does not call the function tells it.
+    function factorial(n: int) -> n <= 1 ? 1 : n * factorial(n - 1);
+
+    // string
+    function receipt(price: float, paid: float) {
+        const sum = total(price, 2);
+        if (paid > sum) {
+            return "too much";
+        }
+        return "${sum} is ${state(sum - paid)}";
+    }
+
+    // Prints the receipt, and gives nothing.
+    function remind(price: float): void -> show(receipt(price, 0));
+
+    function show(text: string) {
+        IO.println(text);
+        return text;
+    }
+
+    export function main() {
+        remind(4);
+        return (total(4, 1), state(0), factorial(5), receipt(4, 10));
+    }
+}
