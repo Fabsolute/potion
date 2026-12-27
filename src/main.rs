@@ -597,7 +597,13 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             potion::codegen::atom(&p.name)
         )
     });
-    let start_app = Some(format!("{config}{}", only_app.clone().unwrap_or_default()));
+    // Where the application is not started, its settings in sys.config are
+    // not there before it is loaded.
+    let own_settings = match &project {
+        Some(p) if p.sys_config.is_some() => potion::load_app(&p.name),
+        _ => String::new(),
+    };
+    let start_app = Some(format!("{config}{}", only_app.clone().unwrap_or_else(|| own_settings.clone())));
     // `[application] sys_config`: read as the VM boots.
     let mut boot: Vec<String> = match project.as_ref().and_then(|p| p.sys_config.as_ref()) {
         Some(f) if !f.is_file() => return Err(format!("error: {} (`sys_config` in {}) is not there", f.display(), potion::project::FILE)),
@@ -635,7 +641,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let own = out_dir.join(".repl").join(std::process::id().to_string());
         let mut session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
         session.native = (options.no_nif, options.beam_fallback);
-        let start = if opts.rest.iter().any(|a| a == "--no-start") { config } else { start_app.unwrap_or_default() };
+        let start = if opts.rest.iter().any(|a| a == "--no-start") { format!("{config}{own_settings}") } else { start_app.unwrap_or_default() };
         let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, boot, start, options, session });
         let _ = std::fs::remove_dir_all(&own);
         return result;
@@ -643,7 +649,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     if cmd == "migrate" {
         // The `config` function and the Hex packages' applications, as for
         // tests; then only the database entry, which applies the schema.
-        let call = format!("{config}{}{}", potion::start_apps(&apps), potion::MIGRATE_CALL);
+        let call = format!("{config}{own_settings}{}{}", potion::start_apps(&apps), potion::MIGRATE_CALL);
         let status = Command::new(&erl)
             .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
             .arg(out_dir)
@@ -662,7 +668,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         };
     }
     if let Some(selected) = selected {
-        return run_tests(&erl, out_dir, &dep_paths, &env_vars, &boot, &config, &apps, &selected);
+        return run_tests(&erl, out_dir, &dep_paths, &env_vars, &boot, &format!("{config}{own_settings}"), &apps, &selected);
     }
     if cmd == "start" && opts.watch {
         let p = project.as_ref().unwrap();

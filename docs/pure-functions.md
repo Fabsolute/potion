@@ -89,7 +89,7 @@ module Impure {
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
 | Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
 | Lib `Json` | `decode`, `encode`, and the checks `min`, `max`, `min_length`, `max_length` | of maps, `Json`, `Date`, `DateTime` | |
-| Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
+| Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `Application`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time

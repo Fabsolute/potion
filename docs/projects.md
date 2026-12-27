@@ -244,6 +244,48 @@ config = "Settings.all"
 - Only the running project's `config` counts: a Potion package's is left out
   when another project uses it.
 
+### The program's own settings
+
+`Env` is enough for most programs. Those used to `sys.config` can keep their
+program's settings there, under the project's name, and `Application.get`
+reads them with a type:
+
+```erlang
+[{shop, [{currency, eur}, {page_size, 20}]}].
+```
+
+```potion
+struct ShopSettings(currency: #eur | #usd, page_size: int);
+
+provide {
+    ShopSettings: once Shop.load(),
+}
+
+module Shop {
+    export function load(): ShopSettings -> ShopSettings(
+        Application.get<#eur | #usd>(#shop, #currency) ?? #eur,
+        page_size: Application.get<int>(#shop, #page_size) ?? 20
+    );
+
+    export function pages(count: int, s: ShopSettings = provided): int -> count / s.page_size + 1;
+}
+```
+
+- `Application.get<T>(app, key)` gives an `Option<T>`: `#none` when the
+  setting is not there. A value that is not a `T` raises an error that names
+  the setting.
+- `T` is a type with a [JSON form](language.md#json): `string`, `int`, `bool`,
+  lists of them, `#eur | #usd`. Not a plain `atom` or a keyword list.
+- In `sys.config`, a Potion `string` is `<<"text">>`; `"text"` is a list of
+  numbers there.
+- A struct that is [provided](language.md#provided-values) `once` reads the
+  settings at the first use and keeps them; the code that uses it knows the
+  type of each. A test can provide another one.
+- In a release the file is `releases/<vsn>/sys.config`: a change there counts
+  from the next start, without building again.
+
+### Settings the VM boots with
+
 Some settings must be there as the VM boots, before any Potion code runs
 (`kernel`'s, such as `logger_level`). For these, a ready Erlang config file
 is named in potion.toml and passed to the VM with `-config`:
@@ -267,8 +309,8 @@ does not build leaves the program running; a start that fails (a missing
 `Env.require`) prints its error, and the program starts again at the next
 save (of a source file, potion.toml, sys.config or an `.env` file).
 
-The [config example](../examples/config) sets its own settings this way,
-with a sys.config for the logger.
+The [config example](../examples/config) has all of these: settings from the
+function and from sys.config, read into a struct.
 
 ## Releases
 

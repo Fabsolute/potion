@@ -2987,6 +2987,16 @@ pub fn start_apps(apps: &[String]) -> String {
         .collect()
 }
 
+/// The Erlang code that loads application `name` without starting it, so that
+/// its settings in sys.config can be read. A project without a supervisor has
+/// no `.app` file: only its name is given then.
+pub fn load_app(name: &str) -> String {
+    let name = codegen::atom(name);
+    format!(
+        "case application:load({name}) of ok -> ok; {{error, {{already_loaded, _}}}} -> ok; _ -> application:load({{application, {name}, [{{description, \"\"}}, {{vsn, \"0\"}}, {{modules, []}}, {{registered, []}}, {{applications, [kernel, stdlib]}}]}}) end, "
+    )
+}
+
 /// The Erlang code that sets what the program's `[application] config` function
 /// gives, if it has one, before anything starts (`potion run`, `start`,
 /// `test`, `repl`): it stops the VM with a message when the function fails.

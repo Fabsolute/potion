@@ -1,0 +1,20 @@
+extern module application {
+    unchecked function get_env(app: atom, key: atom): (#ok, unknown) | #undefined;
+}
+
+/// The settings of OTP applications, as Erlang and Elixir programs keep
+/// them: from `sys.config` and from the program's `config` function.
+module Application {
+    /// The setting `key` of application `app`, or `#none` when it is not
+    /// set: `Application.get<int>(#shop, #page_size) ?? 20`. A value that is
+    /// not a `T` raises. (In `sys.config`, a `string` is `<<"text">>`.)
+    export function get<T: json>(app: atom, key: atom): Option<T> {
+        return match (application.get_env(app, key)) {
+            #undefined -> #none,
+            (#ok, value) -> match (Unknown.to<T>(value)) {
+                Ok(setting) -> Ok(setting),
+                Error(why) -> raise "the setting `${key}` of `${app}`: ${why}",
+            },
+        };
+    }
+}

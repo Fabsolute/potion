@@ -36,10 +36,10 @@ Potion is young. Things that do not exist yet:
   folder dependency cannot be published, and a package's Elixir Hex
   dependencies need Mix (rebar3 alone builds only Erlang ones).
 - The `config` function sets applications' settings only: there is none per
-  environment (read `Env` in it instead), and Potion code reads
-  the settings through `extern` (`application:get_env`), with no lib
-  module yet. `bin/<name> update` brings new settings or sys.config into
-  use at the next start, not into the running system.
+  environment (read `Env` in it instead). `Application.get` reads types
+  with a JSON form only: a plain `atom` or a keyword list is read through
+  `extern` (`application:get_env`). `bin/<name> update` brings new settings
+  or sys.config into use at the next start, not into the running system.
 - A `provide` statement does not reach servers, or processes other than
   tasks (outside tests); a server opened per key (`Cart(id: _)`) cannot be
   marked `provide`, and neither can a struct with type parameters (an entry in

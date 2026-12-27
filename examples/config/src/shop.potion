@@ -1,22 +1,25 @@
-// Reads the settings that `Settings.all` gave.
-extern module application {
-    unchecked function get_env(app: atom, key: atom): Option<string | int | atom>;
-}
 extern module logger {
     unchecked function get_primary_config(): map<atom, atom>;
 }
 
+// The program's own settings, with their types. `Application.get` reads what
+// `Settings.all` and sys.config set, and raises when a value has another type.
+struct ShopSettings(currency: #eur | #usd, db_url: string, pool_size: int);
+
+provide {
+    ShopSettings: once Shop.load(),
+}
+
 module Shop {
-    export function setting(key: atom): string | int | atom {
-        return match (application.get_env(#shop, key)) {
-            Ok(value) -> value,
-            #none -> #none,
-        };
-    }
+    export function load(): ShopSettings -> ShopSettings(
+        Application.get<#eur | #usd>(#shop, #currency) ?? #usd,
+        db_url: Application.get<string>(#shop, #db_url) ?? raise "shop has no db_url",
+        pool_size: Application.get<int>(#shop, #pool_size) ?? 10
+    );
 
     // `(currency, db_url, pool_size, logger level)`.
-    export function settings(): (string | int | atom, string | int | atom, string | int | atom, atom) {
-        return (setting(#currency), setting(#db_url), setting(#pool_size), unchecked logger.get_primary_config()[#level]);
+    export function settings(s: ShopSettings = provided): (atom, string, int, atom) {
+        return (s.currency, s.db_url, s.pool_size, unchecked logger.get_primary_config()[#level]);
     }
 }
 

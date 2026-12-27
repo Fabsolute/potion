@@ -16152,11 +16152,18 @@ fn config_function() {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(
         root.join("test/settings.test.potion"),
-        "module SettingsTest {\n    test \"reads the config\" {\n        assert Shop.setting(#pool_size) == 5;\n    }\n}\n",
+        "module SettingsTest {\n    test \"reads the config\" {\n        assert Application.get<int>(#shop, #pool_size) == Ok(5);\n        assert Application.get<#eur | #usd>(#shop, #currency) == Ok(#eur);\n        assert Application.get<string>(#shop, #nothing) == #none;\n        assert Application.get<string>(#nothing, #pool_size) == #none;\n        const Error((_, why)) = try Application.get<string>(#shop, #pool_size) else { raise \"not an error\"; };\n        assert String.contains(why, \"the setting `pool_size` of `shop`: the value is not of the type asked for\");\n        provide { ShopSettings: ShopSettings(#usd, \"u\", 1) }\n        const (currency, _, _, _) = Shop.settings();\n        assert currency == #usd;\n    }\n}\n",
     )
     .unwrap();
     let (ok, out, err) = potion(&root, &["test"], &[]);
     assert!(ok && out.contains("all passed"), "{out}{err}");
+    // sys.config's settings are there in a project without a supervisor too.
+    let toml = std::fs::read_to_string(root.join("potion.toml")).unwrap();
+    std::fs::write(root.join("potion.toml"), toml.replace("supervisor = \"App\"\n", "")).unwrap();
+    let (ok, out, err) = potion(&root, &["run", "Shop", "settings"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "{eur,<<\"postgres://localhost/shop_dev\">>,5,warning}");
+    std::fs::write(root.join("potion.toml"), &toml).unwrap();
     // A missing `Env.require` stops the start with one line.
     std::fs::remove_file(root.join(".env")).unwrap();
     let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
@@ -16171,9 +16178,9 @@ fn config_function() {
     let file = root.join("src/Settings.potion");
     let example = std::fs::read_to_string(&file).unwrap();
     let write = |body: &str| std::fs::write(&file, format!("module Settings {{\n    {body}\n}}\n")).unwrap();
-    write("export function all() {\n        if (Env.get(\"NOPE\") == #none) { return {other: [a: 1], shop: [currency: #sek, db_url: \"u\", pool_size: 1]}; }\n        return {};\n    }");
+    write("export function all() {\n        if (Env.get(\"NOPE\") == #none) { return {other: [a: 1], shop: [currency: #usd, db_url: \"u\", pool_size: 1]}; }\n        return {};\n    }");
     let (_, out, err) = potion(&root, &["run", "Shop", "settings"], &[]);
-    assert_eq!(out, "{sek,<<\"u\">>,1,warning}", "{err}");
+    assert_eq!(out, "{usd,<<\"u\">>,1,warning}", "{err}");
     // What potion.toml names is an exported function that gives settings.
     for (body, message) in [
         ("export function some() -> {shop: [a: 1]};", "`Settings` has no function `all`, which `config` in potion.toml names"),
