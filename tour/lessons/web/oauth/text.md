@@ -1,4 +1,4 @@
-# Login with other services
+# OAuth: login with Google or GitHub
 
 `Google.login(...)` and `GitHub.login(...)` give an `OAuth`: a login at another service. Any service that speaks OAuth 2 is one more `OAuth` of your own, like Acme here.
 
