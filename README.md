@@ -30,10 +30,13 @@ is needed for Hex dependencies and for `.ex` files in a project. On macOS:
 
 ```bash
 brew install rust erlang elixir
-cargo build --release
+git clone https://github.com/potion-language/potion
+cd potion
+cargo install --path .
 ```
 
-The compiler is `target/release/potion`; put it on your `PATH`.
+This puts the compiler, `potion`, into `~/.cargo/bin`, which Rust's installer
+adds to your `PATH`. (With Homebrew's Rust, add it yourself.)
 
 ## Quick start
 
