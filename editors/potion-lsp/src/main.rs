@@ -23,7 +23,7 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentHighlightRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
-    HoverRequest, References, Rename, Request as _,
+    HoverRequest, InlayHintRequest, References, Rename, Request as _,
 };
 use lsp_types::*;
 
@@ -52,6 +52,9 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         // Potion has no declarations apart from definitions: "Go to
         // Declaration" goes to the same place.
         declaration_provider: Some(DeclarationCapability::Simple(true)),
+        // `function total(order: Order): float`: the return type the
+        // compiler found, after `)`, where none is written.
+        inlay_hint_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Left(true)),
@@ -378,6 +381,13 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .get(&p.text_document.uri.to_string())
                     .and_then(|text| format_edits(text));
                 serde_json::to_value(edits).unwrap()
+            })
+        }
+        InlayHintRequest::METHOD => {
+            serde_json::from_value::<InlayHintParams>(req.params).ok().map(|p| {
+                let text = docs.get(&p.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
+                let path = uri_to_path(&p.text_document.uri);
+                serde_json::to_value(inlay_hints(path.as_deref(), text, p.range)).unwrap()
             })
         }
         DocumentSymbolRequest::METHOD => {
@@ -1007,6 +1017,109 @@ fn arity_uses(module: &potion::ast::Module) -> Vec<ArityUse> {
     out.sort_by_key(|u| (u.file, u.line, u.col));
     out.dedup();
     out
+}
+
+/// Functions whose return type is left out, as the compiler found it: the
+/// token of each one's name, the `)` closing its parameters, and the type.
+/// (`void` is left out: nothing to show.)
+fn found_returns(path: Option<&Path>, text: &str, tokens: &[potion_fmt::Token]) -> Vec<(usize, usize, String)> {
+    fn walk(m: &potion::ast::Module, out: &mut Vec<(usize, String, String)>) {
+        for f in &m.functions {
+            // (typed clauses: each definition, `twice@1@2`, not all of them)
+            if f.found && f.ret != potion::ast::Type::Void && f.span.file == 0 && f.clauses != potion::ast::Clauses::Typed {
+                let name = potion::arity::plain(&f.name);
+                let name = name.split('@').next().unwrap_or_default().to_string();
+                out.push((f.span.line, name, f.ret.to_string()));
+            }
+        }
+        for s in &m.structs {
+            walk(s, out);
+        }
+    }
+    // Every function of the file is written with its type, or none is left out.
+    if !tokens.windows(2).any(|w| w[0].text == ")" && matches!(w[1].text.as_str(), "->" | "{" | "receives")) {
+        return Vec::new();
+    }
+    let Ok(module) = checked_module(path, text) else { return Vec::new() };
+    let mut found = Vec::new();
+    walk(&module, &mut found);
+    let mut out = Vec::new();
+    for (line, name, ty) in found {
+        let Some(k) = (1..tokens.len()).find(|&k| {
+            tokens[k].line >= line && tokens[k].text == name && matches!(tokens[k - 1].text.as_str(), "function" | "call" | "cast")
+        }) else {
+            continue;
+        };
+        // past `<T>` to the parameters
+        let mut open = k + 1;
+        if tokens.get(open).is_some_and(|t| t.text == "<") {
+            let mut d = 0i32;
+            while open < tokens.len() {
+                match tokens[open].text.as_str() {
+                    "<" => d += 1,
+                    ">" => d -= 1,
+                    ">>" => d -= 2,
+                    _ => {}
+                }
+                open += 1;
+                if d <= 0 {
+                    break;
+                }
+            }
+        }
+        if tokens.get(open).is_none_or(|t| t.text != "(") {
+            continue;
+        }
+        let close = resolve::matching_close(tokens, open);
+        if close < tokens.len() && !out.iter().any(|(n, _, _)| *n == k) {
+            out.push((k, close, ty));
+        }
+    }
+    out
+}
+
+/// The return types found for functions that leave them out, in `range`:
+/// `: float` after the `)` of `function total(order: Order)`.
+fn inlay_hints(path: Option<&Path>, text: &str, range: Range) -> Vec<InlayHint> {
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (_, close, ty) in found_returns(path, text, &tokens) {
+        let end = token_range(text, &tokens[close]).end;
+        if end.line < range.start.line || end.line > range.end.line {
+            continue;
+        }
+        out.push(InlayHint {
+            position: end,
+            label: InlayHintLabel::String(format!(": {ty}")),
+            kind: Some(InlayHintKind::TYPE),
+            text_edits: Some(vec![TextEdit { range: Range::new(end, end), new_text: format!(": {ty}") }]),
+            tooltip: Some(InlayHintTooltip::String("The return type the compiler found".into())),
+            padding_left: None,
+            padding_right: None,
+            data: None,
+        });
+    }
+    out
+}
+
+/// `export function total(order: Order)` → `export function total(order:
+/// Order): float`, for a function whose return type was found.
+fn with_found_return(shown: String, path: Option<&Path>, text: &str, r: &resolve::Resolved, def: usize) -> String {
+    let Some((_, _, ty)) = found_returns(path, text, &r.tokens).into_iter().find(|(k, _, _)| *k == def) else {
+        return shown;
+    };
+    let (first, rest) = shown.split_once('\n').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((shown.clone(), None));
+    let at = match first.find(" receives ") {
+        Some(at) => at,
+        None if first.ends_with(')') => first.len(),
+        None => return shown,
+    };
+    let mut first = first;
+    first.insert_str(at, &format!(": {ty}"));
+    match rest {
+        Some(rest) => format!("{first}\n{rest}"),
+        None => first,
+    }
 }
 
 fn binding_type<'a>(
@@ -4275,6 +4388,9 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         // Declared in another file, or in lib.
         let (target_path, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
         let mut shown = extern_call_shown(&r, tok, &target_text, &tr, sym, item_hover(&target_text, &tr, sym)?);
+        if tr.symbols[sym].kind == resolve::SymKind::Function {
+            shown = with_found_return(shown, Some(&target_path), &target_text, &tr, tr.symbols[sym].def);
+        }
         shown = const_shown(shown, Some(&target_path), &target_text, &tr, sym);
         shown = pure_fn_note(shown, Some(&target_path), &target_text, &tr, sym);
         // `Task.await(t)`: the type parameters, from the arguments' types.
@@ -4332,7 +4448,7 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
             let mut shown = Vec::new();
             for &d in &chosen {
                 r.symbols[sym_id].def = d;
-                shown.push(item_hover(text, &r, sym_id)?);
+                shown.push(with_found_return(item_hover(text, &r, sym_id)?, path, text, &r, d));
             }
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
@@ -4341,6 +4457,10 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         resolve::SymKind::Field => {
             let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
             instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
+        }
+        resolve::SymKind::Function => {
+            let shown = with_found_return(item_hover(text, &r, sym_id)?, path, text, &r, sym.def);
+            pure_fn_note(extern_call_shown(&r, tok, text, &r, sym_id, shown) + &doc_comment(text, &r, sym_id), path, text, &r, sym_id)
         }
         _ => pure_fn_note(extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id), path, text, &r, sym_id),
     };
@@ -6699,6 +6819,26 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn found_return_types() {
+        let src = std::fs::read_to_string("../../examples/ReturnTypes.potion").unwrap();
+        let hints = inlay_hints(None, &src, Range::new(Position::new(0, 0), Position::new(1000, 0)));
+        let shown = |line: &str| -> Vec<String> {
+            let l = src.lines().position(|t| t.contains(line)).unwrap() as u32;
+            hints.iter().filter(|h| h.position.line == l).map(|h| match &h.label {
+                InlayHintLabel::String(s) => s.clone(),
+                _ => String::new(),
+            }).collect()
+        };
+        assert_eq!(shown("function total"), [": float"]);
+        assert_eq!(shown("function twice(text"), [": string"]);
+        assert_eq!(shown("function half"), [": float"]);
+        assert!(shown("function log").is_empty() && shown("function count").is_empty());
+        let l = src.lines().position(|t| t.contains("function state")).unwrap();
+        let c = src.lines().nth(l).unwrap().find("state").unwrap();
+        assert_eq!(hover_text(&src, l, c).as_deref(), Some("export function state(order: Order): #open | #paid"));
     }
 
     #[test]
