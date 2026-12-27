@@ -7,6 +7,8 @@ Erlang and Elixir virtual machine. The compiler is written in Rust. Pure
 functions can also be compiled to native code (Rust NIFs), and Potion code
 calls, and is called by, Erlang and Elixir.
 
+Try it in the browser, with nothing to install: [the language tour](https://tour.potion-lang.org).
+
 ```potion
 module Greeter {
     export function add(x: int, y: int): int {
@@ -75,7 +77,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [How the compiler works](docs/internals.md)
 - [Known limitations](docs/limitations.md)
 - [Editor support](editors/README.md): the formatter and the language server; for Zed, [zed-potion](https://github.com/potion-language/zed-potion)
-- [The language tour](https://github.com/potion-language/tour): a website with lessons whose programs can be changed and run
+- [The language tour](https://tour.potion-lang.org): lessons in the browser, with programs that can be changed and run
 - [lib/](lib): the built-in modules (`Core` types, `List`, `Map`, `String`, `Int`, `Float`, `Atom`, `Option`), Potion source compiled into `potion`
 
 ## Other repositories
