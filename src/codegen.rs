@@ -1688,6 +1688,8 @@ fn server_module(module: &Module) -> Module {
                 let recv = typed(ExprKind::Var("server@".into()), params[0].ty.clone());
                 let call = typed(ExprKind::ServerCall(Box::new(recv), m.name.clone(), f.name.clone(), args, timeout), ret.clone());
                 clients.push(Function {
+                    infer: false,
+                    found: false,
                     visibility: Visibility::Export,
                     pure: false,
                     portable: false,

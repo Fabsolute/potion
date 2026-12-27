@@ -1,0 +1,70 @@
+// A function's return type may be left out: what it returns tells it.
+// Run: potion run examples/ReturnTypes.potion demo
+
+struct Order(id: int, price: float, paid: bool) {
+    // float
+    export function total(order: Order) -> order.price * 1.25;
+
+    // #open | #paid
+    export function state(order: Order) -> order.paid ? #paid : #open;
+
+    // Order
+    export function pay(order: Order) -> {...order, paid: true};
+}
+
+module ReturnTypes {
+    // Each definition has its own: int, and string.
+    export function twice(n: int) -> n * 2;
+    export function twice(text: string) -> "${text}${text}";
+
+    // int: the path that does not call the function tells it.
+    export function factorial(n: int) -> n <= 1 ? 1 : n * factorial(n - 1);
+
+    // bool, for both.
+    function even(n: int) -> n == 0 ? true : odd(n - 1);
+    function odd(n: int) -> n == 0 ? false : even(n - 1);
+
+    // (#ok, int) | #none: `?` returns the #none of `Int.parse`.
+    export function doubled(text: string) {
+        const n = Int.parse(text)?;
+        return Ok(n * 2);
+    }
+
+    // float: an int and a float.
+    export function half(n: int) {
+        if (n == 0) {
+            return 0;
+        }
+        return n * 0.5;
+    }
+
+    // Option<T>
+    function second<T>(xs: list<T>) -> List.nth(xs, 1);
+
+    // int64, compiled to Rust.
+    pure function square(n: int64) -> n * n;
+
+    // No value: void.
+    function log(text: string) {
+        IO.println(text);
+    }
+
+    // `: void` drops the value of a function that has one.
+    function count(n: int): void -> factorial(n);
+
+    export function demo() {
+        const order = Order(1, price: 80, paid: false);
+        log("order ${order.id} is ${order.state()}, then ${order.pay().state()}");
+        count(3);
+        return (
+            order.total(),
+            (twice(4), twice("ha")),
+            factorial(5),
+            (even(7), odd(7)),
+            (doubled("21"), doubled("tea")),
+            half(3),
+            second(["a", "b"]),
+            square(12),
+        );
+    }
+}

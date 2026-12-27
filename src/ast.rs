@@ -1295,6 +1295,11 @@ pub struct Function {
     pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub ret: Type,
+    /// No return type is written and the body returns a value: the type
+    /// checker finds it (`ret` is `void` until then, see `typecheck::settle`).
+    pub infer: bool,
+    /// `ret` was found, not written (an editor shows it).
+    pub found: bool,
     /// `receives T`: the messages the function's process takes; it may use
     /// `receive` and `self()`.
     pub receives: Option<Type>,
@@ -2535,10 +2540,10 @@ impl Stmt {
         }
     }
 
-    /// The nested blocks of an `if` or a `let ... else`, and of `match` arms
-    /// in the statement's expressions.
-    pub fn blocks(&self) -> Vec<&[Stmt]> {
-        let own: Vec<&[Stmt]> = match self {
+    /// The nested blocks of the statement itself, without those in its
+    /// expressions.
+    pub fn own_blocks(&self) -> Vec<&[Stmt]> {
+        match self {
             Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => {
                 std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect()
             }
@@ -2546,8 +2551,13 @@ impl Stmt {
             Stmt::While { body, init, step, .. } => vec![init.as_slice(), body.as_slice(), step.as_slice()],
             Stmt::Defer { body, .. } => vec![body.as_slice()],
             _ => vec![],
-        };
-        let mut out = own;
+        }
+    }
+
+    /// The nested blocks of an `if` or a `let ... else`, and of `match` arms
+    /// in the statement's expressions.
+    pub fn blocks(&self) -> Vec<&[Stmt]> {
+        let mut out = self.own_blocks();
         for e in self.exprs() {
             expr_blocks(e, &mut out);
         }

@@ -726,11 +726,25 @@ pub fn check_fn_arguments(d: &TypeDecl, args: &[Type]) -> std::result::Result<()
     Ok(())
 }
 
+/// Whether a function's body has a `return value;` of its own (not of a
+/// lambda or a `spawn` block in it).
+fn returns_value(body: &[Stmt]) -> bool {
+    fn in_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) => false,
+            _ => e.blocks().into_iter().any(returns_value) || e.children().into_iter().any(in_expr),
+        }
+    }
+    body.iter().any(|s| {
+        matches!(s, Stmt::Return { value: Some(_), .. }) || s.exprs().into_iter().any(in_expr) || s.own_blocks().into_iter().any(returns_value)
+    })
+}
+
 /// `-> value;` as a body: `return value;`, or the value as a statement in a
-/// `void` function (and for `raise`).
-fn arrow_stmt(value: Expr, ret: &Type) -> Stmt {
+/// function that `gives` none (and for `raise`).
+fn arrow_stmt(value: Expr, gives: bool) -> Stmt {
     let span = value.span;
-    if *ret == Type::Void || matches!(value.kind, ExprKind::Raise(_)) {
+    if !gives || matches!(value.kind, ExprKind::Raise(_)) {
         Stmt::Expr { expr: value, span }
     } else {
         Stmt::Return { value: Some(value), span }
@@ -1856,6 +1870,8 @@ impl Parser {
         }
         self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` in `config`"))?;
         let apply = Function {
+            infer: false,
+            found: false,
             visibility: Visibility::Export,
             pure: false,
             portable: false,
@@ -2028,6 +2044,8 @@ impl Parser {
                 // Only for its type, resolved with the module's: see
                 // `resolve::qualified_types`, which drops it.
                 functions.push(Function {
+                    infer: false,
+                    found: false,
                     bounds: Vec::new(),
                     visibility: Visibility::Private,
                     pure: false,
@@ -2118,6 +2136,8 @@ impl Parser {
             // The child's initial state, built each time it starts, in the
             // copy whose registered names start with `prefix@`.
             functions.push(Function {
+                infer: false,
+                found: false,
                 bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
@@ -2265,6 +2285,8 @@ impl Parser {
                 let body = self.block()?;
                 let function = format!("test@{}.{}.{}", tspan.file, tspan.line, tspan.col);
                 functions.push(Function {
+                    infer: false,
+                    found: false,
                     bounds: Vec::new(),
                     visibility: Visibility::Private,
                     pure: false,
@@ -2538,6 +2560,8 @@ impl Parser {
             let name = Migration::function_name(&from, &to, up, &field);
             list.push((field, name.clone()));
             functions.push(Function {
+                infer: false,
+                found: false,
                 bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
@@ -3052,8 +3076,13 @@ impl Parser {
                 return Err(CompileError::new(format!("{what} has no parameter defaults: the runtime calls it with every argument"), p.span));
             }
         }
-        // No return type means `void`.
-        let ret = if self.eat(&Tok::Colon) { self.ty_before_arrow(true)? } else { Type::Void };
+        // Without a return type, what the body returns tells it. A server's
+        // handlers and an interface's functions are a contract: they write
+        // it, and `void` is left out.
+        let written = self.eat(&Tok::Colon);
+        let ret = if written { self.ty_before_arrow(true)? } else { Type::Void };
+        let mut infer = !written && !native && handler.is_none() && !self.in_interface && !(self.in_server && matches!(name.as_str(), "init" | "terminate"));
+        let gives = infer || ret != Type::Void;
         // `call reload(...): (int, Cache) timeout 30000`: `timeout` is contextual.
         if self.word("timeout") && matches!(self.tok_at(1), Some(Tok::Int(_))) {
             let tspan = self.advance().span;
@@ -3107,14 +3136,15 @@ impl Parser {
             // A signature: the clauses follow.
             let semi = self.advance().span;
             clauses = Clauses::Signature;
-            self.clauses(&name, handler.as_ref(), &with_patterns, &ret, span, semi)?
+            self.clauses(&name, handler.as_ref(), &with_patterns, gives, span, semi)?
         } else if *self.peek() == Tok::Arrow {
             self.advance();
             let value = self.arrow_value()?;
-            vec![arrow_stmt(value, &ret)]
+            vec![arrow_stmt(value, gives)]
         } else {
             self.block()?
         };
+        infer = infer && returns_value(&body);
         self.numbers.clear();
         let mut params = Vec::new();
         let mut taking_apart = Vec::new();
@@ -3161,7 +3191,7 @@ impl Parser {
             }
             in_stmts(&mut body, &bounded);
         }
-        let mut f = Function { visibility, pure, portable, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };
+        let mut f = Function { visibility, pure, portable, native, inline, name, type_params, bounds, params, ret, infer, found: false, receives, handler, clauses, body, span };
         // `function label(n: int): string -> ...;` and another `label` right
         // after it: typed clauses.
         if clauses == Clauses::None && !native && !self.required && !self.in_typed && self.typed_clause_ahead(&f.name, f.handler.as_ref(), f.params.len()) {
@@ -3269,7 +3299,7 @@ impl Parser {
     /// { ... };` (a `match` statement in a `void` function), one arm per
     /// clause, with one pattern per parameter (the pattern itself when there
     /// is one parameter).
-    fn clauses(&mut self, name: &str, handler: Option<&Handler>, params: &[(Param, Option<Pattern>)], ret: &Type, span: Span, semi: Span) -> Result<Vec<Stmt>> {
+    fn clauses(&mut self, name: &str, handler: Option<&Handler>, params: &[(Param, Option<Pattern>)], gives: bool, span: Span, semi: Span) -> Result<Vec<Stmt>> {
         let kind = match handler {
             None => "function",
             Some(Handler::Call { .. }) => "call",
@@ -3362,7 +3392,7 @@ impl Parser {
             };
             let body = if self.eat(&Tok::Arrow) {
                 let value = self.arrow_value()?;
-                ArmBody::Block(vec![arrow_stmt(value, ret)])
+                ArmBody::Block(vec![arrow_stmt(value, gives)])
             } else if *self.peek() == Tok::LBrace {
                 ArmBody::Block(self.block()?)
             } else {
@@ -3380,7 +3410,7 @@ impl Parser {
             _ => Expr::new(ExprKind::Tuple(params.iter().enumerate().map(|(i, (p, _))| var(i, p)).collect()), span),
         };
         let m = Expr::new(ExprKind::Match(Box::new(value), arms), span);
-        Ok(vec![if *ret == Type::Void { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }])
+        Ok(vec![if gives { Stmt::Return { value: Some(m), span } } else { Stmt::Expr { expr: m, span } }])
     }
 
     /// Typed clauses without a signature: `first` and the definitions of
@@ -3490,15 +3520,16 @@ impl Parser {
             let pattern = if patterns.len() == 1 { patterns.pop().unwrap() } else { Pattern::Tuple(patterns, d.span) };
             let given = |(i, p): (usize, &Param)| Expr::new(ExprKind::Var(if i < told { "arg@1".into() } else { p.name.clone() }), p.span);
             let call = Expr::new(ExprKind::Call(helper.clone(), d.params.iter().enumerate().map(given).collect()), d.span);
-            arms.push(MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Block(vec![arrow_stmt(call, &d.ret)]), span: d.span });
+            arms.push(MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Block(vec![arrow_stmt(call, d.infer || d.ret != Type::Void)]), span: d.span });
         }
         let value = match n - told {
             1 => Expr::new(ExprKind::Var(format!("arg@{n}")), span),
             _ => Expr::new(ExprKind::Tuple((told + 1..=n).map(|i| Expr::new(ExprKind::Var(format!("arg@{i}")), span)).collect()), span),
         };
         let m = Expr::new(ExprKind::Match(Box::new(value), arms), span);
-        let body = vec![if ret == Type::Void { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }];
-        let main = Function { params, body, clauses: Clauses::Typed, ret, ..defs[0].clone() };
+        let infer = defs.iter().any(|d| d.infer);
+        let body = vec![if ret == Type::Void && !infer { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }];
+        let main = Function { params, body, clauses: Clauses::Typed, ret, infer, ..defs[0].clone() };
         for (i, d) in defs.into_iter().enumerate() {
             self.extra.push(Function { name: crate::arity::typed_clause(&name, n, i + 1), visibility: Visibility::Private, inline: true, handler: None, ..d });
         }

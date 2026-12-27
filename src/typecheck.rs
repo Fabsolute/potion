@@ -190,6 +190,8 @@ pub type Interfaces = HashMap<String, Interface>;
 fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
     let span = module.span;
     Function {
+        infer: false,
+        found: false,
         bounds: Vec::new(),
         visibility: Visibility::Export,
         pure: false,
@@ -495,7 +497,7 @@ pub fn interface(module: &Module) -> Interface {
         let sig = Sig {
             type_params: f.type_params.clone(),
             params: shown.iter().map(|p| p.ty.clone()).collect(),
-            ret: f.ret.clone(),
+            ret: seen_return(module, f),
             // A portable lib function can be called from a pure function.
             pure: f.pure || f.portable,
             exported: f.visibility == Visibility::Export,
@@ -511,7 +513,7 @@ pub fn interface(module: &Module) -> Interface {
             overloads: if f.clauses == Clauses::Typed {
                 (1..)
                     .map_while(|i| module.functions.iter().find(|g| g.name == crate::arity::typed_clause(&f.name, f.params.len(), i)))
-                    .map(|g| (g.params.iter().map(|p| p.ty.clone()).collect(), g.ret.clone()))
+                    .map(|g| (g.params.iter().map(|p| p.ty.clone()).collect(), seen_return(module, g)))
                     .collect()
             } else {
                 Vec::new()
@@ -1396,7 +1398,14 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             let name = crate::arity::plain(key);
             let takes = sig.takes();
             let theirs: Vec<String> = sig.type_params[iparams.len() + 1..].to_vec();
-            let written = module.functions.iter().find(|f| crate::arity::plain(&f.name) == name && crate::arity::overlap(crate::arity::range(f), takes).is_some());
+            // Without a return type: the interface's.
+            let at = module.functions.iter().position(|f| crate::arity::plain(&f.name) == name && crate::arity::overlap(crate::arity::range(f), takes).is_some());
+            if let Some(k) = at.filter(|k| module.functions[*k].infer && !module.server) {
+                let own = module.functions[k].type_params[module.functions[k].type_params.len().saturating_sub(theirs.len())..].to_vec();
+                let ret = sig.ret.subst(&subst_of(&own, &theirs)).map_err(|m| CompileError::new(m, span))?;
+                settle(&mut module.functions[k], ret);
+            }
+            let written = at.map(|k| &module.functions[k]);
             // A struct's function also names the struct's type parameters
             // (`items<A>(p: Page<A>)`): the interface function's own come last.
             let own: Vec<String> = written
@@ -1619,7 +1628,10 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let outer = RECEIVES.with(|r| r.replace(receives));
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
+    let unknown = |i: &Interface| i.values().any(|s| pending_in(&s.ret).is_some());
+    let outer_unknown = UNKNOWN_RETURNS.with(|u| u.replace(module.functions.iter().any(|f| f.infer) || others.values().any(unknown)));
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
+    UNKNOWN_RETURNS.with(|u| u.set(outer_unknown));
     let fn_uses = FN_USES.with(|u| u.replace(outer_uses));
     for u in module.uses.iter_mut() {
         if let Some((_, alias)) = &u.function {
@@ -1663,6 +1675,38 @@ fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
     out
 }
 
+/// A module's own structs stay inside it: not in an exported signature.
+fn private_struct_leaks(module: &Module) -> Result<()> {
+    if module.fields.is_some() {
+        return Ok(());
+    }
+    let private = |t: &Type| {
+        let mut names = Vec::new();
+        struct_names(t, &mut names);
+        names.into_iter().find(|n| module.private_structs.iter().any(|s| format!("{}.{s}", module.name) == *n))
+    };
+    let err = |n: String, what: &str, span: Span| {
+        let short = n.rsplit('.').next().unwrap_or(&n).to_string();
+        Err(CompileError::new(
+            format!("struct `{short}` is private to module `{}`, so {what} cannot use it (declare the struct outside the module to share it)", module.name),
+            span,
+        ))
+    };
+    for f in module.functions.iter().filter(|f| f.visibility == Visibility::Export) {
+        for t in f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).chain(f.receives.iter()) {
+            if let Some(n) = private(t) {
+                return err(n, &format!("exported function `{}`", f.name), f.span);
+            }
+        }
+    }
+    for d in module.types.iter().filter(|d| d.export) {
+        if let Some(n) = private(&d.ty) {
+            return err(n, &format!("exported type `{}`", d.name), d.span);
+        }
+    }
+    Ok(())
+}
+
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
@@ -1696,40 +1740,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
     }
-    // A module's own structs stay inside it: not in an exported signature.
-    if module.fields.is_none() {
-        let private = |t: &Type| {
-            let mut names = Vec::new();
-            struct_names(t, &mut names);
-            names.into_iter().find(|n| module.private_structs.iter().any(|s| format!("{}.{s}", module.name) == *n))
-        };
-        let err = |n: String, what: &str, span: Span| {
-            let short = n.rsplit('.').next().unwrap_or(&n).to_string();
-            Err(CompileError::new(
-                format!("struct `{short}` is private to module `{}`, so {what} cannot use it (declare the struct outside the module to share it)", module.name),
-                span,
-            ))
-        };
-        for f in module.functions.iter().filter(|f| f.visibility == Visibility::Export) {
-            for t in f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).chain(f.receives.iter()) {
-                if let Some(n) = private(t) {
-                    return err(n, &format!("exported function `{}`", f.name), f.span);
-                }
-            }
-        }
-        for d in module.types.iter().filter(|d| d.export) {
-            if let Some(n) = private(&d.ty) {
-                return err(n, &format!("exported type `{}`", d.name), d.span);
-            }
-        }
-    }
+    private_struct_leaks(module)?;
     if module.interface.is_some() {
         return check_interface(module, others);
     }
     let copied = implement(module, others)?;
     let server_self = check_server(module)?;
     check_extern_server(module)?;
-    let sigs = interface(module);
+    let mut sigs = interface(module);
     let mut all = add_externs(module, others)?;
     default_sigs(&mut all);
     let others = &all;
@@ -1905,6 +1923,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 return Err(CompileError::new(format!("a default is a constant ({CONSTANT_KINDS})"), d.span));
             }
         }
+    }
+    if infer_returns(module, &mut sigs, others, &server_self)? {
+        private_struct_leaks(module)?;
+    }
+    if INFER_ONLY.with(|o| o.get()) {
+        return Ok(());
     }
     check_consts(module, &sigs, others)?;
     let table = check_annotations(module, &sigs, others)?;
@@ -2302,6 +2326,12 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
             if !ok {
                 return Err(CompileError::new(format!("`@annotation<{}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)", a.type_args[0]), a.span));
+            }
+            // (Keys are computed before return types are found.)
+            if let AnnotationTarget::Function(name) = &a.target {
+                if let Some(g) = module.functions.iter().find(|g| g.name == *name && g.found && crate::consts::is_key(&g.ret)) {
+                    return Err(CompileError::new(format!("an annotation that gives a `Json.Key` says so: write `: Json.Key` after the parameters of `{}`", written_name(g)), g.span));
+                }
             }
         } else if !a.type_args.is_empty() {
             return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
@@ -3821,7 +3851,8 @@ struct FnCtx<'a> {
     /// Inside a `for` head, or the value of `[for ...]` or `{for ...}`
     /// (how deep), where `?` cannot be.
     in_for: std::cell::Cell<u32>,
-    /// While inferring a lambda's return type: the types its `return`s give.
+    /// While finding a lambda's or a function's return type: the types its
+    /// `return`s give.
     infer: Option<std::cell::RefCell<Vec<Type>>>,
     /// The types of the values piped into the calls being checked (`_`).
     pipe: std::cell::RefCell<Vec<Type>>,
@@ -3834,6 +3865,449 @@ struct FnCtx<'a> {
     /// `first<int>(xs)`: the place of the call and its type arguments,
     /// until the call takes them.
     explicit: std::cell::RefCell<Option<(Span, Vec<Type>)>>,
+}
+
+/// The start of the name of the type that stands for a return type not
+/// known yet, and of the (internal) error for a value of it: the function's
+/// name follows, with its module for another module's.
+const PENDING: &str = "\u{1}pending ";
+
+/// More looks at functions that call themselves than this change nothing
+/// but the size of the type.
+const MAX_ROUNDS: u32 = 5;
+
+thread_local! {
+    /// Some function's return type is not known in the check that runs.
+    static UNKNOWN_RETURNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Only return types are looked for ([`find_returns`]).
+    static INFER_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// In [`body_type`].
+    static INFERRING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The functions of unknown return type the body looked at calls.
+    static PENDING_HIT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The type that stands for `name`'s return type while it is not known.
+fn pending_type(name: &str) -> Type {
+    Type::Named(format!("{PENDING}{name}"), Vec::new())
+}
+
+/// The function whose unknown return type `t` holds, if any.
+fn pending_in(t: &Type) -> Option<String> {
+    let mut names = Vec::new();
+    named_in(t, &mut names);
+    names.into_iter().find_map(|n| n.strip_prefix(PENDING).map(str::to_string))
+}
+
+/// `f`'s return type as its callers see it: a stand-in until it is known.
+fn seen_return(module: &Module, f: &Function) -> Type {
+    if f.infer {
+        pending_type(&format!("{}.{}", module.name, f.name))
+    } else {
+        f.ret.clone()
+    }
+}
+
+/// Runs `f`, a check that is not the real one: what it would tell editors
+/// and warn about is dropped.
+fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    let bindings = BINDINGS.with(|b| b.take());
+    let picks = PICKS.with(|p| p.take());
+    let narrowed = NARROWED.with(|n| n.take());
+    let deprecated = DEPRECATED_CALLS.with(|d| d.borrow().clone());
+    let r = f();
+    BINDINGS.with(|b| b.replace(bindings));
+    PICKS.with(|p| p.replace(picks));
+    NARROWED.with(|n| n.replace(narrowed));
+    DEPRECATED_CALLS.with(|d| d.replace(deprecated));
+    r
+}
+
+/// `return c ? a : b;` and `return match ...;` as statements, so that each
+/// side tells its type on its own.
+fn split_returns(body: &mut [Stmt]) {
+    fn in_expr(e: &mut Expr) {
+        if !matches!(e.kind, ExprKind::Lambda(_) | ExprKind::SpawnBlock(..)) {
+            e.blocks_mut().into_iter().for_each(|b| split_returns(b));
+            e.children_mut().into_iter().for_each(in_expr);
+        }
+    }
+    let give = |e: &Expr| vec![Stmt::Return { value: Some(e.clone()), span: e.span }];
+    for s in body.iter_mut() {
+        if let Stmt::Return { value: Some(v), span } = s {
+            let span = *span;
+            let split = match &mut v.kind {
+                ExprKind::Raise(_) => Some(Stmt::Expr { expr: v.clone(), span }),
+                ExprKind::Cond(c, a, b) => Some(Stmt::If { cond: (**c).clone(), then_body: give(a), else_body: Some(give(b)), fill: false, span }),
+                ExprKind::Match(_, arms) => {
+                    for arm in arms.iter_mut() {
+                        if let ArmBody::Expr(e) = &arm.body {
+                            arm.body = ArmBody::Block(give(e));
+                        }
+                    }
+                    Some(Stmt::Expr { expr: v.clone(), span })
+                }
+                _ => None,
+            };
+            if let Some(split) = split {
+                *s = split;
+            }
+        }
+        s.exprs_mut().into_iter().for_each(in_expr);
+        s.own_blocks_mut().into_iter().for_each(|b| split_returns(b));
+    }
+}
+
+/// `-> log(x);` turned out to give nothing: a statement, not a `return`.
+fn unreturn(body: &mut [Stmt]) {
+    let Some(s) = body.last_mut() else { return };
+    if let Stmt::Return { value: Some(v), span } = s {
+        if let ExprKind::Match(_, arms) = &mut v.kind {
+            for a in arms.iter_mut() {
+                if let ArmBody::Block(b) = &mut a.body {
+                    unreturn(b);
+                }
+            }
+        }
+        *s = Stmt::Expr { expr: v.clone(), span: *span };
+    }
+}
+
+/// `f` returns `t`, found from its body (or the interface it implements).
+fn settle(f: &mut Function, t: Type) {
+    if t == Type::Void {
+        unreturn(&mut f.body);
+    }
+    f.ret = t;
+    f.infer = false;
+    f.found = true;
+}
+
+/// Finds the return types of `module` that are not written and that can be
+/// told from what is known of the other modules; whether it found any. (A
+/// type that needs another module's function is found once that one's is.)
+pub fn find_returns(module: &mut Module, others: &Interfaces) -> Result<bool> {
+    let mut copy = module.clone();
+    let outer = INFER_ONLY.with(|o| o.replace(true));
+    let result = quietly(|| check_with(&mut copy, others));
+    INFER_ONLY.with(|o| o.set(outer));
+    result?;
+    let mut any = false;
+    for f in module.functions.iter_mut().filter(|f| f.infer) {
+        if let Some(g) = copy.functions.iter().find(|g| g.name == f.name && !g.infer) {
+            settle(f, g.ret.clone());
+            any = true;
+        }
+    }
+    Ok(any)
+}
+
+/// Whether another module may need a return type of `module` that is not
+/// written.
+pub fn has_open_returns(module: &Module) -> bool {
+    module.functions.iter().any(|f| f.infer && f.visibility == Visibility::Export)
+}
+
+/// The name of `f` as written: of a typed definition, without its number.
+fn written_name(f: &Function) -> &str {
+    crate::arity::plain(&f.name).split('@').next().unwrap_or_default()
+}
+
+/// Sets what callers see `f` return, in the module's own signatures.
+fn set_return(sigs: &mut Interface, f: &Function, t: &Type) {
+    if let Some(s) = sigs.get_mut(&f.name) {
+        s.ret = t.clone();
+    }
+    // One of several typed definitions: also on the function they make.
+    for (name, s) in sigs.iter_mut() {
+        let params = s.params.len();
+        for (i, o) in s.overloads.iter_mut().enumerate() {
+            if crate::arity::typed_clause(name, params, i + 1) == f.name {
+                o.1 = t.clone();
+            }
+        }
+    }
+}
+
+/// What one look at a function's body tells.
+struct Look {
+    /// The type its `return`s give, `None` if none is known yet.
+    ty: Option<Type>,
+    /// The functions of unknown return type it calls.
+    waits: Vec<String>,
+}
+
+/// The type the `return`s in `f`'s body give, and the functions it has to
+/// wait for. `open`: an empty list alone is no error (another look comes).
+fn body_type(f: &Function, module: &Module, sigs: &Interface, others: &Interfaces, server_self: &Option<Type>, open: bool) -> Result<Look> {
+    let bounds = BOUNDS.with(|b| b.replace(f.bounds.clone()));
+    let mut scopes = Scopes::new();
+    for p in &f.params {
+        scopes.stack[0].insert(p.name.clone(), p.ty.clone());
+        scopes.kinds[0].insert(p.name.clone(), Kind::Var(next_binding()));
+    }
+    let ctx = FnCtx {
+        sigs,
+        others,
+        module: &module.name,
+        ret: Type::Void,
+        name: &f.name,
+        pure: f.pure || f.portable,
+        portable: f.portable,
+        try_ok: std::cell::Cell::new(true),
+        unchecked: Default::default(),
+        receives: f.receives.clone(),
+        server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export && module.tests.part != Some(f.span.file)),
+        spawning: std::cell::Cell::new(false),
+        in_lambda: false,
+        spawned: false,
+        test_code: module.tests.allowed_in(f.span.file),
+        in_defer: std::cell::Cell::new(false),
+        in_for: std::cell::Cell::new(0),
+        loops: Default::default(),
+        infer: Some(Default::default()),
+        pipe: Default::default(),
+        want: Default::default(),
+        clauses: (f.clauses != Clauses::None).then_some((f.span, f.clauses)),
+        explicit: Default::default(),
+    };
+    let mut body = f.body.clone();
+    split_returns(&mut body);
+    let outer = INFERRING.with(|i| i.replace(true));
+    PENDING_HIT.with(|p| p.borrow_mut().clear());
+    let returns = quietly(|| ctx.stmts(&mut body, &mut scopes));
+    let waits = PENDING_HIT.with(|p| p.take());
+    INFERRING.with(|i| i.set(outer));
+    BOUNDS.with(|b| b.replace(bounds));
+    let returns = returns?;
+    let mut given = ctx.infer.unwrap().into_inner();
+    let name = written_name(f);
+    if given.is_empty() {
+        return Ok(Look { ty: waits.is_empty().then_some(Type::Void), waits });
+    }
+    let mut types: Vec<Type> = Vec::new();
+    if f.clauses == Clauses::Typed && waits.is_empty() {
+        // Typed definitions: each keeps its own type, numbers too.
+        for (_, t) in &sigs[&f.name].overloads {
+            if !types.contains(t) {
+                types.push(t.clone());
+            }
+        }
+        let ty = if types.len() == 1 { types.pop().unwrap() } else { Type::Union(types) };
+        return Ok(Look { ty: Some(ty), waits });
+    }
+    if !returns {
+        given.push(Type::Void);
+    }
+    for t in given {
+        if !types.contains(&t) {
+            types.push(t);
+        }
+    }
+    if types.contains(&Type::Void) {
+        let Some(t) = types.iter().find(|t| **t != Type::Void) else { return Ok(Look { ty: Some(Type::Void), waits }) };
+        return Err(CompileError::new(
+            format!("`{name}` returns a value (`{t}`) on some paths only: return one on every path, or write `: void` if it gives none"),
+            f.span,
+        ));
+    }
+    let ty = returned_type(&types).ok_or_else(|| {
+        let ts: Vec<String> = types.iter().map(|t| format!("`{t}`")).collect();
+        CompileError::new(format!("`{name}` returns values of types that cannot be told apart at run time: {}", ts.join(", ")), f.span)
+    })?;
+    if waits.is_empty() && !open && (!unknown_ok(&ty) || is_open(&ty)) {
+        return Err(CompileError::new(format!("cannot tell what `{name}` returns (`{ty}`): write its return type"), f.span));
+    }
+    Ok(Look { ty: Some(ty), waits })
+}
+
+/// Finds the return types that are not written ([`Function::infer`]), before
+/// the bodies are checked; whether there were any.
+fn infer_returns(module: &mut Module, sigs: &mut Interface, others: &Interfaces, server_self: &Option<Type>) -> Result<bool> {
+    let mut left: Vec<usize> = (0..module.functions.len()).filter(|i| module.functions[*i].infer).collect();
+    if left.is_empty() {
+        return Ok(false);
+    }
+    for i in &left {
+        let f = &module.functions[*i];
+        set_return(sigs, f, &pending_type(&f.name));
+    }
+    while !left.is_empty() {
+        let mut looks: Vec<(usize, Look)> = Vec::new();
+        for i in &left {
+            let f = &module.functions[*i];
+            let look = body_type(f, module, sigs, others, server_self, false)?;
+            if look.waits.is_empty() {
+                let t = look.ty.unwrap_or(Type::Void);
+                set_return(sigs, f, &t);
+                settle(&mut module.functions[*i], t);
+            } else {
+                looks.push((*i, look));
+            }
+        }
+        if looks.len() == left.len() {
+            // Left are functions that call themselves or each other, and
+            // those that wait for one of them or for another module's.
+            let found = infer_recursive(module, sigs, others, server_self, looks)?;
+            if found.is_empty() {
+                return Ok(true);
+            }
+            for (i, t) in found {
+                set_return(sigs, &module.functions[i], &t);
+                settle(&mut module.functions[i], t);
+            }
+        }
+        left.retain(|i| module.functions[*i].infer);
+    }
+    Ok(true)
+}
+
+/// The return types of functions that call themselves or each other: the
+/// paths without such calls tell a first type, which the other paths then
+/// see, until the types stay the same. None if each of them waits for
+/// another module's function, while only return types are looked for.
+fn infer_recursive(
+    module: &Module,
+    sigs: &mut Interface,
+    others: &Interfaces,
+    server_self: &Option<Type>,
+    looks: Vec<(usize, Look)>,
+) -> Result<Vec<(usize, Type)>> {
+    let first: Vec<(usize, Option<Type>)> = looks.into_iter().map(|(i, l)| (i, l.ty)).collect();
+    let forget = |sigs: &mut Interface| {
+        for (i, _) in &first {
+            let f = &module.functions[*i];
+            set_return(sigs, f, &pending_type(&f.name));
+        }
+    };
+    let mut known = first.clone();
+    let mut round = 0;
+    loop {
+        for (i, t) in &known {
+            if let Some(t) = t {
+                set_return(sigs, &module.functions[*i], t);
+            }
+        }
+        let mut next = Vec::new();
+        let mut waiting: Vec<(usize, Vec<String>)> = Vec::new();
+        for (i, t) in &known {
+            let f = &module.functions[*i];
+            let look = body_type(f, module, sigs, others, server_self, true).map_err(|e| match t {
+                Some(t) => CompileError::new(
+                    format!("{} (`{1}` calls itself, and its other paths return `{t}`; if it returns another type, write it)", e.message, written_name(f)),
+                    e.span,
+                ),
+                None => e,
+            })?;
+            if !look.waits.is_empty() {
+                waiting.push((*i, look.waits));
+            }
+            next.push((*i, look.ty));
+        }
+        if next == known {
+            if waiting.is_empty() {
+                break;
+            }
+            if waiting.len() == known.len() {
+                forget(sigs);
+                if INFER_ONLY.with(|o| o.get()) {
+                    return Ok(Vec::new());
+                }
+                return Err(untold(module, &waiting));
+            }
+            // Those that still wait come later.
+            forget(sigs);
+            known = first.iter().filter(|(i, _)| known.iter().any(|(k, _)| k == i) && !waiting.iter().any(|(w, _)| w == i)).cloned().collect();
+            round = 0;
+            continue;
+        }
+        if round == MAX_ROUNDS {
+            let i = next.iter().zip(&known).find(|(a, b)| a != b).map_or(known[0].0, |(a, _)| a.0);
+            let f = &module.functions[i];
+            return Err(CompileError::new(
+                format!("cannot tell what `{}` returns: the type grows with each call of itself; write its return type", written_name(f)),
+                f.span,
+            ));
+        }
+        known = next;
+        round += 1;
+    }
+    let mut found = Vec::new();
+    for (i, t) in known {
+        let f = &module.functions[i];
+        let t = t.unwrap_or(Type::Void);
+        if !unknown_ok(&t) || is_open(&t) {
+            return Err(CompileError::new(format!("cannot tell what `{}` returns (`{t}`): write its return type", written_name(f)), f.span));
+        }
+        found.push((i, t));
+    }
+    forget(sigs);
+    Ok(found)
+}
+
+/// The error for functions whose return types cannot be told: each waits
+/// for the functions listed with it.
+fn untold(module: &Module, waiting: &[(usize, Vec<String>)]) -> CompileError {
+    // One that waits for another module's function, else one that calls itself.
+    let foreign = waiting.iter().find_map(|(i, names)| names.iter().find(|n| n.contains('.')).map(|n| (*i, n)));
+    if let Some((i, name)) = foreign {
+        let f = &module.functions[i];
+        return CompileError::new(
+            format!(
+                "cannot tell what `{}` returns: it calls `{name}`, whose return type is not written and could not be found (two modules that call each other?); write one of the two",
+                written_name(f)
+            ),
+            f.span,
+        );
+    }
+    let (i, names) = waiting.iter().find(|(i, names)| names.contains(&module.functions[*i].name)).unwrap_or(&waiting[0]);
+    let f = &module.functions[*i];
+    let name = written_name(f);
+    let what = if names.contains(&f.name) { "itself".to_string() } else { format!("`{}`, which calls it", names[0]) };
+    CompileError::new(format!("cannot tell what `{name}` returns: every path calls {what}; write its return type, as in `function {name}(...): int`"), f.span)
+}
+
+/// Whether `t` holds an empty list's or map's type, which nothing tells.
+fn is_open(t: &Type) -> bool {
+    match t {
+        Type::List(x) => **x == Type::Void || is_open(x),
+        Type::Map(k, v) => **k == Type::Void || is_open(v),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(is_open),
+        _ => false,
+    }
+}
+
+/// The type of a function whose `return`s give `ts`: as in a list literal,
+/// but atoms stay what they are (`#zero | #plus`, not `atom`).
+fn returned_type(ts: &[Type]) -> Option<Type> {
+    let float = ts.contains(&Type::Float);
+    let mut ms: Vec<Type> = Vec::new();
+    for t in ts {
+        let t = if float && matches!(t, Type::Int | Type::Int64) { Type::Float } else { t.clone() };
+        if !ms.contains(&t) {
+            ms.push(t);
+        }
+    }
+    // `(#tea, 2.5)` and `(#tea, 0)`: the same tuple, with a float.
+    let number = |t: &Type| matches!(t, Type::Int | Type::Int64 | Type::Float);
+    let mut k = 0;
+    while k < ms.len() {
+        for j in (k + 1..ms.len()).rev() {
+            let (Type::Tuple(a), Type::Tuple(b)) = (&ms[k], &ms[j]) else { continue };
+            if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y || (number(x) && number(y))) {
+                ms[k] = Type::Tuple(a.iter().zip(b).map(|(x, y)| if x == y { x.clone() } else { Type::Float }).collect());
+                ms.remove(j);
+            }
+        }
+        k += 1;
+    }
+    if ms.len() == 1 {
+        return ms.pop();
+    }
+    if ms.contains(&Type::Atom) {
+        return infer_var(&ms);
+    }
+    Type::union(ms).ok().or_else(|| infer_var(ts))
 }
 
 /// Whether `e` holds a `_` other than as a direct argument of a `|>` call
@@ -3963,6 +4437,10 @@ impl FnCtx<'_> {
         let mut returned = false;
         for k in 0..stmts.len() {
             if returned {
+                // (After a value of unknown type the block was given up.)
+                if !PENDING_HIT.with(|p| p.borrow().is_empty()) {
+                    return Ok(true);
+                }
                 let message = match &stmts[k - 1] {
                     Stmt::Return { .. } => "unreachable code after `return`",
                     Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Raise(_)) => "unreachable code after `raise`",
@@ -3972,7 +4450,15 @@ impl FnCtx<'_> {
                 };
                 return Err(CompileError::new(message, stmts[k].span()));
             }
-            returned = self.stmt(&mut stmts[k], scopes)?;
+            returned = match self.stmt(&mut stmts[k], scopes) {
+                // Finding a function's return type: what follows needs that
+                // of a function not known yet, so other paths tell it.
+                Err(e) if self.infer.is_some() && !self.in_lambda && e.message.starts_with(PENDING) => {
+                    PENDING_HIT.with(|p| p.borrow_mut().push(e.message[PENDING.len()..].to_string()));
+                    if matches!(stmts[k], Stmt::Expr { .. }) { false } else { return Ok(true) }
+                }
+                r => r?,
+            };
         }
         Ok(returned)
     }
@@ -4611,6 +5097,26 @@ impl FnCtx<'_> {
     }
 
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let t = self.expr_known(e, scopes)?;
+        if UNKNOWN_RETURNS.with(|u| u.get()) {
+            if let Some(n) = pending_in(&t) {
+                return Err(self.pending(&n, span));
+            }
+        }
+        Ok(t)
+    }
+
+    /// The error for a value whose type is the return type of `name`, not
+    /// known (yet): while finding return types, one `stmts` takes back.
+    fn pending(&self, name: &str, span: Span) -> CompileError {
+        if INFERRING.with(|i| i.get()) {
+            return CompileError { message: format!("{PENDING}{name}"), span };
+        }
+        CompileError::new(format!("the return type of `{name}` is not written, and could not be found: write it there, or see the errors in its module"), span)
+    }
+
+    fn expr_known(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         if scopes.facts.places.is_empty() || matches!(e.kind, ExprKind::Match(..) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unchecked(..) | ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_)) {
             return self.expr_here(e, scopes);
         }
@@ -7556,7 +8062,7 @@ impl FnCtx<'_> {
     /// `value?`: the `T` of an `(#ok, T)` member (`void` for `#ok`); the other
     /// members are returned from the function, so its return type must take them.
     fn try_expr(&self, inner: &mut Expr, scopes: &Scopes, span: Span) -> Result<Type> {
-        if self.infer.is_some() {
+        if self.infer.is_some() && self.in_lambda {
             return Err(CompileError::new(
                 "`?` in a lambda needs the lambda's return type: write it, as in `(s: string): Result<int, string> -> ...`",
                 span,
@@ -7594,6 +8100,13 @@ impl FnCtx<'_> {
         let atom_ok = ok.iter().any(|t| *t == Type::Void);
         if atom_ok && ok.len() > 1 {
             return Err(CompileError::new(format!("`?` cannot take apart `{t}`: it has both `#ok` and `(#ok, value)`; use `match`"), span));
+        }
+        if let Some(types) = &self.infer {
+            types.borrow_mut().extend(errors);
+            if atom_ok {
+                return Ok(Type::Void);
+            }
+            return Type::union(ok).map_err(|m| CompileError::new(format!("`?` on `{t}`: {m}"), span));
         }
         if self.ret == Type::Void && !errors.is_empty() {
             return Err(CompileError::new(
@@ -11764,6 +12277,10 @@ fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
 /// struct's fields. (A type parameter of a generic function stands for types
 /// that a pure caller can use.)
 fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>) -> Result<()> {
+    // (A return type not known yet is checked once it is.)
+    if INFERRING.with(|i| i.get()) && pending_in(t).is_some() {
+        return Ok(());
+    }
     pure_type_in(name, t, span, fields, &mut Vec::new())
 }
 
@@ -12396,7 +12913,7 @@ mod tests {
     #[test]
     fn void_misuse_is_rejected() {
         let cases = [
-            ("module M { function f() { return 1; } }", "cannot return a value"),
+            ("module M { function f(): void { return 1; } }", "cannot return a value"),
             ("module M { function f(): int { return; } }", "missing return value"),
             ("module M { function f() { } function g(): int { let x = f(); return 1; } }", "cannot hold a `void`"),
             ("module M { function f() { } function g(): bool { return f() == f(); } }", "cannot be applied"),

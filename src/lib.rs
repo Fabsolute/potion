@@ -892,9 +892,9 @@ fn compile_units(
         ifaces
     };
     // The lib sees the lib, and a package the lib and the packages (see `sees`).
-    let lib_modules: typecheck::Interfaces = units.iter().filter(|u| sees(true, 0, &u.module.name)).flat_map(interface).collect();
+    let mut lib_modules: typecheck::Interfaces = units.iter().filter(|u| sees(true, 0, &u.module.name)).flat_map(interface).collect();
     // Each package sees its own shared externs.
-    let interfaces: Vec<typecheck::Interfaces> = typed_shareds
+    let mut interfaces: Vec<typecheck::Interfaces> = typed_shareds
         .iter()
         .enumerate()
         .map(|(k, s)| {
@@ -989,13 +989,51 @@ fn compile_units(
             }
         });
     }
+    let schema_of = |lib: bool, package: usize| match &sqls[package] {
+        _ if lib => sql::Schema::Unknown,
+        Some(s) => sql::Schema::Given(s.clone()),
+        None => sql::Schema::Missing,
+    };
+    // Exported functions without a return type: each round finds the types
+    // that need only functions of known types, in any module.
+    while units.iter().any(|u| typecheck::has_open_returns(&u.module)) {
+        let mut any = false;
+        for k in 0..units.len() {
+            if !units[k].module.functions.iter().any(|f| f.infer) {
+                continue;
+            }
+            let u = &mut units[k];
+            let seen = if u.lib { &lib_modules } else { &interfaces[u.package] };
+            if !sql::with_schema(schema_of(u.lib, u.package), || typecheck::find_returns(&mut u.module, seen)).map_err(|e| u.err(e))? {
+                continue;
+            }
+            any = true;
+            let u = &units[k];
+            for (name, iface) in interface(u) {
+                if sees(true, 0, &u.module.name) {
+                    lib_modules.insert(name.clone(), iface.clone());
+                }
+                for (p, others) in interfaces.iter_mut().enumerate().filter(|(p, _)| sees(false, *p, &u.module.name)) {
+                    if u.lib && typed_shareds[p].modules.contains_key(&name) {
+                        hide_lib_module(others, &name, iface.clone());
+                    } else {
+                        others.insert(name.clone(), iface.clone());
+                    }
+                }
+            }
+        }
+        if !any {
+            // What is left cannot be told: its own check says why.
+            for u in units.iter_mut().filter(|u| typecheck::has_open_returns(&u.module)) {
+                let seen = if u.lib { &lib_modules } else { &interfaces[u.package] };
+                sql::with_schema(schema_of(u.lib, u.package), || typecheck::check_with(&mut u.module, seen)).map_err(|e| u.err(e))?;
+            }
+            break;
+        }
+    }
     for u in &mut units {
         let interfaces = if u.lib { &lib_modules } else { &interfaces[u.package] };
-        let schema = match &sqls[u.package] {
-            _ if u.lib => sql::Schema::Unknown,
-            Some(s) => sql::Schema::Given(s.clone()),
-            None => sql::Schema::Missing,
-        };
+        let schema = schema_of(u.lib, u.package);
         if let Err(error) = sql::with_schema(schema, || typecheck::check_with(&mut u.module, interfaces)) {
             // A lib module that uses another lib module the program replaced
             // (`DateTime` uses `Date`).
@@ -1668,17 +1706,133 @@ pub fn namespace_error(package: &project::Project, module: &ast::Module, source:
     ))
 }
 
+/// A declaration ready for the type checker.
+struct Ready {
+    module: ast::Module,
+    /// What it sees of the other declarations.
+    interfaces: typecheck::Interfaces,
+    /// Those of them with an exported function whose return type is not
+    /// written, and the files they are in.
+    open: Vec<(String, PathBuf)>,
+}
+
 /// [`check_file_with`] for one declaration of the file; `file` holds them all.
 fn check_declaration(
     path: &Path,
     source: &str,
     search: &[PathBuf],
     index: &externs::ExternIndex,
-    mut module: ast::Module,
+    module: ast::Module,
     file: &[ast::Module],
 ) -> Result<ast::Module, CompileError> {
+    // A shared declaration file: its Potion bodies, checked as a module.
+    let extern_file = module.is_extern_only();
+    let mut ready = ready_declaration(path, source, search, index, module, file)?;
+    if !ready.open.is_empty() {
+        find_open_returns(&mut ready, path, source, search, index, file);
+    }
+    let Ready { mut module, interfaces, .. } = ready;
+    typecheck::check_with(&mut module, &interfaces)
+        .map_err(|e| with_skipped_note(e, index))
+        .map_err(|e| if index.by_content { by_content_wording(e) } else { e })?;
+    if !module.migrations.is_empty() {
+        let version = path.parent().and_then(project::Project::find).and_then(|r| r.ok()).map(|p| p.version);
+        migrate::check(&module, version.as_deref())?;
+    }
+    // The file's own inline functions: recursion and what exported ones call.
+    // (And annotations of values whose struct is not known.)
+    let mut own = module.clone();
+    inline::expand(vec![&mut own]).map_err(|(_, e)| e)?;
+    comptime::run(vec![&mut own]).map_err(|(_, e)| e)?;
+    let setup = match project::Project::find(path) {
+        Some(Ok(p)) => p.rust_setup().unwrap_or_default(),
+        _ => RustSetup::default(),
+    };
+    module.notes = rust_body_warnings(&module, &setup);
+    if extern_file {
+        module.name.clear();
+        module.functions.clear();
+    }
+    Ok(module)
+}
+
+/// Finds the return types that the functions `main` calls in other modules
+/// do not write: those modules are read like `main` (and the ones they need,
+/// and so on), then each round finds the types that need only functions of
+/// known types. An error in one of them is its own: what it leaves open is
+/// an error in `main` only where `main` uses it.
+fn find_open_returns(main: &mut Ready, path: &Path, source: &str, search: &[PathBuf], index: &externs::ExternIndex, file: &[ast::Module]) {
+    let mut others: Vec<Ready> = Vec::new();
+    let mut read: Vec<String> = vec![main.module.name.clone()];
+    let mut wanted = main.open.clone();
+    while let Some((name, at)) = wanted.pop() {
+        if read.contains(&name) {
+            continue;
+        }
+        read.push(name.clone());
+        let decls;
+        let (source, file) = if externs_same_path(&at, path) {
+            (source.to_string(), file)
+        } else {
+            decls = partial::read_group(&at, builtin::prelude()).unwrap_or_default();
+            (std::fs::read_to_string(&at).unwrap_or_default(), &decls[..])
+        };
+        let Some(module) = file.iter().find(|d| d.name == name) else { continue };
+        if let Ok(ready) = ready_declaration(&at, &source, search, index, module.clone(), file) {
+            wanted.extend(ready.open.iter().cloned());
+            others.push(ready);
+        }
+    }
+    // A type found may name a struct that only the other module sees.
+    let all: Vec<(String, typecheck::Interface)> =
+        others.iter().flat_map(|r| r.interfaces.iter().filter(|(n, _)| !main.interfaces.contains_key(*n))).map(|(n, i)| (n.clone(), i.clone())).collect();
+    for (n, i) in all {
+        main.interfaces.entry(n).or_insert(i);
+    }
+    for r in &mut others {
+        for (n, i) in &main.interfaces {
+            if !r.interfaces.contains_key(n) {
+                r.interfaces.insert(n.clone(), i.clone());
+            }
+        }
+    }
+    // `main`'s own exported functions take part: the others may call them.
+    let mut rest = vec![Ready { module: main.module.clone(), interfaces: std::mem::take(&mut main.interfaces), open: Vec::new() }];
+    rest.append(&mut others);
+    loop {
+        let mut any = false;
+        for k in 0..rest.len() {
+            if !rest[k].module.functions.iter().any(|f| f.infer) {
+                continue;
+            }
+            let r = &mut rest[k];
+            if !typecheck::find_returns(&mut r.module, &r.interfaces).unwrap_or(false) {
+                continue;
+            }
+            any = true;
+            for (name, iface) in typecheck::interfaces_of(&rest[k].module) {
+                rest.iter_mut().filter(|r| r.module.name != name).for_each(|r| {
+                    r.interfaces.insert(name.clone(), iface.clone());
+                });
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    main.interfaces = rest.swap_remove(0).interfaces;
+}
+
+/// Reads what a declaration needs of the others, up to its type check.
+fn ready_declaration(
+    path: &Path,
+    source: &str,
+    search: &[PathBuf],
+    index: &externs::ExternIndex,
+    mut module: ast::Module,
+    file: &[ast::Module],
+) -> Result<Ready, CompileError> {
     let own_name = module.name.clone();
-    let index = index.clone();
     let shared = index.shared();
     // Another declaration, with the shared extern structs it can name.
     let given = |mut m: ast::Module| {
@@ -1694,8 +1848,6 @@ fn check_declaration(
         return Err(error);
     }
     shared.check_local(&module)?;
-    // A shared declaration file: its Potion bodies, checked as a module.
-    let extern_file = module.is_extern_only();
     if let Some(m) = bodies_module(&module, &shared)? {
         module = m;
     }
@@ -1800,6 +1952,15 @@ fn check_declaration(
     // Other modules by full name, for their types and signatures: the files
     // found above, a lib module, or (for a type of a module those name) a file
     // found the same way.
+    let file_of = |name: &str| -> Option<PathBuf> {
+        found.get(name).cloned().or_else(|| {
+            if index.by_content {
+                index.module_files(name).first().map(|p| p.to_path_buf())
+            } else {
+                find_declared(path, &me, name, search)
+            }
+        })
+    };
     let cache: std::cell::RefCell<std::collections::HashMap<String, Option<ast::Module>>> = Default::default();
     let load = |name: &str| -> Option<ast::Module> {
         if let Some(m) = cache.borrow().get(name) {
@@ -1813,14 +1974,7 @@ fn check_declaration(
         if name == own_name {
             return Some(me.clone());
         }
-        let file = found.get(name).cloned().or_else(|| {
-            if index.by_content {
-                index.module_files(name).first().map(|p| p.to_path_buf())
-            } else {
-                find_declared(path, &me, name, search)
-            }
-        });
-        let m = match file {
+        let m = match file_of(name) {
             Some(f) => {
                 let mut decls: Vec<ast::Module> = partial::read_group(&f, builtin::prelude()).unwrap_or_default().into_iter().map(given).collect();
                 if !replaced.is_empty() && root(&f) != my_root {
@@ -1879,6 +2033,7 @@ fn check_declaration(
     };
     resolve_shared_types(&mut typed, &declared, &load);
     let mut interfaces = typed.interfaces();
+    let mut open = Vec::new();
     let mut deps = remote_modules(&module);
     // The structs of its types, and of the shared extern functions it calls.
     for s in resolve::type_structs(&module).into_iter().chain(resolve::type_structs(&called_shared(&module, &typed))) {
@@ -1921,6 +2076,10 @@ fn check_declaration(
             }
         }
         if let Some(dep) = modules(&name) {
+            if typecheck::has_open_returns(&dep) {
+                let at = if sibling(&name).is_some() { Some(path.to_path_buf()) } else { file_of(&name) };
+                open.extend(at.map(|at| (name.clone(), at)));
+            }
             let mut ifaces = typecheck::interfaces_of(&dep);
             // A lib module an extern module hides: only its struct, for the
             // values of the lib's other functions.
@@ -1938,28 +2097,7 @@ fn check_declaration(
             typecheck::add_extern_structs(&mut interfaces, &dep);
         }
     }
-    typecheck::check_with(&mut module, &interfaces)
-        .map_err(|e| with_skipped_note(e, &index))
-        .map_err(|e| if index.by_content { by_content_wording(e) } else { e })?;
-    if !module.migrations.is_empty() {
-        let version = path.parent().and_then(project::Project::find).and_then(|r| r.ok()).map(|p| p.version);
-        migrate::check(&module, version.as_deref())?;
-    }
-    // The file's own inline functions: recursion and what exported ones call.
-    // (And annotations of values whose struct is not known.)
-    let mut own = module.clone();
-    inline::expand(vec![&mut own]).map_err(|(_, e)| e)?;
-    comptime::run(vec![&mut own]).map_err(|(_, e)| e)?;
-    let setup = match project::Project::find(path) {
-        Some(Ok(p)) => p.rust_setup().unwrap_or_default(),
-        _ => RustSetup::default(),
-    };
-    module.notes = rust_body_warnings(&module, &setup);
-    if extern_file {
-        module.name.clear();
-        module.functions.clear();
-    }
-    Ok(module)
+    Ok(Ready { module, interfaces, open })
 }
 
 /// In a project modules are not found by file name: say so in "unknown module".
@@ -2562,6 +2700,8 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
             return Err(CompileError::new(format!("`{name}` is the name of the Potion body of `{block}.{}`: rename this function", f.name), other.span));
         }
         module.functions.push(ast::Function {
+            infer: false,
+            found: false,
             bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
@@ -3108,6 +3248,8 @@ fn rust_wrappers(module: &mut ast::Module) {
         let mut call = Expr::new(ExprKind::ExternCall(ast::ExternCall { args, ..template }), span);
         call.ty = Some(decl.ret.clone());
         module.functions.push(ast::Function {
+            infer: false,
+            found: false,
             bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
