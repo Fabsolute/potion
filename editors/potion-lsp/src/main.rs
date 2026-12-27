@@ -3362,6 +3362,10 @@ fn provide_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<Comp
         documentation: Some(Documentation::String(doc.into())),
         ..Default::default()
     };
+    // `provide { ... }` at the start of a line (a word only there).
+    if head.trim().is_empty() {
+        return vec![item("provide", PROVIDE_DOC)];
+    }
     let declaration = ["function ", "struct ", "server ", "call ", "cast "].iter().any(|w| head.contains(w));
     let open_paren = head.matches('(').count() > head.matches(')').count();
     if head.ends_with('=') && !matches!(head.chars().rev().nth(1), Some('=' | '!' | '<' | '>')) && declaration && open_paren {
@@ -4341,6 +4345,12 @@ fn provide_hover(text: &str, line0: usize, col: usize) -> Option<Hover> {
         let e = r.provides.iter().find(|e| e.top && e.ty == ty && e.name.as_deref() == name)?;
         Some(format!("provide {{ {} }}", provide_entry_text(r, text, e)))
     };
+    // (`provide` or `provided` as a name: a parameter, a variable)
+    let named = r.as_ref().and_then(|r| r.token_at(line0, col).filter(|&rk| r.tokens[rk].line == t.line && r.tokens[rk].col == t.col).and_then(|rk| r.refs.get(&rk)).map(|&s| r.symbols[s].kind != resolve::SymKind::Provided));
+    if named == Some(true) {
+        return None;
+    }
+    let starts = k == 0 || matches!(at(k - 1), "{" | "}" | ";");
     if !words.contains(&t.text.as_str()) {
         // `Audit` of `Log as Audit:` or of `= provided Audit`.
         let r = r.as_ref()?;
@@ -4353,7 +4363,7 @@ fn provide_hover(text: &str, line0: usize, col: usize) -> Option<Hover> {
         return show(Some(format!("provide {{ {} }}", provide_entry_text(r, text, e))), "A provided value by name: `= provided Name` takes it.");
     }
     match t.text.as_str() {
-        "provide" if at(k + 1) == "{" => show(None, PROVIDE_DOC),
+        "provide" if at(k + 1) == "{" && starts => show(None, PROVIDE_DOC),
         "provide" if matches!(at(k + 1), "struct" | "partial") => show(None, PROVIDE_STRUCT_DOC),
         "provide" if k > 0 && matches!(at(k - 1), "{" | ";") && toks.get(k + 1).is_some_and(|n| n.kind == potion_fmt::Kind::Word) => show(None, PROVIDE_CHILD_DOC),
         "once" | "scoped" if k > 0 && at(k - 1) == ":" => {
@@ -6405,8 +6415,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 33] = [
-    "provide", "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
+const KEYWORDS: [&str; 32] = [
+    "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "spawn_link", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
 /// In a Potion body of an `extern rust` function: the block's functions
@@ -8109,6 +8119,17 @@ mod tests {
         let labels: Vec<String> = provide_completions(typing, &tdp(typing, 1, 12)).into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["once", "scoped"]);
         assert!(provide_completions("config {\n    shop: o\n}\n", &tdp("", 1, 11)).is_empty());
+        assert_eq!(provide_completions("module M {\n    function f() {\n        p\n", &tdp("", 2, 9)).into_iter().map(|i| i.label).collect::<Vec<_>>(), ["provide"]);
+        assert!(!completions(&src).iter().any(|i| i.label.contains('@')));
+        // the top block, `once`
+        let (l, c) = at("provide {", 0);
+        assert!(hover_text_full(&src, l, c).starts_with("`provide {"));
+        let (l, c) = at("once Provide", 0);
+        assert!(hover_text_full(&src, l, c).starts_with("`once`"));
+        // `provide` and `provided` as names
+        let names = "module M {\n    function f(provide: int, provided: int): int {\n        const y = provided;\n        return provide;\n    }\n}\n";
+        assert!(hover_text_full(names, 2, 20).contains("provided: int"), "{}", hover_text_full(names, 2, 20));
+        assert!(hover_text_full(names, 3, 16).contains("provide: int"), "{}", hover_text_full(names, 3, 16));
     }
 
     #[test]

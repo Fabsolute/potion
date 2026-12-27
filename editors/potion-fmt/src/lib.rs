@@ -1548,6 +1548,9 @@ module I {
         let want = "provide {\n    Store: App.Memory,\n    Log as Audit: once Console(\"a\")\n}\nmodule M {\n    function f(provide: int): int {\n        provide { Tenant: Shop(\"x\"), Log: Console(\"b\") }\n        if (true) {\n            provide {\n                Tenant: Shop(\"y\"),\n                Log: Console(\"c\"),\n            }\n            g();\n        }\n        const x = provide;\n        return provide + 1;\n    }\n    test \"t\" {\n        provide { Mailer: Smtp(\"fake\") }\n        assert f(1) == 1;\n    }\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
+        // keys with type arguments (a `,` inside them starts no entry)
+        let keys = "provide {\n    server<Users>: App.Users,\n    list<Check>: [DiskCheck(), DbCheck()],\n    Repo<User> as Main: SqlRepo(),\n    Topic<string, Msg> as Chat: x,\n    map<string, list<int>>: scoped M(),\n}\n\nprovide partial struct X {\n    function f(): int -> 1;\n}\n\nmodule M {\n    function f(provide: int, provided: int): int {\n        provide { server<Users>: App.Users, Topic<string, Msg>: y }\n        const y = provided;\n        return provide;\n    }\n}\n";
+        assert_eq!(format(keys).unwrap(), keys);
     }
 
     #[test]
