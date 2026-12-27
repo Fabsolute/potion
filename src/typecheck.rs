@@ -5127,7 +5127,7 @@ impl FnCtx<'_> {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
         // `let add: (Money) -> Money = price.add;`
-        if let (ExprKind::Field(..), Mode::Value(Some(expected @ Type::Fn(..)))) = (&e.kind, &mode) {
+        if let (ExprKind::Field(..) | ExprKind::MethodCall(..) | ExprKind::RemoteCall(..), Mode::Value(Some(expected @ Type::Fn(..)))) = (&e.kind, &mode) {
             return self.expr_expecting(e, Some(expected), scopes);
         }
         if matches!(e.kind, ExprKind::Match(..)) {
@@ -6289,6 +6289,12 @@ impl FnCtx<'_> {
             ExprKind::RemoteCall(m, func, args) if self.is_interface(m) => {
                 let sig = self.iface_fn_sig(m, func, None, span)?;
                 self.call(&format!("{m}.{func}"), &sig, args, scopes, span)?
+            }
+            // `area.with(2)`: on a function of this module.
+            ExprKind::RemoteCall(m, f, _) if self.is_own_function(m, f, scopes) => {
+                let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                e.kind = ExprKind::MethodCall(Box::new(Expr::new(ExprKind::Var(m), span)), f, args);
+                return self.method_call(e, scopes);
             }
             // `s.area()` where `s` is a variable but not a struct (a union,
             // say), and no module has that name: a call on the value, whose
@@ -7558,7 +7564,24 @@ impl FnCtx<'_> {
         // Type arguments given to this call are not for a call in the value,
         // which may start at the same place: `Names(db).read<int>()`.
         let explicit = self.explicit.borrow_mut().take();
-        let rt = self.expr(&mut recv, scopes)?;
+        // `List.take.with(2)`: which function it is, and what its type
+        // parameters are, comes from the values given to it and from the
+        // type expected of the function without them.
+        if f == "with" && self.takes_expected(&recv, scopes) {
+            let expected = self.want.borrow_mut().take();
+            let (first, ret) = match expected {
+                Some(Type::Fn(mut ps, ret)) if ps.len() == 1 => (ps.remove(0), *ret),
+                _ => (unknown_var(), unknown_var()),
+            };
+            let given = args.iter().map(|a| self.expr(&mut a.clone(), scopes).unwrap_or_else(|_| unknown_var()));
+            let params = std::iter::once(first).chain(given).collect();
+            *self.want.borrow_mut() = Some(Type::Fn(params, Box::new(ret)));
+        }
+        let rt = self.expr(&mut recv, scopes);
+        if f == "with" {
+            self.want.borrow_mut().take();
+        }
+        let rt = rt?;
         *self.explicit.borrow_mut() = explicit;
         if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
             recv.kind = ExprKind::Atom(name);
@@ -7572,6 +7595,9 @@ impl FnCtx<'_> {
         if let Type::Server(state) = &rt {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);
+        }
+        if f == "with" && matches!(rt, Type::Fn(..)) {
+            return self.with_call(e, recv, &rt, args, scopes);
         }
         // (A field that holds a function may have the name too.)
         let fields = if let Type::Struct(s, _) = &rt { self.struct_sig(s).and_then(|sig| sig.fields.as_ref()) } else { None };
@@ -9625,7 +9651,9 @@ impl FnCtx<'_> {
             }
             // A named function as a value takes its type parameters from
             // the expected type.
-            ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::Field(..) => {
+            ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::Field(..) | ExprKind::MethodCall(..) | ExprKind::RemoteCall(..)
+                if !matches!(e.kind, ExprKind::MethodCall(..) | ExprKind::RemoteCall(..)) || self.is_with(e, scopes) =>
+            {
                 *self.want.borrow_mut() = expected.cloned();
                 let t = self.expr(e, scopes);
                 self.want.borrow_mut().take();
@@ -9802,8 +9830,51 @@ impl FnCtx<'_> {
             ExprKind::Var(name) => scopes.lookup(name).is_none() && (self.sigs.contains_key(name.as_str()) || is_used_function(e.span.file, name)),
             // `ada.with_title`: maybe a struct's function as a value.
             ExprKind::Field(target, _) => matches!(self.expr(&mut (**target).clone(), scopes), Ok(Type::Struct(..))),
+            _ => self.is_with(e, scopes),
+        }
+    }
+
+    /// `Counter.add.with(15)`: `with` on a named function.
+    fn is_with(&self, e: &Expr, scopes: &Scopes) -> bool {
+        match &e.kind {
+            ExprKind::MethodCall(function, f, _) => f == "with" && self.takes_expected(function, scopes),
+            ExprKind::RemoteCall(m, f, _) => self.is_own_function(m, f, scopes),
             _ => false,
         }
+    }
+
+    /// Whether `m.f(...)`, which reads as a call of module `m`, is `with` on
+    /// this module's function `m`.
+    fn is_own_function(&self, m: &str, f: &str, scopes: &Scopes) -> bool {
+        f == "with" && scopes.lookup(m).is_none() && !self.others.contains_key(m) && self.sigs.contains_key(m)
+    }
+
+    /// `Counter.add.with(15)` is `Fn.with(Counter.add, 15)`, in lib/Fn.potion:
+    /// `function`, whose type is `t`, with its parameters but the first.
+    fn with_call(&self, e: &mut Expr, function: Expr, t: &Type, args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let Type::Fn(params, _) = t else { unreachable!("asked by `method_call`") };
+        let wrong = |message: String| Err(CompileError::new(message, e.span));
+        let wanted = params.len().saturating_sub(1);
+        if self.pure {
+            return wrong("cannot use `with` in a pure function yet: write a lambda, as in `x -> add(x, 15)`".into());
+        }
+        if params.contains(&Type::Rest) {
+            return wrong(format!("`with` needs to know a function's parameters, and a `{t}` may have any: write a lambda"));
+        }
+        if let Some(named) = args.iter().find(|a| matches!(a.kind, ExprKind::NamedArg(..))) {
+            return Err(CompileError::new("`with` takes no named arguments", named.span));
+        }
+        if wanted == 0 {
+            return wrong(format!("`with` gives a function its parameters after the first, and a `{t}` has none"));
+        }
+        if args.len() != wanted {
+            return wrong(format!("`with` gives a function all its parameters but the first: a `{t}` needs {wanted}, not {}", args.len()));
+        }
+        if wanted > 3 {
+            return wrong(format!("`with` gives a function at most 3 parameters, and a `{t}` needs {wanted}: write a lambda"));
+        }
+        e.kind = ExprKind::RemoteCall("Fn".into(), "with".into(), std::iter::once(function).chain(args).collect());
+        self.expr(e, scopes)
     }
 
     /// A named function used as a value: `(arg@1, ...) -> f(arg@1, ...)`

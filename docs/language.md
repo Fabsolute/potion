@@ -2566,6 +2566,40 @@ module Lambdas {
   from Erlang or Elixir is only checked to be a function with the right
   number of parameters (`is_function(F, N)`); what it returns is not checked.
 
+### `with`
+
+```potion
+struct Counter(count: int = 0) {
+    export function add(c: Counter, by: int): Counter -> {...c, count: c.count + by};
+}
+
+module With {
+    function between(n: int, low: int, high: int): int -> Int.max(low, Int.min(n, high));
+
+    export function demo(xs: list<int>): (int, list<int>) {
+        const add15 = Counter.add.with(15);             // c -> Counter.add(c, 15)
+        return (add15(Counter(3)).count, List.map(xs, between.with(0, 100)));
+    }
+}
+```
+
+- `f.with(a, b)` is the function `f` with all its parameters but the first
+  given: `Counter.add.with(15)` is a `Fn<Counter, Counter>`. (A struct's
+  function with the struct given is `counter.add`, see
+  [structs](#structs).)
+- `f` is a named function, of this module or another one, or any value that
+  is a function. `with` gives one, two or three parameters, and all of them:
+  to leave out another one than the first, write a lambda. They have no
+  names there (`with(by: 15)` is an error).
+- The values are computed once, where `with` stands.
+- Of functions of one name, the number of values picks: `Counter.add.with(15)`
+  takes the `add` with two parameters. A parameter with a default is given
+  too.
+- The type parameters of a generic function come from the values and from
+  where the result is used, as in `List.map(xss, List.take.with(2))`.
+- A struct that has a function of its own called `with` keeps it.
+- Not in pure functions yet.
+
 ### Function types with `...`
 
 ```potion
@@ -4747,6 +4781,7 @@ module LibTour {
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |

@@ -12624,6 +12624,75 @@ fn one_arrow() {
     }
 }
 
+/// `Counter.add.with(15)`: a function with its parameters but the first.
+#[test]
+fn functions_with_parameters_given() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("functions_with_parameters_given");
+    let own = r#"
+struct X(n: int) {
+    export function add(x: X): X -> x.add(1);
+    export function add(x: X, by: int): X -> {...x, n: x.n + by};
+}
+struct Keep(f: Fn<int, int, int>) { export function with(k: Keep, n: int): int -> n; }
+module Own {
+    function greet(name: string, greeting: string = "Hello"): string -> "${greeting} ${name}";
+    function four(a: int, b: int, c: int, d: int): string -> "${a}${b}${c}${d}";
+    function apply(xs: list<int>, f: Fn<int, int>): list<int> -> List.map(xs, f);
+    export function three(): string { const f = four.with(2, 3, 4); return f(1); }
+    export function default(): string { const f = greet.with("Hi"); return f("Ada"); }
+    export function by_number(): int { const f = X.add.with(2); return f(X(1)).n; }
+    export function generic(xs: list<list<int>>): list<list<int>> -> List.map(xs, List.map.with((x: int) -> x * 2));
+    export function returned(): Fn<list<string>, list<string>> -> List.drop.with(1);
+    export function written(): list<string> { const f: Fn<list<string>, list<string>> = List.drop.with(1); return f(["a", "b"]); }
+    export function field(): int { const f = Keep((a, b) -> a * b).f.with(4); return f(5); }
+    export function its_own(): int -> Keep((a, b) -> a * b).with(4);
+    export function passed(): list<int> -> [1, 5] |> apply(Int.max.with(2));
+}
+"#;
+    build_bodies(&[("With.potion", &read_example("With.potion")), ("Own.potion", own)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.With':added() =:= 18",
+            "'Potion.With':percents([-5, 50, 200]) =:= [0, 50, 100]",
+            "'Potion.With':lib() =:= {[<<\"A\">>, <<\"FF\">>], [[1, 2], [4]]}",
+            "'Potion.With':halves([3.0]) =:= [1.5]",
+            "'Potion.With':early() =:= 101",
+            "'Potion.Own':three() =:= <<\"1234\">>",
+            "'Potion.Own':default() =:= <<\"Hi Ada\">>",
+            "'Potion.Own':by_number() =:= 3",
+            "'Potion.Own':generic([[1, 2], [3]]) =:= [[2, 4], [6]]",
+            "('Potion.Own':returned())([a, b]) =:= [b]",
+            "'Potion.Own':written() =:= [<<\"b\">>]",
+            "'Potion.Own':field() =:= 20",
+            "'Potion.Own':its_own() =:= 4",
+            "'Potion.Own':passed() =:= [2, 5]",
+        ],
+    );
+    for (body, want) in [
+        ("f(): int { const g = add.with(\"a\"); return g(1); }", "expected `int`, found `string`"),
+        ("f(): int { const g = add.with(); return g(1); }", "`with` gives a function all its parameters but the first: a `Fn<int, int, int>` needs 1, not 0"),
+        ("f(): int { const g = add.with(1, 2); return g(1); }", "needs 1, not 2"),
+        ("f(): int { const g = add.with(b: 2); return g(1); }", "`with` takes no named arguments"),
+        ("f(): int { const g = one.with(2); return g(1); }", "a `Fn<int, int>` has none"),
+        ("f(): int { const g = five.with(2, 3, 4, 5); return g(1); }", "at most 3 parameters"),
+        ("f(g: Fn<..., int, int>): int { const h = g.with(2); return h(1); }", "write a lambda"),
+        ("f(): int { const g = List.take.with(2); return 1; }", "cannot tell what type parameter `T` of `List.take` is here"),
+        ("f(): list<int> -> List.map([\"a\"], add.with(2));", "found `string`"),
+        ("f(): int -> nope.with(2);", "unknown module `nope`"),
+    ] {
+        let src = format!("module Q {{ function add(a: int, b: int): int -> a + b; function one(a: int): int -> a; function five(a: int, b: int, c: int, d: int, e: int): int -> a; export function {body} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+    let pure = "module Q { export pure function f(x: int): int { const g = (a: int, b: int) -> a + b; const h = g.with(2); return h(x); } }";
+    assert!(compile_error(&[("Q.potion", pure)], &potion::Options::default()).contains("cannot use `with` in a pure function yet"));
+}
+
 /// Return types that are not written: found from what the functions return.
 #[test]
 fn return_types_found() {

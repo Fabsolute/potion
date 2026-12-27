@@ -5873,7 +5873,13 @@ impl Parser {
                         names.push(name_at(k + 1).unwrap());
                         k += 2;
                     }
-                    if names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
+                    // `Counter.add.with(15)`: `with` is called on the function.
+                    let upper = |n: &String| n.starts_with(|c: char| c.is_ascii_uppercase());
+                    let with = names.len() > 2 && names.last().is_some_and(|n| n == "with") && upper(&names[0]) && !upper(&names[names.len() - 2]);
+                    if with {
+                        names.pop();
+                    }
+                    if !with && names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
                         let mut module = names.swap_remove(0);
                         self.expect(Tok::Dot)?;
                         let (mut func, _) = self.function_name()?;
