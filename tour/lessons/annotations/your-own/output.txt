@@ -1,2 +1,0 @@
-name: Your name
-guests: How many guests?

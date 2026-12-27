@@ -1,3 +1,0 @@
-start: from 9
-start: to 17
-end: from 10

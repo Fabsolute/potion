@@ -1,1 +1,0 @@
-=> "select id from users where age >= $1 and name <> $2"

@@ -1,4 +1,0 @@
-next: 80, 4001
-Ada came 2 times
-cheap: true, false
-twice: 0, 42

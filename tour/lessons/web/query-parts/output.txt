@@ -1,1 +1,0 @@
-=> ("select id, name from users where age >= $1  order by id desc", "select id, name from users where age >= $1 and name = $2 order by name")

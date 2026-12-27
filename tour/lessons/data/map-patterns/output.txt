@@ -1,1 +1,0 @@
-=> (60, 2, 60, ["one tea", "2 teas, 1 more", "no tea"])

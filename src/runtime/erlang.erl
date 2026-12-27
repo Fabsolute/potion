@@ -5,7 +5,7 @@
 %% taken out of the mailbox, and the order of any two values.
 %%
 %% Keep attempt/1 and reraise/1 as they are: database packages
-%% (packages/postgres) call them through `erlang:apply`.
+%% (potion_postgres) call them through `erlang:apply`.
 %%
 %% The compiler embeds this module as abstract format (erlang.forms, made
 %% from this file; tests/beam.rs checks the two agree).

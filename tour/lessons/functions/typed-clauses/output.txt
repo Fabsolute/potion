@@ -1,1 +1,0 @@
-=> (["a list of 3", "the number 1", "the text tea"], 42, "haha")

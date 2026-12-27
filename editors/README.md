@@ -1,19 +1,17 @@
 # Potion editor support
 
-Potion support for the [Zed](https://zed.dev) editor: syntax highlighting, formatting, live compiler errors and warnings, completion, go-to-definition, references and rename.
+The formatter and the language server of Potion. They live beside the compiler because they are
+built on its code.
 
 | Directory | What it is |
 |---|---|
-| `tree-sitter-potion/` | Tree-sitter grammar and queries (highlighting, indentation, brackets, outline, text objects). Zed builds it from a commit of this repository. |
 | `potion-fmt/` | The formatter (`potion-fmt`). It keeps comments, and it refuses to write output whose tokens differ from the input. |
 | `potion-lsp/` | The language server (`potion-lsp`). It embeds the compiler's lexer, parser, name resolution and type checker. |
-| `zed/potion/` | Zed extension: the language and its grammar. It has no Rust code and installs right away. |
-| `zed/potion-lsp/` | Zed extension that starts `potion-lsp`. It is written in Rust and compiled to WebAssembly, so it needs rustup. |
-| `zed/sync.sh` | Copies the queries into `zed/potion` and points the extension at the last commit that changed the grammar. |
+
+The [grammar](https://github.com/potion-language/tree-sitter-potion) and the [extensions for Zed](https://github.com/potion-language/zed-potion), with how
+to install them, have repositories of their own.
 
 ## Installation
-
-### 1. Install the tools
 
 From the repository root:
 
@@ -25,65 +23,11 @@ cargo install --path editors/potion-fmt --root ~/.local
 cargo install --path editors/potion-lsp --root ~/.local
 ```
 
-`~/.local/bin` must be on your `PATH`. The Zed extension also looks for `~/.local/bin/potion-lsp` directly when the binary is not on Zed's `PATH`.
-
-### 2. Highlighting
-
-In Zed, open Extensions (`cmd-shift-x`), choose **Install Dev Extension** and select the `editors/zed/potion` folder.
-
-`.potion` files are now highlighted. Indentation, bracket matching, the outline (`cmd-shift-o`) and line comments (`cmd-/`) work too.
-
-### 3. Language server
-
-Zed compiles extensions that contain Rust to the `wasm32-wasip2` target, which needs rustup. Homebrew's `rust` package does not include that target.
-
-```bash
-brew install rustup
-```
-
-```bash
-export PATH="$(brew --prefix rustup)/bin:$PATH"   # also add this line to ~/.zshrc
-```
-
-```bash
-rustup default stable && rustup target add wasm32-wasip2
-```
-
-Restart Zed, then choose **Install Dev Extension** again and select `editors/zed/potion-lsp`.
-
-### 4. Formatting
-
-With the language server installed, **Format** (`cmd-shift-i`) and format on save use `potion-fmt` through the server. To format on save, add this to Zed's settings (`cmd-,`):
-
-```json
-"languages": {
-  "Potion": {
-    "format_on_save": "on"
-  }
-}
-```
-
-Without the language server, run `potion-fmt` as an external formatter instead:
-
-```json
-"languages": {
-  "Potion": {
-    "formatter": { "external": { "command": "potion-fmt", "arguments": [] } },
-    "format_on_save": "on"
-  }
-}
-```
+`~/.local/bin` must be on your `PATH`.
 
 On the command line, `potion-fmt` formats stdin to stdout. `potion-fmt --check FILE...` lists the files that are not formatted and exits with a non-zero status.
 
 ## Features
-
-### Highlighting and editing
-
-- Highlighting for the whole language: modules, `pure` and `export`, `namespace` and `use`, `extern` and `extern elixir` modules with `as` aliases, `unchecked`, Elixir names ending in `?` or `!`, casts such as `(int) x`, atoms, strings with escapes, lists, tuples and maps, spreads, union types, generics (`function first<T>(...)`, `type Pair<T> = ...`, `Result<int, string>`) and `type` declarations, `match` with guards, `?`, `let ... else`, all patterns, and the built-in types.
-- Indentation, bracket matching, auto-closing brackets and quotes.
-- An outline of modules and functions, with signatures.
-- Text objects for functions and comments, for Vim mode.
 
 ### Formatter
 
@@ -114,22 +58,6 @@ The server reloads the project when a `.potion` file is saved or a `potion.toml`
 
 ## Development
 
-### After changing the grammar
-
-Zed does not read the grammar from the working tree. It fetches the commit named by `rev` in `zed/potion/extension.toml` from this repository (`repository`) and builds the grammar in the `path` subfolder. So a grammar change reaches Zed only after it is committed:
-
-```bash
-cd editors/tree-sitter-potion
-npm install            # first time only: installs the tree-sitter CLI
-npx tree-sitter generate && npx tree-sitter test
-git add . && git commit -m "Describe the change"
-../zed/sync.sh         # copies the queries and sets rev to the last commit that changed the grammar
-```
-
-Commit the generated `src/` too, since Zed compiles `src/parser.c` and does not run `tree-sitter generate`. `sync.sh` changes `zed/potion/extension.toml` and the copied queries, so commit those as well. Then in Zed open Extensions and click **Rebuild** on Potion.
-
-`repository` is a `file://` path to this checkout. If the repository moves, run `sync.sh` again. If it is published, `repository` can point at its URL instead.
-
 ### After changing the compiler
 
 `potion-lsp` builds the compiler from the repository root as a library. When the language changes, update the grammar and the formatter, then reinstall:
@@ -148,15 +76,4 @@ cd editors/potion-fmt && cargo test
 cd editors/potion-lsp && cargo test
 ```
 
-```bash
-cd editors/tree-sitter-potion && npx tree-sitter test
-```
-
-## Troubleshooting
-
-- **Logs:** run `zed: open log` from the command palette, or read `~/Library/Logs/Zed/Zed.log`.
-- **"Failed to install dev extension: compiling Rust extension":** rustup or the `wasm32-wasip2` target is missing (see step 3). Restart Zed after installing it, so Zed sees the new `PATH`.
-- **No diagnostics or completion:** check that `potion-lsp` is on your `PATH` or in `~/.local/bin`, then run `editor: restart language server`.
-- **Highlighting does not match the newest syntax:** commit the grammar, run `zed/sync.sh`, then click **Rebuild** on the Potion extension.
-- **Zed cannot fetch the grammar:** `rev` must be a commit of the repository at `repository`. A commit that was amended or rebased away no longer exists there, so run `zed/sync.sh` again.
 - **New syntax is reported as an error:** the installed `potion-lsp` is older than the compiler. Reinstall it with `--force`.

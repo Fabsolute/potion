@@ -1,2 +1,0 @@
-the worker is done
-=> [2, 4, 6]

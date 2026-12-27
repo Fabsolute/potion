@@ -1,3 +1,0 @@
-supervisor App {
-    Postgres(url: Env.require("DATABASE_URL"), pool_size: 5) as Db;
-}

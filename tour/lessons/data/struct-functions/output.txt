@@ -1,1 +1,0 @@
-=> ([User(name: "Dr. Ada"), User(name: "Prof. Ada")], ["ADA", "GUEST"], "DEAR GUEST")

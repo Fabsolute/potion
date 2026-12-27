@@ -827,7 +827,7 @@ connection, a timeout. A query of `one` that gives two rows raises too.
 
 ### A database package
 
-[packages/postgres](../packages/postgres) is one, for Postgres.
+[potion_postgres](https://github.com/potion-language/postgres) is one, for Postgres.
 
 A package implements `SqlDatabase` (lib/SqlDatabase.potion) for its
 server, with the library's pool as the server's process:

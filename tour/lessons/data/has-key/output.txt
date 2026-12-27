@@ -1,5 +1,0 @@
-25, 0
-total: 60
-teas: 2
-sure: 35
-error on line 25: {badkey,<<"juice">>}

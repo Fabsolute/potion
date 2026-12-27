@@ -1,3 +1,0 @@
-ada's cart is idle: cake, tea
-ada's cart is stopped: milk
-=> (1, 2, 1)

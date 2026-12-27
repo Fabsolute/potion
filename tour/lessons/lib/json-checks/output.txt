@@ -1,4 +1,0 @@
-welcome, Ada
-name: must have a length of at least 1
-age: must be at least 18
-teas: must have a length of at most 2

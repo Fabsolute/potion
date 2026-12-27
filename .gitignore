@@ -5,4 +5,3 @@ node_modules/
 erl_crash.dump
 .DS_Store
 /examples/*/doc/
-/tour/.env

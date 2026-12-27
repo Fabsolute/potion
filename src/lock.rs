@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn the_repositorys_locks_come_out_as_mix_wrote_them() {
-        for file in ["packages/web/potion.lock", "packages/postgres/potion.lock"] {
+        for file in ["tests/locks/web.lock", "tests/locks/postgres.lock"] {
             let text = std::fs::read_to_string(file).unwrap();
             let lock = Lock::parse(&text).unwrap();
             assert!(!lock.hex.is_empty());

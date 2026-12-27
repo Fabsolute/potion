@@ -50,7 +50,7 @@ pub struct Docs {
 const LIB_DESCRIPTION: &str = "The lib and run time of Potion: what packages written in Potion need on the BEAM";
 
 /// The links of `potion_lib`, for its page on Hex.
-const LIB_LINKS: &[(&str, &str)] = &[("GitHub", "https://github.com/Fabsolute/potion")];
+const LIB_LINKS: &[(&str, &str)] = &[("GitHub", "https://github.com/potion-language/potion")];
 
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[

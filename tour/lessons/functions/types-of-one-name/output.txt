@@ -1,1 +1,0 @@
-=> ((["black", "green"], 2), (["black", "green"], "white"))

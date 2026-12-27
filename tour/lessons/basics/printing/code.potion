@@ -1,8 +1,0 @@
-module Main {
-    export function main() {
-        IO.println("Mixing the potion...");
-        IO.print("Stirring");
-        IO.println(", stirring");
-        IO.println("Done!");
-    }
-}

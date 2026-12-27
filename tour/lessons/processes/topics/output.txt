@@ -1,1 +1,0 @@
-=> (["hello Lund"], ["hello Lund", "hello Oslo"])

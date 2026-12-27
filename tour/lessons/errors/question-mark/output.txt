@@ -1,1 +1,0 @@
-=> ((#ok, 42), (#error, "not a number: tea"))

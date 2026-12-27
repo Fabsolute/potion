@@ -1,3 +1,0 @@
-today.txt has 2 notes
-nothing for tomorrow
-=> (#ok, ["today.txt"])
