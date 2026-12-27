@@ -8,6 +8,7 @@ functions can also be compiled to native code (Rust NIFs), and Potion code
 calls, and is called by, Erlang and Elixir.
 
 Try it in the browser, with nothing to install: [the language tour](https://tour.potion-lang.org).
+The website, with this documentation as pages and a search: [potion-lang.org](https://potion-lang.org).
 
 ```potion
 module Greeter {
@@ -92,6 +93,7 @@ Clone the ones you work on next to this one, in one folder: they find it as `../
 | [web](https://github.com/potion-language/web) | the package `potion_web`: JSON APIs, HTML pages, forms, logins, WebSockets |
 | [postgres](https://github.com/potion-language/postgres) | the package `potion_postgres`: a Postgres database for `sql"..."` queries |
 | [tour](https://github.com/potion-language/tour) | the language tour, a website |
+| [website](https://github.com/potion-language/website) | potion-lang.org; its `publish.sh` puts changes to this documentation online |
 | [tree-sitter-potion](https://github.com/potion-language/tree-sitter-potion) | the grammar, for editors |
 | [zed-potion](https://github.com/potion-language/zed-potion) | the extensions for the Zed editor |
 
