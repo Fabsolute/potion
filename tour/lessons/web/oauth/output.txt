@@ -1,0 +1,4 @@
+303 https://acme.example/authorize?client_id=shop
+400 {"error":"this login was not started here, or took too long"}
+t0k3n
+401: log in at the service again

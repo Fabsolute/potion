@@ -1,0 +1,45 @@
+use Web;
+
+module SqlTokensTest {
+    function rows(): int -> match (App.Db.one<int>(sql"select count(*) from oauth_tokens")) {
+        Ok(Ok(n)) -> n,
+        _ -> -1,
+    };
+
+    function login(token: string): OAuth -> OAuth("id", "secret", back: "http://localhost/done",
+        authorize: "http://localhost/authorize", token: token, scope: "",
+        profile: _ -> Http.error(500, "not asked"));
+
+    test "tokens are kept in the table" {
+        App.start();
+        App.Db.run(sql"delete from oauth_tokens");
+        const store = SqlTokens(App.Db);
+        assert store.get("acme 1") == #none;
+        assert !store.remove("acme 1");
+        assert store.put("acme 1", "Åsa 'x' ☕") && store.put("acme 2", "b");
+        assert store.get("acme 1") == Ok("Åsa 'x' ☕");
+        assert store.put("acme 1", "new");
+        assert store.get("acme 1") == Ok("new");
+        assert rows() == 2;
+        assert store.remove("acme 1");
+        assert store.get("acme 1") == #none;
+        assert store.get("acme 2") == Ok("b");
+    }
+
+    test "one of many requests refreshes an account's token" {
+        App.start();
+        App.Db.run(sql"delete from oauth_tokens");
+        const service = Counted.start();
+        const web = WebServer.start(port: 0, handler: Router.of([Service(service)]));
+        const account = login("http://localhost:${web.port()}/token").account(SqlTokens(App.Db), "acme 1");
+        const old = OAuth.Tokens("old", refresh: Ok("r"), ends: Ok(DateTime.now()));
+        assert account.keep(OAuth.Profile("1", "Ada", tokens: old));
+        const tokens = Task.map([n in 1..20 -> n], _ -> account.token());
+        assert List.unique(tokens) == [Ok("access1")];
+        assert account.token() == Ok("access1");
+        assert rows() == 1;
+        assert account.forget();
+        assert rows() == 0;
+        assert account.token() == Http.error(401, "log in at the service again");
+    }
+}

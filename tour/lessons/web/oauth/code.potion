@@ -1,0 +1,67 @@
+use Web;
+
+module Main {
+    function token(account: OAuth.Account): string -> match (account.token()) {
+        Ok(token) -> token,
+        Error(e) -> "${e.status}: ${e.message}",
+    };
+
+    function ask(path: list<string>): Response {
+        const site = Router.of([Logins("/")]);
+        return Http.response(site(Request("GET", path, {}, {}, "")));
+    }
+
+    export function main() {
+        const sent = ask(["login", "acme"]);
+        const address = Map.get(sent.headers, "location") ?? "";
+        IO.println("${sent.status} ${List.first(String.split(address, "&")) ?? ""}");
+
+        // Nobody can come back who was not sent.
+        const back = ask(["login", "acme", "done"]);
+        IO.println("${back.status} ${back.body}");
+
+        // The tokens that Acme gave, to call it for the user later on.
+        const account = Auth.acme().account(MemoryTokens.start(), "acme 7");
+        account.keep(OAuth.Profile("7", "Ada", tokens: OAuth.Tokens("t0k3n")));
+        IO.println(token(account));
+        account.forget();
+        IO.println(token(account));
+    }
+}
+
+// file: Logins.potion
+use Web;
+
+struct Logins(home: string) {
+    // The browser goes to Acme ...
+    @Http.get("/login/acme")
+    export function start(c: Logins, req: Request): Http.Reply -> Auth.acme().start();
+
+    // ... and comes back here.
+    @Http.get("/login/acme/done")
+    export function done(c: Logins, req: Request): Http.Reply {
+        const profile = Auth.acme().finish(req)?;
+        return Http.text("welcome, ${profile.name}");
+    }
+}
+
+// file: Auth.potion
+use Web;
+
+struct AcmeUser(id: int, name: string);
+
+module Auth {
+    /// A service that the package does not know.
+    export function acme(): OAuth -> OAuth("shop", "a secret",
+        back: "https://shop.example/login/acme/done",
+        authorize: "https://acme.example/authorize",
+        token: "https://acme.example/token",
+        scope: "notes",
+        profile: token -> who(token));
+
+    /// Asks Acme who logged in.
+    function who(token: string): Result<OAuth.Profile, HttpError> {
+        const user = OAuth.get<AcmeUser>("https://acme.example/me", token)?;
+        return Ok(OAuth.Profile("${user.id}", user.name));
+    }
+}

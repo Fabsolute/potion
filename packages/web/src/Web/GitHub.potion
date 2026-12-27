@@ -1,0 +1,30 @@
+namespace Web;
+
+/// Login with a GitHub account. `client_id` and `client_secret` are of an
+/// app made at <https://github.com/settings/developers>, where `back` is set
+/// too.
+module GitHub {
+    /// `scopes` are asked for besides the name and the email, for calls to
+    /// GitHub's API. `offline` asks for a refresh token, which GitHub gives
+    /// for apps whose tokens end.
+    export function login(client_id: string, client_secret: string, back: string, scopes: list<string> = [], offline: bool = false): OAuth -> OAuth(
+        client_id, client_secret, back,
+        authorize: "https://github.com/login/oauth/authorize",
+        token: "https://github.com/login/oauth/access_token",
+        scope: String.join(["read:user", "user:email", ...scopes, ...(offline ? ["offline_access"] : [])], " "),
+        profile: token -> profile(token)
+    );
+
+    /// Who a token of GitHub's is for.
+    export function profile(token: string, api: string = "https://api.github.com"): Result<OAuth.Profile, HttpError> {
+        const user = OAuth.get<GitHubUser>("${api}/user", token)?;
+        const emails = OAuth.get<list<GitHubEmail>>("${api}/user/emails", token)?;
+        const email = List.first([e in emails if e.primary && e.verified -> e.email]);
+        return Ok(OAuth.Profile("${user.id}", user.name ?? user.login, email));
+    }
+}
+
+/// What GitHub says of a user.
+struct GitHubUser(id: int, login: string, name: Option<string> = #none);
+
+struct GitHubEmail(email: string, primary: bool, verified: bool);

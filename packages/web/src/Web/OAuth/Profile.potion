@@ -1,0 +1,14 @@
+namespace Web.OAuth;
+
+/// Who logged in at the other service. Know a user by `id`, which never
+/// changes, and not by `email`, which is there only when the service has
+/// verified it. `tokens` is filled in by `finish`.
+struct Profile(id: string, name: string, email: Option<string> = #none, tokens: Tokens = Tokens(""));
+
+/// What a service gave for calling its API in a user's name. Without `ends`
+/// the access token has no end, and without `refresh` the user logs in again
+/// after it.
+struct Tokens(access: string, refresh: Option<string> = #none, ends: Option<DateTime> = #none);
+
+/// The JSON a service answers a request for tokens with.
+struct Reply(access_token: Option<string> = #none, refresh_token: Option<string> = #none, expires_in: Option<int> = #none, error: Option<string> = #none);

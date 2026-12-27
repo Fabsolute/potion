@@ -1,0 +1,16 @@
+# A site whose users log in at another service, which it then calls in their
+# names, and who get API keys for their programs. The service, Acme, is here
+# too (src/Acme.potion), so nothing has to be set up.
+# Run: cd packages/web/oauth && potion start
+# then open http://localhost:4000
+# With GITHUB_ID and GITHUB_SECRET set, a login with GitHub is there as well.
+
+[project]
+name = "oauth_site"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_web = { path = ".." }

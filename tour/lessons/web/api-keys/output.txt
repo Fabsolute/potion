@@ -1,0 +1,4 @@
+a key has 48 characters
+hello, Ada
+401: no such key
+401: send your key as `authorization: Bearer <key>`

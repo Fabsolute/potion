@@ -26,7 +26,12 @@ build(Name, Vsn, Work, OtpRoot, IncludeErts, Out, ExtraPaths) ->
     Otp = filelib:wildcard(filename:join([OtpRoot, "lib", "*", "ebin"])),
     Paths = Own ++ ExtraPaths ++ Otp,
     App = list_to_atom(Name),
-    Apps = closure([kernel, stdlib, sasl, App], Paths, []),
+    Needed = closure([kernel, stdlib, sasl, App], Paths, []),
+    %% OTP applications nothing lists, but whose modules the program calls
+    %% (`httpc` of inets): in the release, and started only by the program
+    %% itself, as in `potion run`.
+    More = [Dir || Dir <- Otp, not lists:any(fun({A, _}) -> filelib:is_regular(filename:join(Dir, atom_to_list(A) ++ ".app")) end, Needed)],
+    Apps = closure(called(filename:join([Work, "lib", Name, "ebin"]), More), Paths, Needed),
     %% systools needs every listed application, optional ones too: an
     %% optional one that is not there is left out of the `.app` copy.
     drop_missing_optional(Work, Apps, Paths),
@@ -41,7 +46,8 @@ build(Name, Vsn, Work, OtpRoot, IncludeErts, Out, ExtraPaths) ->
     %% The project's application is only loaded by the boot: bin/<name>
     %% starts it, so that a failure is one line, as in `potion run`.
     Rel = {release, {Name, Vsn}, {erts, ErtsVsn},
-           [case A of App -> {A, V, load}; _ -> {A, V} end || {A, V} <- lists:reverse(Apps)]},
+           [case A =:= App orelse not lists:keymember(A, 1, Needed) of true -> {A, V, load}; false -> {A, V} end
+            || {A, V} <- lists:reverse(Apps)]},
     ok = file:write_file(RelName ++ ".rel", io_lib:format("~p.~n", [Rel])),
     Opts = [{path, Paths1}, {outdir, RelDir}, silent],
     check(systools:make_script(RelName, Opts)),
@@ -85,6 +91,26 @@ closure([A | Rest], Paths, Acc) ->
                           not lists:member(N, Optional) orelse find_app(N, Paths) =/= none],
             closure(Needs ++ Rest, Paths, [{A, proplists:get_value(vsn, Props)} | Acc])
     end.
+
+%% The applications in the directories `Otp` with a module that one in
+%% `Ebin` calls, also through others (`httpc` calls `ssl`).
+called(Ebin, Otp) ->
+    %% erts is there without being listed.
+    Where = maps:from_list([{list_to_atom(filename:basename(F, ".beam")), F}
+                            || Dir <- Otp, F <- filelib:wildcard(filename:join(Dir, "*.beam")),
+                               not filelib:is_regular(filename:join(Dir, "erts.app"))]),
+    Seen = reach(filelib:wildcard(filename:join(Ebin, "*.beam")), Where, #{}),
+    Dirs = lists:usort([filename:dirname(F) || F <- maps:keys(Seen)]) -- [Ebin],
+    [list_to_atom(filename:basename(F, ".app")) || Dir <- Dirs, F <- filelib:wildcard(filename:join(Dir, "*.app"))].
+
+reach([], _, Seen) -> Seen;
+reach([Beam | Rest], Where, Seen) when is_map_key(Beam, Seen) -> reach(Rest, Where, Seen);
+reach([Beam | Rest], Where, Seen) ->
+    Calls = case beam_lib:chunks(Beam, [imports]) of
+                {ok, {_, [{imports, I}]}} -> lists:usort([M || {M, _, _} <- I]);
+                _ -> []
+            end,
+    reach([maps:get(M, Where) || M <- Calls, is_map_key(M, Where)] ++ Rest, Where, Seen#{Beam => true}).
 
 find_app(A, Paths) ->
     File = atom_to_list(A) ++ ".app",

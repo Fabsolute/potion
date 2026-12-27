@@ -14,8 +14,11 @@ use std::path::{Path, PathBuf};
 
 /// The package that a program with `use Web;` gets.
 const WEB: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
-/// The package's own schema: the table of `SqlSessions`.
-const WEB_SCHEMA: &str = include_str!("../../packages/web/sessions.sql");
+/// The package's own schema: who uses each table, its name and its text.
+const WEB_SCHEMAS: &[(&str, &str, &str)] = &[
+    ("SqlSessions", "sessions", include_str!("../../packages/web/schema/sessions.sql")),
+    ("SqlTokens", "oauth_tokens", include_str!("../../packages/web/schema/tokens.sql")),
+];
 
 /// The compiler's answer.
 #[derive(Serialize, Deserialize, Default)]
@@ -178,11 +181,15 @@ fn compile(version: &Version, home: &Path, job: Job) -> Result<Vec<potion::Compi
     let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
     if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use Web").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
         // Compiled as files of the program, the package's queries need its
-        // table in the program's schema: only where `SqlSessions` is used.
-        let sessions = sources.iter().any(|(_, text)| text.contains("SqlSessions"));
-        sources.extend(WEB.iter().filter(|(f, _)| sessions || *f != "Web/SqlSessions.potion").map(|(f, text)| (PathBuf::from(f), text.to_string())));
-        if sessions && !schema.iter().any(|(_, text)| text.contains("create table sessions")) {
-            schema.push((PathBuf::from("Web/sessions.sql"), WEB_SCHEMA.to_string()));
+        // tables in the program's schema: only where `SqlSessions` or
+        // `SqlTokens` is used.
+        let used = |name: &str| version.files.iter().any(|(_, text)| text.contains(name));
+        let left_out = |f: &str| WEB_SCHEMAS.iter().any(|(name, _, _)| f == format!("Web/{name}.potion") && !used(name));
+        sources.extend(WEB.iter().filter(|(f, _)| !left_out(f)).map(|(f, text)| (PathBuf::from(f), text.to_string())));
+        for (name, table, text) in WEB_SCHEMAS {
+            if used(name) && !schema.iter().any(|(_, s)| s.contains(&format!("create table {table}"))) {
+                schema.push((PathBuf::from(format!("Web/{table}.sql")), text.to_string()));
+            }
         }
     }
     let tests = match job {

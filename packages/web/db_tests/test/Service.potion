@@ -1,0 +1,14 @@
+use Web;
+
+struct Given(access_token: string, refresh_token: string, expires_in: int);
+
+server Counted(given: int = 0) {
+    export call next(state: Counted): (Given, Counted) ->
+        (Given("access${state.given + 1}", "refresh Å ☕", 3600), {...state, given: state.given + 1});
+}
+
+/// A service that gives new tokens to anybody.
+struct Service(state: server<Counted>) {
+    @Http.post("/token")
+    export function token(c: Service, req: Request): Http.Reply -> Http.json(c.state.next());
+}

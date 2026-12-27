@@ -1,0 +1,87 @@
+// A service that users log in at, for the tests of `OAuth`: its refresh
+// tokens work once, as GitHub's do.
+use Web;
+
+struct Given(access_token: string, refresh_token: Option<string>, expires_in: Option<int>);
+
+struct Item(name: string, size: int = 1);
+
+/// `life` is of the access tokens, in seconds; `answer` is what it says to
+/// requests for tokens instead of giving some.
+server ServiceState(life: int = 3600, answer: Option<(int, string)> = #none, rotate: bool = true, live: string = "", refresh: string = "", given: int = 0) {
+    export call set(state: ServiceState, life: int = 3600, answer: Option<(int, string)> = #none, rotate: bool = true): (bool, ServiceState) ->
+        (true, {...state, life: life, answer: answer, rotate: rotate});
+
+    export call revoke(state: ServiceState): (bool, ServiceState) -> (true, {...state, live: "", refresh: ""});
+
+    export call given(state: ServiceState): int -> state.given;
+
+    export call live(state: ServiceState): string -> state.live;
+
+    export call token(state: ServiceState, form: map<string, string>): (Http.Reply, ServiceState) {
+        if (const Ok((status, text)) = state.answer) {
+            return (Http.text(text, status: status), state);
+        }
+        const fits = match (Map.get(form, "grant_type")) {
+            Ok("refresh_token") -> Map.get(form, "refresh_token") == Ok(state.refresh),
+            Ok("authorization_code") -> Map.get(form, "code") == Ok("good") && Map.get(form, "code_verifier") != #none,
+            _ -> false,
+        };
+        if (!fits || Map.get(form, "client_secret") != Ok("secret & more")) {
+            return (Http.json({"error": "bad_refresh_token"}), state);
+        }
+        // Slow enough for others to come meanwhile.
+        sleep(50);
+        const n = state.given + 1;
+        const refresh = state.rotate ? "refresh ${n}" : state.refresh;
+        const next = {...state, given: n, live: "access${n}", refresh: refresh};
+        return (Http.json(Given(next.live, state.rotate ? Ok(refresh) : #none, Ok(state.life))), next);
+    }
+}
+
+struct Service(state: server<ServiceState>) {
+    @Http.post("/token")
+    export function token(c: Service, req: Request): Http.Reply -> c.state.token(Form.of(req).fields |> first());
+
+    function first(fields: map<string, list<string>>): map<string, string> -> {
+        (k, [v, ..._]) in fields -> [k]: v
+    };
+
+    function check(c: Service, req: Request): Result<bool, HttpError> ->
+        ApiKey.of(req) == Ok(c.state.live()) ? Ok(true) : Http.error(401, "no");
+
+    @Http.get("/user")
+    export function user(c: Service, req: Request): Http.Reply {
+        c.check(req)?;
+        return Http.text("{\"id\": 77, \"login\": \"ada\", \"name\": null, \"sub\": \"g77\", \"email\": \"a@x.se\", \"email_verified\": false}");
+    }
+
+    @Http.get("/user/emails")
+    export function emails(c: Service, req: Request): Http.Reply {
+        c.check(req)?;
+        return Http.text("[{\"email\": \"old@x.se\", \"primary\": false, \"verified\": true}, {\"email\": \"ada@x.se\", \"primary\": true, \"verified\": true}]");
+    }
+
+    @Http.put("/things/${id}")
+    export function replace(c: Service, id: int, req: Request): Http.Reply {
+        c.check(req)?;
+        const thing = Http.body<Item>(req)?;
+        return Http.json({...thing, size: id});
+    }
+
+    @Http.post("/things")
+    export function add(c: Service, req: Request): Http.Reply {
+        c.check(req)?;
+        const thing = Http.body<Item>(req)?;
+        return thing.name == "" ? Http.error(422, "no name") : Http.json(thing, status: 201);
+    }
+
+    @Http.delete("/things/${id}")
+    export function remove(c: Service, id: int, req: Request): Http.Reply {
+        c.check(req)?;
+        return id == 1 ? Http.text("", status: 204) : Http.not_found();
+    }
+
+    @Http.get("/moved")
+    export function moved(c: Service, req: Request): Http.Reply -> Http.redirect("/user");
+}

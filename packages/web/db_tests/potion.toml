@@ -1,6 +1,6 @@
-# The tests of `SqlSessions` against a real Postgres:
+# The tests of `SqlSessions` and `SqlTokens` against a real Postgres:
 #   cd packages/web/db_tests && ./run.sh postgres://postgres:secret@localhost:5432/potion_test
-# The database's table `sessions` is dropped and made again.
+# The tables `sessions` and `oauth_tokens` of the database are dropped and made again.
 
 [project]
 name = "web_db_tests"
@@ -12,4 +12,4 @@ potion_postgres = { path = "../../postgres" }
 
 [sql]
 dialect = "postgres"
-schema = "../sessions.sql"
+schema = "../schema"

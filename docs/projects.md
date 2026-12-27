@@ -296,6 +296,10 @@ bin/settings run Settings show         # calls a function, prints the result
 - With `[release] include_erlang = false`, the package leaves Erlang's
   runtime out and uses the one on the machine, which must be the same
   Erlang/OTP version (`bin/settings` says so when it is not).
+- The applications of OTP whose modules the program calls through `extern`
+  (`crypto`, or `httpc` of `inets`) are packed too, with what they call. They
+  are not started: as in `potion run`, the program does that
+  (`application.ensure_all_started(#inets)`).
 
 ### Updating a running system
 

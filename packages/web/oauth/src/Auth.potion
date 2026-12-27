@@ -1,0 +1,54 @@
+use Web;
+
+/// What the server remembers of a visitor who logged in.
+struct Session(user_id: int);
+
+/// What Acme says of a user.
+struct AcmeUser(id: int, name: string);
+
+module Auth {
+    export function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    /// A service that the package does not know.
+    export function acme(): OAuth -> OAuth("shop", "shop's secret",
+        back: "${Site.address()}/login/acme/done",
+        authorize: "${Acme.address()}/authorize",
+        token: "${Acme.address()}/token",
+        scope: "notes",
+        profile: token -> acme_profile(token));
+
+    function acme_profile(token: string): Result<OAuth.Profile, HttpError> {
+        const user = OAuth.get<AcmeUser>("${Acme.address()}/me", token)?;
+        return Ok(OAuth.Profile("${user.id}", user.name));
+    }
+
+    /// GitHub, when the site has an app there.
+    export function github(): Result<OAuth, HttpError> {
+        const (Ok(id), Ok(secret)) = (Env.get("GITHUB_ID"), Env.get("GITHUB_SECRET")) else {
+            return Http.not_found();
+        };
+        return Ok(GitHub.login(id, secret, back: "${Site.address()}/login/github/done"));
+    }
+
+    /// The user's account at Acme, to call Acme in the user's name.
+    export function acme_of(user: User): OAuth.Account -> acme().account(App.MemoryTokens, "acme ${user.id}");
+
+    /// The user who sent the request, or a 401: a program with an API key,
+    /// or a browser with a session.
+    export function user(req: Request): Result<User, HttpError> {
+        return match (key_owner(req) ?? visitor(req)) {
+            Ok(user) -> Ok(user),
+            #none -> Http.error(401, "Log in first."),
+        };
+    }
+
+    export function visitor(req: Request): Option<User> {
+        const session = sessions().read(req)?;
+        return App.Users.find(session.user_id);
+    }
+
+    function key_owner(req: Request): Option<User> {
+        const key = ApiKey.of(req)?;
+        return App.Users.by_key(ApiKey.hash(key));
+    }
+}

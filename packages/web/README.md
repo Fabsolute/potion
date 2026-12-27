@@ -337,7 +337,7 @@ Where they are kept:
 - **`MemorySessions()`** is an entry of the supervisor. The sessions are lost
   when the program restarts, and each node has its own.
 - **`SqlSessions(App.Db)`** keeps them in a database, for all nodes. Add its
-  table to your migrations, as in [sessions.sql](sessions.sql):
+  table to your migrations, as in [sessions.sql](schema/sessions.sql):
 
   ```sql
   create table sessions (
@@ -433,12 +433,186 @@ struct Account(home: string = "/account") {
   handler, not inside a server that other requests wait for.
 - After a new password, end the user's sessions with `stop_where`.
 - Not in the package: a limit on the attempts to log in, which a site on the
-  internet needs, a new password by email, API keys, and logins of other
-  sites (OAuth).
+  internet needs, and a new password by email.
 
 [login](login) is a whole site with it, with its tests: sign up, log in, a
 new password and log out. `cd login && potion start`, then open
 `http://localhost:4000`.
+
+## API keys
+
+For programs that call yours: they send `authorization: Bearer <key>`.
+
+```potion
+use Web;
+
+struct User(id: int, name: string);
+
+module Keys {
+    /// A new key for the user, to show once.
+    export function create(user: User): string {
+        const key = ApiKey.create("shop_");
+        App.Users.add_key(ApiKey.hash(key), user.id);
+        return key;
+    }
+
+    /// The user whose key the request brings, or a 401.
+    export function user(req: Request): Result<User, HttpError> {
+        const Ok(key) = ApiKey.of(req) else {
+            return Http.error(401, "Send your API key.");
+        };
+        const Ok(user) = App.Users.by_key(ApiKey.hash(key)) else {
+            return Http.error(401, "There is no such API key.");
+        };
+        return Ok(user);
+    }
+}
+```
+
+- `ApiKey.create(prefix: "")` gives 32 random bytes as text after the
+  prefix, which says whose key it is when one is found somewhere.
+- `ApiKey.hash(key)` is its SHA-256 in hexadecimal. Keep only that, in a table
+  of your own with a unique index on it: whoever reads the table has no key.
+  To take a key back, delete its row.
+- `ApiKey.of(req)` is the key of the request, or `#none`.
+
+## Login with other services
+
+`OAuth` is a login at another service, by OAuth 2 with PKCE. `Google.login` and
+`GitHub.login` make one:
+
+```potion
+use Web;
+
+struct Session(user_id: int);
+
+module Auth {
+    export function sessions(): Sessions<Session> -> Sessions<Session>(App.MemorySessions);
+
+    export function google(): OAuth -> Google.login(Env.require("GOOGLE_ID"), Env.require("GOOGLE_SECRET"),
+        back: "https://shop.example/login/google/done");
+}
+
+struct Logins(home: string = "/account") {
+    @Http.get("/login/google")
+    export function google(c: Logins, req: Request): Http.Reply -> Auth.google().start();
+
+    @Http.get("/login/google/done")
+    export function google_done(c: Logins, req: Request): Http.Reply {
+        const profile = Auth.google().finish(req)?;
+        const user_id = App.Users.of_login("google ${profile.id}", profile.name);
+        return Http.redirect(c.home).with_cookie(Auth.sessions().start(req, Session(user_id)));
+    }
+}
+```
+
+- `back` is the address of the second route, which the service sends the
+  browser to. Set the same one where the service gave you the id and the
+  secret. Each service needs a `back` of its own.
+- `finish(req)` gives an `OAuth.Profile(id, name, email, tokens)`. Know the
+  user by the service and `id`: a name or an email can change. `email` is
+  there only when the service has verified it.
+- Its errors are a 400 for a login that was not started in this browser or
+  took more than ten minutes, a 401 when it was cancelled or refused, and a
+  502 when the service does not answer, or refuses the program's own id or
+  secret.
+- Between the two routes a cookie named `oauth` holds the login's secret
+  texts, so nothing is kept on the server.
+
+Another service is an `OAuth` of your own, with a function that asks it who
+logged in:
+
+```potion
+use Web;
+
+struct AcmeUser(id: int, name: string);
+
+module Acme {
+    export function login(): OAuth -> OAuth(Env.require("ACME_ID"), Env.require("ACME_SECRET"),
+        back: "https://shop.example/login/acme/done",
+        authorize: "https://acme.example/oauth/authorize",
+        token: "https://acme.example/oauth/token",
+        scope: "profile notes",
+        profile: token -> who(token));
+
+    function who(token: string): Result<OAuth.Profile, HttpError> {
+        const user = OAuth.get<AcmeUser>("https://acme.example/api/me", token)?;
+        return Ok(OAuth.Profile("${user.id}", user.name));
+    }
+}
+```
+
+### Calling the service for the user
+
+A login also gives tokens, with which the program calls the service's API in
+the user's name. Ask for what you need with `scopes`, and for a refresh token
+with `offline: true`, so that it goes on when the user is away:
+
+```potion
+use Web;
+
+struct User(id: int);
+
+struct Repo(name: string, private: bool = false);
+
+supervisor App {
+    MemoryTokens();
+}
+
+module Repos {
+    function github(): OAuth -> GitHub.login(Env.require("GITHUB_ID"), Env.require("GITHUB_SECRET"),
+        back: "https://shop.example/login/github/done", scopes: ["repo"], offline: true);
+
+    export function account(user: User): OAuth.Account -> github().account(App.MemoryTokens, "github ${user.id}");
+
+    export function all(user: User): Result<list<Repo>, HttpError> ->
+        account(user).get<list<Repo>>("https://api.github.com/user/repos");
+
+    export function add(user: User, name: string): Result<Repo, HttpError> ->
+        account(user).post<Repo, Repo>("https://api.github.com/user/repos", Repo(name));
+}
+```
+
+- After `finish`, `account(user).keep(profile)` keeps the tokens under the
+  account's key. `forget()` throws them away.
+- `get<T>(url)`, `post<T, B>(url, body)` and `put<T, B>(url, body)` give the
+  JSON of the answer as a `T` (an empty answer is `null`), and `delete(url)`
+  gives `Ok(#ok)`. `token()` is an access token that works now, for any other
+  call.
+- An access token that ends within a minute is replaced first. For one account
+  this happens once at a time on all nodes, however many requests wait for it,
+  since many services take a refresh token only once.
+- A 401 means that the user has to log in at the service again: there are no
+  tokens, or the service no longer takes them. Any other error of the service
+  comes with the service's status (a 404, a 422), and no answer or no `T` is
+  a 502. When the service is down, the tokens are kept.
+
+Where the tokens are kept:
+
+- **`MemoryTokens()`** is an entry of the supervisor. They are lost when the
+  program restarts, and each node has its own.
+- **`SqlTokens(App.Db)`** keeps them in a database, for all nodes. Add its table
+  to your migrations, as in [tokens.sql](schema/tokens.sql):
+
+  ```sql
+  create table oauth_tokens (
+      key text primary key,
+      value text not null
+  );
+  ```
+
+- **Your own**: a struct or a server that implements `TokenStore` (`get`,
+  `put`, `remove`).
+
+The tokens are kept as they are, not encrypted: whoever reads the table can
+call the service as your users. Protect it, and its backups, as you do
+passwords.
+
+[oauth](oauth) is a whole site with all of this, with its tests: login, calls to
+the service and API keys. The service is in it too, so it runs without an
+account anywhere: `cd oauth && potion start`, then open
+`http://localhost:4000`. Logins at Google and GitHub themselves have not been
+tried yet with real accounts.
 
 ## WebSockets
 
@@ -563,6 +737,6 @@ system chose for port `0`.
 ## Tests
 
 `potion test` here starts servers on port 0 and sends real HTTP requests
-with OTP's `httpc` (`test/`). [db_tests](db_tests) tries `SqlSessions` on a
+with OTP's `httpc` (`test/`). [db_tests](db_tests) tries `SqlSessions` and `SqlTokens` on a
 real Postgres: `db_tests/run.sh postgres://postgres:secret@localhost:5432/potion_test`
-(it drops and makes again the table `sessions` there).
+(it drops and makes again the tables `sessions` and `oauth_tokens` there).

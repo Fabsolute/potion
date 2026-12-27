@@ -1,0 +1,31 @@
+use Web;
+
+struct User(name: string);
+
+module Main {
+    /// The user whose key the request brings: `keys` has the hashes.
+    function user(keys: map<string, User>, req: Request): Result<User, HttpError> {
+        const Ok(key) = ApiKey.of(req) else {
+            return Http.error(401, "send your key as `authorization: Bearer <key>`");
+        };
+        const Ok(user) = Map.get(keys, ApiKey.hash(key)) else {
+            return Http.error(401, "no such key");
+        };
+        return Ok(user);
+    }
+
+    function ask(keys: map<string, User>, headers: map<string, string>): string ->
+        match (user(keys, Request("GET", ["me"], {}, headers, ""))) {
+            Ok(user) -> "hello, ${user.name}",
+            Error(e) -> "${e.status}: ${e.message}",
+        };
+
+    export function main() {
+        const key = ApiKey.create("shop_");
+        const keys = {[ApiKey.hash(key)]: User("Ada")};
+        IO.println("a key has ${String.length(key)} characters");
+        IO.println(ask(keys, {"authorization": "Bearer ${key}"}));
+        IO.println(ask(keys, {"authorization": "Bearer shop_guess"}));
+        IO.println(ask(keys, {}));
+    }
+}

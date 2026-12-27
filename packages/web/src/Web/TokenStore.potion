@@ -1,0 +1,15 @@
+namespace Web;
+
+/// Where the tokens of the users' accounts at other services are kept:
+/// `MemoryTokens`, `SqlTokens`, or a struct or server of the program's own.
+/// `value` is the tokens as they are, so whoever reads the store can use
+/// them.
+interface TokenStore for S {
+    function get(store: S, key: string): Option<string>;
+
+    /// Keeps `value` under `key`, in place of what was there.
+    function put(store: S, key: string, value: string): bool;
+
+    /// Whether there was one.
+    function remove(store: S, key: string): bool;
+}

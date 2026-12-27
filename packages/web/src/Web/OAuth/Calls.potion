@@ -1,0 +1,58 @@
+namespace Web.OAuth;
+
+use Web;
+
+extern module uri_string {
+    unchecked function compose_query(pairs: list<(string, string)>): string;
+}
+
+extern module erlang {
+    unchecked function binary_to_list(text: string): unknown;
+}
+
+extern module application {
+    unchecked function ensure_all_started(app: atom): unknown;
+}
+
+extern module httpc {
+    unchecked function ssl_verify_host_options(wildcard: bool): list<unknown>;
+    unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;
+}
+
+/// The requests to other services, for `OAuth` and `Account`: OTP's `httpc`,
+/// which checks their certificates.
+module Calls {
+    /// The status and the body of the answer, or a 502. `body` is a content
+    /// type and a text.
+    export function send(method: atom, url: string, token: Option<string> = #none, body: Option<(string, string)> = #none): Result<(int, string), HttpError> {
+        application.ensure_all_started(#inets);
+        application.ensure_all_started(#ssl);
+        const given = match (token) {
+            Ok(t) -> [("authorization", "Bearer ${t}")],
+            #none -> [],
+        };
+        const headers = [(name, value) in [("accept", "application/json"), ("user-agent", "potion_web"), ...given] -> (text(name), text(value))];
+        const request: unknown = match (body) {
+            Ok((type, data)) -> (text(url), headers, text(type), data),
+            #none -> (text(url), headers),
+        };
+        // A token is for this address: a redirect is not followed.
+        const options: list<unknown> = [(#timeout, 10_000), (#autoredirect, false), (#ssl, httpc.ssl_verify_host_options(true))];
+        return match (httpc.request(method, request, options, [(#body_format, #binary)])) {
+            (#ok, ((_, status: int, _), _, answer: string)) -> Ok((status, answer)),
+            _ -> Http.error(502, "the service did not answer"),
+        };
+    }
+
+    /// An answer's JSON as a `T`; an empty one is `null`.
+    export function read<T: json>(body: string): Result<T, HttpError> -> match (Json.decode<T>(body == "" ? "null" : body)) {
+        Ok(value) -> Ok(value),
+        Error(why) -> Http.error(502, "the service answered something else: ${why}"),
+    };
+
+    /// Names and values as a query or a form sends them.
+    export function form(pairs: list<(string, string)>): string -> uri_string.compose_query(pairs);
+
+    // httpc takes lists of bytes.
+    function text(s: string): unknown -> erlang.binary_to_list(s);
+}

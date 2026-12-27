@@ -10532,6 +10532,34 @@ fn release_nodes() {
     assert!(!ok && err.contains("does not answer on 192.0.2.1"), "{err}");
 }
 
+/// The OTP applications whose modules a program calls are in its release.
+#[test]
+fn release_has_the_otp_modules_it_calls() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("release_otp");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"calls\"\nversion = \"0.1.0\"\n").unwrap();
+    let src = "extern module application {\n    unchecked function ensure_all_started(app: atom): unknown;\n    unchecked function which_applications(): list<(atom, unknown, unknown)>;\n}\n\
+        extern module httpc { unchecked function request(url: list<int>): unknown; }\n\
+        module Main {\n    export function main(): unknown {\n        const before = List.any(application.which_applications(), a -> match (a) { (name, _, _) -> name == #inets });\n        \
+        return (Env.get(\"PORT\"), before, application.ensure_all_started(#inets), httpc.request([120, 58]));\n    }\n}\n";
+    std::fs::write(root.join("src/Main.potion"), src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&root).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/calls-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    let out = Command::new(pkg.join("bin/calls")).args(["run", "Main", "main"]).env("PORT", "4310").output().unwrap();
+    // `httpc` answers (it knows no `x:`), and nothing started inets before.
+    // The script leaves the environment's `PORT` as it is, here and in `start`.
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{{ok,<<\"4310\">>},false,{ok,[inets]},{error,{bad_scheme,\"x\"}}}", "{}", String::from_utf8_lossy(&out.stderr));
+    let script = std::fs::read_to_string(pkg.join("bin/calls")).unwrap();
+    assert!(!script.lines().any(|l| l.trim().starts_with("PORT=")), "{script}");
+}
+
 #[test]
 fn release_package() {
     if !have_erlang() {

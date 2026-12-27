@@ -19,11 +19,17 @@ fn main() {
     // The web package, for programs with `use Web;`.
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packages/web/src/Web");
     println!("cargo::rerun-if-changed={}", web.display());
-    let mut files: Vec<_> = std::fs::read_dir(&web).unwrap().map(|f| f.unwrap().path()).collect();
+    let mut files = Vec::new();
+    let mut folders = vec![web.clone()];
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()) {
+            if path.is_dir() { folders.push(path) } else { files.push(path) }
+        }
+    }
     files.sort();
     let mut list = String::from("&[\n");
     for file in files {
-        list += &format!("    ({:?}, include_str!({:?})),\n", format!("Web/{}", file.file_name().unwrap().to_str().unwrap()), file);
+        list += &format!("    ({:?}, include_str!({:?})),\n", format!("Web/{}", file.strip_prefix(&web).unwrap().display()), file);
     }
     std::fs::write(Path::new(&out).join("web.rs"), list + "]\n").unwrap();
 }

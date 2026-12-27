@@ -214,6 +214,8 @@ lessons = [
     "sealed-cookies",
     "sessions",
     "passwords",
+    "api-keys",
+    "oauth",
     "web-sockets",
 ]
 

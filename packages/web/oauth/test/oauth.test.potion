@@ -1,0 +1,111 @@
+use Web;
+
+extern module os {
+    unchecked function putenv(name: list<int>, value: list<int>): bool;
+}
+
+extern module unicode {
+    unchecked function characters_to_list(text: string): list<int>;
+}
+
+extern module uri_string {
+    unchecked function dissect_query(query: string): list<(string, string)>;
+}
+
+module OAuthTest {
+    // The site and Acme, on ports that are free.
+    function start() {
+        for (const name in ["PORT", "ACME_PORT"]) {
+            os.putenv(unicode.characters_to_list(name), unicode.characters_to_list("0"));
+        }
+        App.start();
+    }
+
+    // What the site answers a browser that has `cookies`.
+    function get(url: string, cookies: list<Cookie> = [], accept: string = "text/html"): Response ->
+        send("GET", url, {"accept": accept, "cookie": String.join([c in cookies -> "${c.name}=${c.value}"], "; ")});
+
+    function post(url: string, cookies: list<Cookie>, body: string = ""): Response ->
+        send("POST", url, {"accept": "text/html", "cookie": String.join([c in cookies -> "${c.name}=${c.value}"], "; "), "content-type": "application/x-www-form-urlencoded"}, body);
+
+    function send(method: string, url: string, headers: map<string, string>, body: string = ""): Response {
+        const [path, ...query] = String.split(url, "?");
+        const site = Site.handler();
+        const segments = [s in String.split(path, "/") if s != "" -> s];
+        return Http.response(site(Request(method, segments, asked(query), headers, body)));
+    }
+
+    function asked(query: list<string>): map<string, string> -> {
+        (name, value) in uri_string.dissect_query(String.join(query, "")) -> [name]: value
+    };
+
+    // Ada's answer at Acme to a login that the site started: where Acme
+    // sends the browser.
+    function answer(started: Response, yes: bool = true): string {
+        const query = asked(List.drop(String.split(Map.get(started.headers, "location") ?? "", "?"), 1));
+        const state = Map.get(query, "state") ?? "";
+        const back = "/login/acme/done?state=${state}";
+        return yes ? "${back}&code=${App.AcmeStore.allow(Auth.acme().back, Map.get(query, "code_challenge") ?? "")}" : "${back}&error=access_denied";
+    }
+
+    function log_in(): list<Cookie> {
+        const started = get("/login/acme");
+        const done = get(answer(started), started.cookies);
+        assert (done.status, done.headers) == (303, {"location": "/notes"});
+        return done.cookies;
+    }
+
+    test "log in with Acme, and use its notes" {
+        start();
+        assert get("/notes").status == 401;
+        const ada = log_in();
+        assert String.contains(get("/", ada).body, "The notes of Ada");
+        assert post("/notes", ada, "text=buy+tea").status == 303;
+        assert String.contains(get("/notes", ada).body, "<li>buy tea</li>");
+        // What Acme says about an empty note comes through.
+        assert post("/notes", ada, "text=").status == 422;
+        assert post("/notes/delete", ada).status == 303;
+        assert !String.contains(get("/notes", ada).body, "<li>");
+        // The same user the next time.
+        log_in();
+        assert Option.map(App.Users.find(1), u -> u.name) == Ok("Ada");
+        assert App.Users.find(2) == #none;
+        assert post("/logout", ada).status == 303;
+        assert get("/notes", ada).status == 401;
+    }
+
+    test "logins that are refused" {
+        start();
+        const started = get("/login/acme");
+        const good = answer(started);
+        assert get(answer(started, yes: false), started.cookies).status == 401;
+        // Not this browser, and another login of this browser.
+        assert get(good).status == 400;
+        assert get(good, get("/login/acme").cookies).status == 400;
+        assert get("${good}x", started.cookies).status == 401;
+        assert get(good, started.cookies).status == 303;
+        // A code works once.
+        assert get(good, started.cookies).status == 401;
+        assert get("/login/github").status == 404;
+    }
+
+    test "an API key" {
+        start();
+        const page = post("/keys", log_in()).body;
+        const [_, rest] = String.split(page, "<code>");
+        const [key, _] = String.split(rest, "</code>");
+        assert String.contains(key, "shop_") && String.length(key) == 48;
+        const with = (key: string): Response -> send("GET", "/api/notes", {"authorization": "Bearer ${key}"});
+        assert (with(key).status, with(key).body) == (200, "[]");
+        assert with("${key}x").status == 401;
+    }
+
+    test "Acme's access is taken back" {
+        start();
+        const ada = log_in();
+        assert get("/notes", ada).status == 200;
+        App.AcmeStore.revoke();
+        assert get("/notes", ada).status == 401;
+        assert get("/notes", log_in()).status == 200;
+    }
+}

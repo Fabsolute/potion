@@ -261,67 +261,69 @@ fn bin_script(p: &Project, erts: &str, otp: &str) -> String {
 #                                          put another version into the running
 #                                          system, keeping the servers' states
 set -e
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-NAME="{name}"
-VSN="{version}"
-ERTS_VSN="{erts}"
-OTP="{otp}"
-APPLICATION="{application}"
+# In small letters: a variable of the environment that has the name of one
+# here (`PORT`) would lose its value in the program.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+name="{name}"
+vsn="{version}"
+erts_vsn="{erts}"
+otp="{otp}"
+application="{application}"
 # After `update`, the version release_handler made permanent.
-if [ -f "$ROOT/releases/start_erl.data" ]; then
-    read -r ERTS_VSN VSN < "$ROOT/releases/start_erl.data" || true
+if [ -f "$root/releases/start_erl.data" ]; then
+    read -r erts_vsn vsn < "$root/releases/start_erl.data" || true
 fi
-if [ -d "$ROOT/erts-$ERTS_VSN" ]; then
-    BINDIR="$ROOT/erts-$ERTS_VSN/bin"
+if [ -d "$root/erts-$erts_vsn" ]; then
+    BINDIR="$root/erts-$erts_vsn/bin"
 else
     # Packaged without Erlang (`include_erlang = false`): the machine's.
-    if ! ERL_ROOT="$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null)"; then
-        echo "error: $NAME needs Erlang/OTP $OTP (erts $ERTS_VSN), and \`erl\` is not found" >&2
+    if ! erl_root="$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null)"; then
+        echo "error: $name needs Erlang/OTP $otp (erts $erts_vsn), and \`erl\` is not found" >&2
         exit 1
     fi
-    BINDIR="$ERL_ROOT/erts-$ERTS_VSN/bin"
+    BINDIR="$erl_root/erts-$erts_vsn/bin"
     if [ ! -d "$BINDIR" ]; then
-        echo "error: $NAME needs Erlang/OTP $OTP (erts $ERTS_VSN); $ERL_ROOT has another version" >&2
+        echo "error: $name needs Erlang/OTP $otp (erts $erts_vsn); $erl_root has another version" >&2
         exit 1
     fi
 fi
-ROOTDIR="$ROOT"
+ROOTDIR="$root"
 EMU=beam
 PROGNAME=erl
-POTION_ROOT="$ROOT"
+POTION_ROOT="$root"
 # The running version's potion.toml ([env] files); the one at the root is
 # the first version's.
-POTION_TOML="$ROOT/releases/$VSN/potion.toml"
-[ -f "$POTION_TOML" ] || POTION_TOML="$ROOT/potion.toml"
+POTION_TOML="$root/releases/$vsn/potion.toml"
+[ -f "$POTION_TOML" ] || POTION_TOML="$root/potion.toml"
 export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT POTION_TOML
-BOOT="$ROOT/releases/$VSN/start"
+boot="$root/releases/$vsn/start"
 # `[application] sys_config`: read as the VM boots.
-CONFIG=""
-[ -f "$ROOT/releases/$VSN/sys.config" ] && CONFIG="$ROOT/releases/$VSN/sys"
-# The node of a started system, `$NAME@localhost`: only on the loopback
+config=""
+[ -f "$root/releases/$vsn/sys.config" ] && config="$root/releases/$vsn/sys"
+# The node of a started system, `$name@localhost`: only on the loopback
 # interface, with a random cookie in var/ (never on a command line). The VM
 # reads it as $HOME/.erlang.cookie, so it runs with HOME=var until the
 # distribution is up, then gets the real HOME back.
-VAR="$ROOT/var"
+var="$root/var"
 distribution() {{
-    mkdir -p "$VAR"
-    chmod 700 "$VAR"
-    if [ ! -f "$VAR/.erlang.cookie" ]; then
-        (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$VAR/.erlang.cookie")
+    mkdir -p "$var"
+    chmod 700 "$var"
+    if [ ! -f "$var/.erlang.cookie" ]; then
+        (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$var/.erlang.cookie")
     fi
-    chmod 400 "$VAR/.erlang.cookie"
+    chmod 400 "$var/.erlang.cookie"
     # A running epmd is used as it is; otherwise one on loopback only.
     if ! "$BINDIR/epmd" -names > /dev/null 2>&1; then
         ERL_EPMD_ADDRESS=127.0.0.1 "$BINDIR/epmd" -daemon
     fi
     POTION_HOME="${{HOME:-}}"
     POTION_HAS_HOME="${{HOME+yes}}"
-    HOME="$VAR"
+    HOME="$var"
     export POTION_HOME POTION_HAS_HOME HOME
 }}
 # Starts the node, or says why not.
 start_node() {{
-    printf "%s" "case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$NAME\", 1, Names) andalso begin io:format(standard_error, \"error: $NAME is already running on this machine (node $NAME@localhost)~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$NAME@localhost', #{{name_domain => shortnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $NAME@localhost did not start: ~tp~n\", [NodeWhy]), halt(1) end, case os:getenv(\"POTION_HAS_HOME\") of \"yes\" -> os:putenv(\"HOME\", os:getenv(\"POTION_HOME\")); _ -> os:unsetenv(\"HOME\") end, os:unsetenv(\"POTION_HOME\"), os:unsetenv(\"POTION_HAS_HOME\")"
+    printf "%s" "case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$name\", 1, Names) andalso begin io:format(standard_error, \"error: $name is already running on this machine (node $name@localhost)~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$name@localhost', #{{name_domain => shortnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $name@localhost did not start: ~tp~n\", [NodeWhy]), halt(1) end, case os:getenv(\"POTION_HAS_HOME\") of \"yes\" -> os:putenv(\"HOME\", os:getenv(\"POTION_HOME\")); _ -> os:unsetenv(\"HOME\") end, os:unsetenv(\"POTION_HOME\"), os:unsetenv(\"POTION_HAS_HOME\")"
 }}
 # `start --name shop@10.0.0.5 [--port 9100]`: a node other machines reach,
 # listening on that address only (epmd too, when this starts it), with the
@@ -331,142 +333,142 @@ named() {{
     case "$1" in
         ?*@*.*.*.*) ;;
         *)
-            echo "error: --name $1: give the node's name and this machine's IPv4 address, as in --name $NAME@10.0.0.5" >&2
+            echo "error: --name $1: give the node's name and this machine's IPv4 address, as in --name $name@10.0.0.5" >&2
             exit 1
             ;;
     esac
-    NODE_NAME="${{1%%@*}}"
-    IP="${{1#*@}}"
-    OLD_IFS="$IFS"
+    node_name="${{1%%@*}}"
+    ip="${{1#*@}}"
+    old_ifs="$IFS"
     IFS=.
-    set -- $IP "$2"
-    IFS="$OLD_IFS"
-    for OCTET in "$1" "$2" "$3" "$4"; do
-        case "$OCTET" in
-            ""|*[!0-9]*) echo "error: --name $NODE_NAME@$IP: \`$IP\` is not an IPv4 address (this machine's, as in 10.0.0.5)" >&2; exit 1 ;;
+    set -- $ip "$2"
+    IFS="$old_ifs"
+    for octet in "$1" "$2" "$3" "$4"; do
+        case "$octet" in
+            ""|*[!0-9]*) echo "error: --name $node_name@$ip: \`$ip\` is not an IPv4 address (this machine's, as in 10.0.0.5)" >&2; exit 1 ;;
         esac
-        if [ "$OCTET" -gt 255 ]; then
-            echo "error: --name $NODE_NAME@$IP: \`$IP\` is not an IPv4 address (this machine's, as in 10.0.0.5)" >&2
+        if [ "$octet" -gt 255 ]; then
+            echo "error: --name $node_name@$ip: \`$ip\` is not an IPv4 address (this machine's, as in 10.0.0.5)" >&2
             exit 1
         fi
     done
-    IP_TUPLE="{{$1,$2,$3,$4}}"
-    PORT_ARGS=""
+    ip_tuple="{{$1,$2,$3,$4}}"
+    port_args=""
     if [ -n "$5" ]; then
         case "$5" in
             *[!0-9]*) echo "error: --port $5: give a port number, as in --port 9100" >&2; exit 1 ;;
         esac
-        PORT_ARGS="-kernel inet_dist_listen_min $5 -kernel inet_dist_listen_max $5"
+        port_args="-kernel inet_dist_listen_min $5 -kernel inet_dist_listen_max $5"
     fi
-    case "$NODE_NAME" in
-        *[!A-Za-z0-9_-]*) echo "error: --name $NODE_NAME@$IP: a node's name is letters, digits, \`_\` and \`-\`" >&2; exit 1 ;;
+    case "$node_name" in
+        *[!A-Za-z0-9_-]*) echo "error: --name $node_name@$ip: a node's name is letters, digits, \`_\` and \`-\`" >&2; exit 1 ;;
     esac
     if [ ! -f "${{HOME:-}}/.erlang.cookie" ]; then
         echo "error: a node needs the cookie ~/.erlang.cookie of the user that runs it, the same on each machine of its nodes (mode 400); Erlang would make up one of its own" >&2
         exit 1
     fi
-    mkdir -p "$VAR"
-    chmod 700 "$VAR"
+    mkdir -p "$var"
+    chmod 700 "$var"
     if ! "$BINDIR/epmd" -names > /dev/null 2>&1; then
-        ERL_EPMD_ADDRESS="$IP" "$BINDIR/epmd" -daemon
+        ERL_EPMD_ADDRESS="$ip" "$BINDIR/epmd" -daemon
     fi
 }}
 # Starts the named node, or says why not: an epmd that does not answer on
 # the node's address (one started for loopback only) would hide it.
 start_named() {{
-    printf "%s" "case gen_tcp:connect($IP_TUPLE, case os:getenv(\"ERL_EPMD_PORT\") of false -> 4369; EpmdPort -> list_to_integer(EpmdPort) end, [], 2000) of {{ok, EpmdSocket}} -> gen_tcp:close(EpmdSocket); {{error, _}} -> io:format(standard_error, \"error: the epmd that runs on this machine does not answer on $IP (it was started for loopback only, as by a start without --name), so other nodes would not find $NODE_NAME@$IP: stop it (epmd -kill) and start again~n\", []), halt(1) end, case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$NODE_NAME\", 1, Names) andalso begin io:format(standard_error, \"error: $NODE_NAME is already running on this machine~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$NODE_NAME@$IP', #{{name_domain => longnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $NODE_NAME@$IP did not start: ~tp~n\", [NodeWhy]), halt(1) end, ok = file:write_file(\"$VAR/node\", [\"$NODE_NAME@$IP\", 10])"
+    printf "%s" "case gen_tcp:connect($ip_tuple, case os:getenv(\"ERL_EPMD_PORT\") of false -> 4369; EpmdPort -> list_to_integer(EpmdPort) end, [], 2000) of {{ok, EpmdSocket}} -> gen_tcp:close(EpmdSocket); {{error, _}} -> io:format(standard_error, \"error: the epmd that runs on this machine does not answer on $ip (it was started for loopback only, as by a start without --name), so other nodes would not find $node_name@$ip: stop it (epmd -kill) and start again~n\", []), halt(1) end, case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$node_name\", 1, Names) andalso begin io:format(standard_error, \"error: $node_name is already running on this machine~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$node_name@$ip', #{{name_domain => longnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $node_name@$ip did not start: ~tp~n\", [NodeWhy]), halt(1) end, ok = file:write_file(\"$var/node\", [\"$node_name@$ip\", 10])"
 }}
 # release_handler's list of releases, made on the first start (and read
 # again by release_handler, which started without it).
 releases() {{
-    printf "%s" "case filelib:is_regular(\"$ROOT/releases/RELEASES\") of true -> ok; false -> ok = release_handler:create_RELEASES(\"$ROOT\", \"$ROOT/releases\", \"$ROOT/releases/$VSN/$NAME.rel\", []), ok = supervisor:terminate_child(sasl_sup, release_handler), {{ok, _}} = supervisor:restart_child(sasl_sup, release_handler) end"
+    printf "%s" "case filelib:is_regular(\"$root/releases/RELEASES\") of true -> ok; false -> ok = release_handler:create_RELEASES(\"$root\", \"$root/releases\", \"$root/releases/$vsn/$name.rel\", []), ok = supervisor:terminate_child(sasl_sup, release_handler), {{ok, _}} = supervisor:restart_child(sasl_sup, release_handler) end"
 }}
 # Starts the application; `permanent` for `start`: the VM stops with it.
 start_app() {{
-    printf "%s" "case application:ensure_all_started('$NAME', $1) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application \\\`~s\\\` did not start: ~tp~n\", ['$NAME', Why]), halt(1) end"
+    printf "%s" "case application:ensure_all_started('$name', $1) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application \\\`~s\\\` did not start: ~tp~n\", ['$name', Why]), halt(1) end"
 }}
 usage() {{
-    echo "usage: bin/$NAME start [--name $NAME@<this machine's IPv4 address> [--port <port>]]" >&2
-    echo "       bin/$NAME run Module function [erlang-term-args...]" >&2
-    echo "       bin/$NAME migrate" >&2
-    echo "       bin/$NAME update <package.tar.gz> [--check] [--allow-restart]" >&2
+    echo "usage: bin/$name start [--name $name@<this machine's IPv4 address> [--port <port>]]" >&2
+    echo "       bin/$name run Module function [erlang-term-args...]" >&2
+    echo "       bin/$name migrate" >&2
+    echo "       bin/$name update <package.tar.gz> [--check] [--allow-restart]" >&2
     exit 1
 }}
 case "${{1:-}}" in
     start)
         shift
-        NODE=""
-        PORT=""
+        node=""
+        port=""
         while [ $# -gt 0 ]; do
             case "$1" in
-                --name) [ $# -ge 2 ] || usage; NODE="$2"; shift 2 ;;
-                --port) [ $# -ge 2 ] || usage; PORT="$2"; shift 2 ;;
+                --name) [ $# -ge 2 ] || usage; node="$2"; shift 2 ;;
+                --port) [ $# -ge 2 ] || usage; port="$2"; shift 2 ;;
                 *) usage ;;
             esac
         done
-        if [ "$APPLICATION" != yes ]; then
-            echo "error: $NAME is not an application (no [application] in its potion.toml): use \`bin/$NAME run\`" >&2
+        if [ "$application" != yes ]; then
+            echo "error: $name is not an application (no [application] in its potion.toml): use \`bin/$name run\`" >&2
             exit 1
         fi
-        if [ -n "$NODE" ]; then
-            named "$NODE" "$PORT"
-            exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
-                -kernel inet_dist_use_interface "$IP_TUPLE" $PORT_ARGS \
+        if [ -n "$node" ]; then
+            named "$node" "$port"
+            exec "$BINDIR/erlexec" -boot "$boot" ${{config:+-config "$config"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
+                -kernel inet_dist_use_interface "$ip_tuple" $port_args \
                 -eval "$(start_named), $(releases), $(start_app permanent)."
         fi
-        if [ -n "$PORT" ]; then
+        if [ -n "$port" ]; then
             echo "error: --port goes with --name: a node without a name listens on loopback only" >&2
             exit 1
         fi
         distribution
-        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
+        exec "$BINDIR/erlexec" -boot "$boot" ${{config:+-config "$config"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
-            -eval "$(start_node), file:delete(\"$VAR/node\"), $(releases), $(start_app permanent)."
+            -eval "$(start_node), file:delete(\"$var/node\"), $(releases), $(start_app permanent)."
         ;;
     run)
         shift
         [ $# -ge 2 ] || usage
-        START=""
-        if [ "$APPLICATION" = yes ]; then START="$(start_app temporary),"; fi
-        MODULE="$1"
-        FUNCTION="$2"
+        start=""
+        if [ "$application" = yes ]; then start="$(start_app temporary),"; fi
+        module="$1"
+        function="$2"
         shift 2
-        ARGS=""
+        args=""
         for a in "$@"; do
-            if [ -z "$ARGS" ]; then ARGS="$a"; else ARGS="$ARGS, $a"; fi
+            if [ -z "$args" ]; then args="$a"; else args="$args, $a"; fi
         done
-        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
-            -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
+        exec "$BINDIR/erlexec" -boot "$boot" ${{config:+-config "$config"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
+            -eval "$start io:format(\"~tp~n\", ['Potion.$module':'$function'($args)]), halt()."
         ;;
     migrate)
         # The application's dependencies, not the application: only its
         # database entry starts.
-        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
-            -eval "application:load('$NAME'), {{ok, MigrateApps}} = application:get_key('$NAME', applications), [case application:ensure_all_started(MigrateApp) of {{ok, _}} -> ok; {{error, MigrateStart}} -> io:format(standard_error, \"error: application ~s did not start: ~tp~n\", [MigrateApp, MigrateStart]), halt(1) end || MigrateApp <- MigrateApps], {migrate}"
+        exec "$BINDIR/erlexec" -boot "$boot" ${{config:+-config "$config"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
+            -eval "application:load('$name'), {{ok, MigrateApps}} = application:get_key('$name', applications), [case application:ensure_all_started(MigrateApp) of {{ok, _}} -> ok; {{error, MigrateStart}} -> io:format(standard_error, \"error: application ~s did not start: ~tp~n\", [MigrateApp, MigrateStart]), halt(1) end || MigrateApp <- MigrateApps], {migrate}"
         ;;
     update)
         shift
-        SASL="$(ls -d "$ROOT"/lib/sasl-*/ebin | head -n 1)"
+        sasl="$(ls -d "$root"/lib/sasl-*/ebin | head -n 1)"
         # A node started with --name: by that name, with ~/.erlang.cookie.
-        if [ -f "$VAR/node" ]; then
-            read -r POTION_NODE < "$VAR/node"
+        if [ -f "$var/node" ]; then
+            read -r POTION_NODE < "$var/node"
             export POTION_NODE
-            UPDATE_IP="${{POTION_NODE#*@}}"
-            exec "$BINDIR/erlexec" -boot "$ROOT/releases/$VSN/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
-                -pa "$ROOT/releases/$VSN/potion" -pa "$SASL" \
-                -kernel inet_dist_use_interface "{{$(echo "$UPDATE_IP" | tr . ,)}}" \
-                -eval "potion_update:main()" -extra "$ROOT" "$NAME" "$VSN" "$@"
+            update_ip="${{POTION_NODE#*@}}"
+            exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
+                -pa "$root/releases/$vsn/potion" -pa "$sasl" \
+                -kernel inet_dist_use_interface "{{$(echo "$update_ip" | tr . ,)}}" \
+                -eval "potion_update:main()" -extra "$root" "$name" "$vsn" "$@"
         fi
-        if [ ! -f "$VAR/.erlang.cookie" ]; then
-            echo "error: $NAME has not been started here (bin/$NAME start)" >&2
+        if [ ! -f "$var/.erlang.cookie" ]; then
+            echo "error: $name has not been started here (bin/$name start)" >&2
             exit 1
         fi
-        HOME="$VAR"
+        HOME="$var"
         export HOME
-        exec "$BINDIR/erlexec" -boot "$ROOT/releases/$VSN/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
-            -pa "$ROOT/releases/$VSN/potion" -pa "$SASL" \
+        exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
+            -pa "$root/releases/$vsn/potion" -pa "$sasl" \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
-            -eval "potion_update:main()" -extra "$ROOT" "$NAME" "$VSN" "$@"
+            -eval "potion_update:main()" -extra "$root" "$name" "$vsn" "$@"
         ;;
     *)
         usage
