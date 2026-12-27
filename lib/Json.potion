@@ -71,7 +71,7 @@ module Json {
     /// Any JSON value, for JSON of no fixed shape: `Json.decode<Json>(text)`.
     /// A number with a fraction or an exponent is a `float`, any other an
     /// `int`.
-    export type Json = #null | bool | int | float | string | list<Json> | map<string, Json>;
+    export type Json = #null | bool | number | string | list<Json> | map<string, Json>;
 
     /// The value of type `T` that `text` holds, or an error naming the
     /// place, as `[2].age: expected int, found string`.
@@ -113,12 +113,12 @@ module Json {
     /// The smallest value of a number field, included:
     /// `struct User(@Json.min(18) age: int);` gives `age: must be at least 18`.
     @annotation<Field>(unique: true)
-    export portable function min(bound: int | float): Check<int | float> ->
+    export portable function min(bound: number): Check<number> ->
         (x -> x >= bound, "must be at least ${bound}");
 
     /// The largest value of a number field, included.
     @annotation<Field>(unique: true)
-    export portable function max(bound: int | float): Check<int | float> ->
+    export portable function max(bound: number): Check<number> ->
         (x -> x <= bound, "must be at most ${bound}");
 
     /// The smallest length of a `string` or list field, as `String.length`
@@ -134,7 +134,7 @@ module Json {
         (x -> is_short(x, length) || size(x) <= length, "must have a length of at most ${length}");
 
     @validates(min, max)
-    portable function range(low: int | float, high: int | float): Result<void, string> ->
+    portable function range(low: number, high: number): Result<void, string> ->
         low > high ? Error("no number is at least ${low} and at most ${high}") : Ok();
 
     @validates(min_length, max_length)
@@ -296,12 +296,13 @@ module "Potion.json@" {
     }
 
     // A `T: number`, from what the call passed for it (see `Potion.num@`):
-    // `0` for an `int`, `0.0` for a `float`, `#int64`.
+    // `0` for an `int`, `0.0` for a `float`, `#int64`, `#number` for either.
     export function number(kind: unknown): unknown {
         return match (kind) {
             n: int -> #int,
             f: float -> #float,
             #int64 -> #int64,
+            #number -> (#union, [#float, #int]),
             _ -> erlang.error(#function_clause),
         };
     }

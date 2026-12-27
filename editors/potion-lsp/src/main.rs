@@ -3360,7 +3360,7 @@ fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<Comple
         CompletionItem {
             label: "number".into(),
             kind: Some(CompletionItemKind::KEYWORD),
-            detail: Some("int, int64 or float: + - * /, comparisons and casts".into()),
+            detail: Some("int, int64, float or number: + - * /, comparisons and casts".into()),
             ..Default::default()
         },
         CompletionItem {
@@ -4353,8 +4353,10 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         return Some(markdown(format!("{}{}\n\n{doc}", item.label, item.detail.unwrap_or_default())));
     }
     // `<T: number>`
-    if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
-        return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
+    // (Not the type: `x: number`.)
+    let bound = tok > 1 && r.refs.get(&(tok - 2)).is_some_and(|&s| r.symbols[s].kind == resolve::SymKind::Type);
+    if r.tokens[tok].text == "number" && bound && r.tokens[tok - 1].text == ":" && !r.refs.contains_key(&tok) {
+        return Some(markdown("number\n\n`int`, `int64`, `float` or `number`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
     }
     // `unchecked m["tea"]`, `unchecked menu[drink] += 1`, `= unchecked stock;`
     if r.tokens[tok].text == "unchecked" && !r.refs.contains_key(&tok) {
@@ -7627,6 +7629,18 @@ mod tests {
         let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"sqrt".to_string()) && !labels.contains(&"square".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn number_type() {
+        // A type where one is written, a constraint after `<T:`, a name elsewhere
+        let src = "module M {\n    export function f(x: number): list<number> -> [x];\n    export function g<T: number>(x: T): T -> x;\n    export function h(number: int): int -> number;\n}\n";
+        for (line, col) in [(1, 26), (1, 40)] {
+            assert!(hover_text(src, line, col).is_some_and(|h| h.contains("type number = int | float")), "{:?}", hover_text(src, line, col));
+        }
+        assert!(hover_text(src, 2, 27).is_some_and(|h| h == "number"), "{:?}", hover_text(src, 2, 27));
+        assert!(hover_text(src, 3, 44).is_some_and(|h| h.contains("number: int")), "{:?}", hover_text(src, 3, 44));
+        assert!(completions(src).iter().any(|i| i.label == "number"));
     }
 
     #[test]

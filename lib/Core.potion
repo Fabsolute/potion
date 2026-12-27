@@ -10,6 +10,11 @@ module Core {
     /// 64-bit floating-point numbers.
     export native type float;
 
+    /// A number that is an `int` or a `float`, each value staying what it is:
+    /// `7 / 2` is 3 and `7 / 2.0` is 3.5. (A type parameter `<T: number>` is
+    /// one kind of number, `int64` too, and gives back the kind it took.)
+    export type number = int | float;
+
     /// `true` or `false`.
     export native type bool;
 

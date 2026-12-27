@@ -5461,6 +5461,7 @@ impl FnGen {
                 )
             }
             ExprKind::Var(name) => var(l, env.get(name).expect("type checker resolved variable")),
+            ExprKind::ToFloat(inner) if matches!(inner.kind, ExprKind::Int(_)) => const_code(l, e),
             ExprKind::ToFloat(inner) => {
                 let a = self.expr(inner, env);
                 remote(l, "erlang", "float", &[a])

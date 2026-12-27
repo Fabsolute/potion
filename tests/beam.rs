@@ -1306,8 +1306,8 @@ fn number_unions() {
 
     let one = |body: &str| format!("module U {{\n    {body}\n}}\n");
     for (src, want) in [
-        ("export function f(a: int | float): int -> a % 2;", "`%` is for integers, and a `float | int` may be a `float`: use `match` to take the integer"),
-        ("export function f(a: int | float): int -> a + 1;", "expected `int`, found `float | int`"),
+        ("export function f(a: int | float): int -> a % 2;", "`%` is for integers, and a `number` may be a `float`: use `match` to take the integer"),
+        ("export function f(a: int | float): int -> a + 1;", "expected `int`, found `number`"),
         ("export function f(a: int | float, s: string): int | float -> a + s;", "string"),
         ("export function f(a: int | #none): int -> a + 1;", "`"),
         ("export function f(a: int | float): int -> match (a) { x if x / 2 > 1 -> 1, _ -> 0 };", "a guard cannot use `/` of an `int | float`"),
@@ -1316,6 +1316,67 @@ fn number_unions() {
         let e = compile_error(&[("U.potion", &one(src))], &potion::Options::default());
         assert!(e.contains(want), "{src}\n{e}");
     }
+}
+
+/// The type `number`, and a `T: number` that is one.
+#[test]
+fn number_type() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+module Nums {
+    const LIMIT: float = 5;
+    const BOTH: list<number> = [1, 2.5];
+    struct Row(n: number);
+    export function sum(xs: list<number>): number -> List.sum(xs);
+    export function empty(): number -> List.sum<number>([]);
+    export function kept(): (int, float, int64) -> (List.sum([1, 2]), List.sum([1, 2.5]), List.sum<int64>([1, 2]));
+    // Each value stays what it is written as.
+    export function written(c: bool, n: int): (number, number, number, list<number>, map<string, number>, Option<list<list<number>>>) ->
+        (c ? n : 0.5, match (n) { 0 -> 0.5, 1 -> n, _ -> raise "no" }, LIMIT, BOTH, {"a": 1, "b": 2.5}, Ok([[1, 2.5], [3]]));
+    export function floats(): list<float> -> [1, 2.5];
+    function show(n: number): string -> "${n}";
+    export function generic<T: number>(a: T, b: T): (bool, string, T, T, string) -> (a == b, show(a), (T) 2.5, a / b, Json.encode(b));
+    export function either(a: number, b: number): (bool, string, number, number, string) -> generic(a, b);
+    export function ints(a: int, b: int): (bool, string, int, int, string) -> generic(a, b);
+    export function read(text: string): Result<number, string> {
+        const row = Json.decode<Row>(text)?;
+        return Ok(row.n);
+    }
+    export function read_as<T: number>(text: string): Result<T, string> -> Json.decode<T>(text);
+    export function read_number(text: string): Result<number, string> -> read_as<number>(text);
+    export function wide(x: int64): number -> x;
+    export pure function pick(c: bool, n: int): (number, list<number>) -> (c ? n : 0.5, [n, 2.5]);
+    // Still a name like any other.
+    export function named(number: int): number { const n: number = number; return n; }
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("number_type-{mode:?}"));
+        build_with("Nums.potion", src, &dir, mode);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Nums"),
+                "{'Potion.Nums':sum([1, 2.5]), 'Potion.Nums':sum([1, 2]), 'Potion.Nums':empty()} =:= {3.5, 3, 0}",
+                "'Potion.Nums':kept() =:= {3, 3.5, 3}",
+                "'Potion.Nums':written(true, 1) =:= {1, 1, 5.0, [1, 2.5], #{<<\"a\">> => 1, <<\"b\">> => 2.5}, {ok, [[1, 2.5], [3]]}}",
+                "'Potion.Nums':floats() =:= [1.0, 2.5]",
+                "'Potion.Nums':either(1, 1.0) =:= {true, <<\"1\">>, 2.5, 1.0, <<\"1.0\">>}",
+                "'Potion.Nums':ints(7, 2) =:= {false, <<\"7\">>, 2, 3, <<\"2\">>}",
+                "{'Potion.Nums':read(<<\"{\\\"n\\\": 1}\">>), 'Potion.Nums':read(<<\"{\\\"n\\\": 1.5}\">>)} =:= {{ok, 1}, {ok, 1.5}}",
+                "{'Potion.Nums':read_number(<<\"1\">>), 'Potion.Nums':read_number(<<\"1.0\">>)} =:= {{ok, 1}, {ok, 1.0}}",
+                "{'Potion.Nums':wide(3), 'Potion.Nums':named(4)} =:= {3, 4}",
+                "{'Potion.Nums':pick(true, 1), 'Potion.Nums':pick(false, 1)} =:= {{1, [1, 2.5]}, {0.5, [1, 2.5]}}",
+            ],
+        );
+    }
+    let e = compile_error(&[("U.potion", "module U { export function f(xs: list<number>): int -> List.sum(xs); }")], &potion::Options::default());
+    assert!(e.contains("expected `int`, found `number`"), "{e}");
+    let e = compile_error(&[("U.potion", "module U { export function f(xs: list<int64 | float>): int64 | float -> List.sum(xs); }")], &potion::Options::default());
+    assert!(e.contains("needs `T` to be a number (`int`, `int64`, `float` or `number`), and here it is `float | int64`"), "{e}");
 }
 
 #[test]
@@ -13519,13 +13580,13 @@ fn validated_annotation_errors_in() {
 #[test]
 fn json_check_errors() {
     let errors = [
-        ("struct S(@Json.min(1) a: string);", "`@Json.min` checks a `float | int`, and field `a` is a `string`"),
-        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` checks a `float | int`, and field `a` is a `T`"),
-        ("struct S(@Json.min(1) a: int | string);", "`@Json.min` checks a `float | int`, and field `a` is an `int | string`"),
-        ("struct S(@Json.min(\"a\") a: int);", "type mismatch: expected `float | int`, found `string`"),
+        ("struct S(@Json.min(1) a: string);", "`@Json.min` checks a `number`, and field `a` is a `string`"),
+        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` checks a `number`, and field `a` is a `T`"),
+        ("struct S(@Json.min(1) a: int | string);", "`@Json.min` checks a `number`, and field `a` is an `int | string`"),
+        ("struct S(@Json.min(\"a\") a: int);", "type mismatch: expected `number`, found `string`"),
         ("struct S(@Json.max_length(1) a: int);", "`@Json.max_length` checks a `list<int> | string`, and field `a` is an `int`"),
         ("struct S(@Json.min_length(1.5) a: string);", "type mismatch: expected `int`, found `float`"),
-        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@least` checks a `float | int`"),
+        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@least` checks a `number`"),
     ];
     for (decl, expected) in errors {
         let src = format!("{decl}\nmodule Q {{ export function z(): int {{ return 0; }} }}");
@@ -14161,7 +14222,7 @@ fn constraints() {
     let errors = [
         ("module Q { function big<T: number>(x: T): bool; function big(x) if (x * 2 > 10) -> true; function big(_) -> false; export function f(): bool -> big(3); }", "a guard cannot use arithmetic on a `T` of `<T: number>`"),
         ("interface Sc for T { function scale<N: number>(s: T, by: N): T; }\nmodule Q { export function f(): int -> 0; }", "`scale`: a function of an interface has no constraints yet"),
-        ("module Q { export function f(): string -> Constraints.sum([\"a\"]); }", "`Constraints.sum` needs `T` to be a number (`int`, `int64` or `float`), and here it is `string`"),
+        ("module Q { export function f(): string -> Constraints.sum([\"a\"]); }", "`Constraints.sum` needs `T` to be a number (`int`, `int64`, `float` or `number`), and here it is `string`"),
         ("struct L(k: int) {}\nmodule Q { export function f(): L -> Constraints.total([L(1)]); }", "`Constraints.total` needs `T` to implement `Money`, and `L` does not"),
         ("module Q { export function f(ms: list<Money>): Money -> Constraints.total(ms); }", "`T` of `Constraints.total` cannot be `Money` itself"),
         ("module Q { export function f<T: Euro>(x: T): T -> x; }", "`Euro` is not an interface"),
@@ -14549,7 +14610,7 @@ module M {
     }\n";
     let dir3 = out_dir("clauses_returns");
     build_bodies(&[("W.potion", src)], &potion::Options::default(), &dir3);
-    assert_erlang(&dir3, &["'Potion.W':demo() =:= {[1], [<<\"a\">>], [[1], [2]], 1.0}", "'Potion.W':both(<<\"b\">>) =:= [<<\"b\">>]"]);
+    assert_erlang(&dir3, &["'Potion.W':demo() =:= {[1], [<<\"a\">>], [[1], [2]], 1}", "'Potion.W':both(<<\"b\">>) =:= [<<\"b\">>]"]);
     let (checked, picks) = potion::typecheck::with_clause_picks(|| potion::check_file(Path::new("W.potion"), src, &[]));
     checked.unwrap();
     let mut got: Vec<(usize, usize, Vec<usize>, String)> = picks.iter().map(|p| (p.span.line, p.span.col, p.clauses.clone(), p.ty.to_string())).collect();

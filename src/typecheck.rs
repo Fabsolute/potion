@@ -3401,7 +3401,8 @@ pub fn needs_hidden(b: &Bound, others: &Interfaces) -> bool {
         })
 }
 
-/// The argument that says what `T` is: `0`, `0.0` or `#int64` for a number,
+/// The argument that says what `T` is: `0`, `0.0`, `#int64` or `#number` for a
+/// number,
 /// the module of a struct.
 fn hidden_value(e: ExprKind, span: Span) -> Expr {
     let mut e = Expr::new(e, span);
@@ -5194,6 +5195,15 @@ impl FnCtx<'_> {
                 let ExprKind::Typed(mut inner, want) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
                 let t = self.expr_expecting(&mut inner, Some(&want), scopes)?;
                 coerce(&want, &mut inner, &t)?;
+                // A `float` for good, also where a `number` is expected (see
+                // [`as_number`]).
+                inner.kind = match inner.kind {
+                    ExprKind::ToFloat(x) if want == Type::Float => match x.kind {
+                        ExprKind::Int(n) => ExprKind::Float(format!("{n}.0")),
+                        _ => ExprKind::Cast(Type::Float, x),
+                    },
+                    k => k,
+                };
                 *e = *inner;
                 want
             }
@@ -6183,6 +6193,11 @@ impl FnCtx<'_> {
                 let t = binary_type(op, &lt, &rt, span)?;
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     self.native_equality(&lt, span)?;
+                    // A `T: number` may be a `number`, compared by its value:
+                    // the code generator goes by the side's type.
+                    if number_var(&lt).is_some() {
+                        l.ty = Some(Type::union(vec![Type::Int, Type::Float]).expect("numbers"));
+                    }
                 }
                 if let (Some(v), Some(f)) = (number_var(&lt), num_op(op)) {
                     let (a, b) = (std::mem::replace(&mut **l, Expr::new(ExprKind::Bool(false), span)), std::mem::replace(&mut **r, Expr::new(ExprKind::Bool(false), span)));
@@ -10423,11 +10438,12 @@ impl FnCtx<'_> {
                         Type::Int => ExprKind::Int("0".into()),
                         Type::Float => ExprKind::Float("0.0".into()),
                         Type::Int64 => ExprKind::Atom("int64".into()),
+                        t if number_union(t) && !has_int64(t) => ExprKind::Atom("number".into()),
                         Type::Var(v) if bound_of(v).is_some_and(|c| c.number) => ExprKind::Var(hidden_param(v)),
                         Type::Var(v) => {
                             return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number, and `{v}` may be any type: write `<{v}: number>`"), span));
                         }
-                        _ => return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number (`int`, `int64` or `float`), and here it is `{t}`"), span)),
+                        _ => return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number (`int`, `int64`, `float` or `number`), and here it is `{t}`"), span)),
                     }
                 } else {
                     let wants: Vec<Type> = b
@@ -12445,6 +12461,13 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             return Ok(());
         }
     }
+    // A `T` of `<T: number>` is a `number`, whatever number it is.
+    if number_union(expected) && !has_int64(expected) && number_var(found).is_some() {
+        return Ok(());
+    }
+    if as_number(expected, e, found) {
+        return Ok(());
+    }
     if *expected == Type::Float && matches!(found, Type::Int | Type::Int64) {
         to_float(e);
         Ok(())
@@ -12773,11 +12796,57 @@ fn has_tag(t: &Type, tag: &str) -> bool {
 fn to_float(e: &mut Expr) {
     let span = e.span;
     let inner = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
-    *e = match inner.kind {
-        ExprKind::Int(text) => Expr::new(ExprKind::Float(format!("{text}.0")), span),
-        _ => Expr::new(ExprKind::ToFloat(Box::new(inner)), span),
-    };
+    *e = Expr::new(ExprKind::ToFloat(Box::new(inner)), span);
     e.ty = Some(Type::Float);
+}
+
+/// Integers next to floats became floats (`[1, 2.5]` is a `list<float>`):
+/// where a `number` is expected each value stays what it is written as, in
+/// a list, map or tuple literal, `c ? a : b` and `match`. Whether `e` (of
+/// type `found`) fits `expected` so.
+fn as_number(expected: &Type, e: &mut Expr, found: &Type) -> bool {
+    let both = |t: &Type| t.members().contains(&Type::Int) && t.members().contains(&Type::Float);
+    fn holds(t: &Type, both: &dyn Fn(&Type) -> bool) -> bool {
+        both(t)
+            || match t {
+                Type::List(e) => holds(e, both),
+                Type::Map(k, v) => holds(k, both) || holds(v, both),
+                Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds(t, both)),
+                _ => false,
+            }
+    }
+    if !holds(expected, &both) {
+        return false;
+    }
+    if both(expected) && *found == Type::Float {
+        if let ExprKind::ToFloat(x) = &mut e.kind {
+            *e = std::mem::replace(&mut **x, Expr::new(ExprKind::Bool(false), e.span));
+            return true;
+        }
+    }
+    let fit = |want: &Type, x: &mut Expr| x.ty.clone().is_some_and(|t| coerce(want, x, &t).is_ok());
+    let mut probe = e.clone();
+    let fits = match (expected, &mut probe.kind) {
+        (_, ExprKind::Cond(_, a, b)) => fit(expected, a) && fit(expected, b),
+        (_, ExprKind::Match(_, arms)) => arms.iter_mut().all(|a| match &mut a.body {
+            // (A value that never comes has no type.)
+            ArmBody::Expr(x) => matches!(x.kind, ExprKind::Raise(_)) || fit(expected, x),
+            ArmBody::Block(_) => true,
+        }),
+        (Type::List(want), ExprKind::List(items)) => items.iter_mut().all(|x| fit(want, x)),
+        (Type::Tuple(want), ExprKind::Tuple(items)) => want.len() == items.len() && items.iter_mut().zip(want).all(|(x, w)| fit(w, x)),
+        (Type::Map(wk, wv), ExprKind::Map(entries)) => entries.iter_mut().all(|(k, v)| fit(wk, k) && fit(wv, v)),
+        // `Ok([1, 2.5])` as an `Option<list<number>>`.
+        (Type::Union(ms), ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_)) => {
+            return ms.iter().any(|m| as_number(m, e, found));
+        }
+        _ => false,
+    };
+    if fits {
+        probe.ty = Some(expected.clone());
+        *e = probe;
+    }
+    fits
 }
 
 fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {

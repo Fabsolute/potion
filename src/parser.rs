@@ -768,7 +768,7 @@ fn equal_in(p: &Pattern) -> Option<Span> {
 /// The error for a type name nothing declares.
 pub fn unknown_type(name: &str) -> String {
     format!(
-        "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
+        "unknown type `{name}` (supported: int, int64, float, number, bool, void, atom, string, list<T>, map<K, V>, \
          (T1, T2, ...), #atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, Fn<In, Out>, \
          Topic<K, M>, names declared with `type Name = ...;` in this module, \
          structs, and `Module.Name` for a type another module exports){}",

@@ -494,6 +494,8 @@ impl std::fmt::Display for Type {
                 return write!(f, "Fn<{}>", items.join(", "));
             }
             Type::Rest => "...",
+            // `int | float` (lib/Core.potion).
+            Type::Union(ms) if **ms == [Type::Float, Type::Int] => "number",
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, "#{}", atom_text(a)),

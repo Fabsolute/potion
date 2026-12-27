@@ -3167,6 +3167,10 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             s
         }
         // Round-to-nearest, like erlang:float/1.
+        ExprKind::ToFloat(a) if matches!(a.kind, ExprKind::Int(_)) => match &a.kind {
+            ExprKind::Int(n) => format!("{n}.0_f64"),
+            _ => unreachable!(),
+        },
         ExprKind::ToFloat(a) => each_number(cx, a, |x, t| if *t == Type::Float { x.to_string() } else { format!("({x} as f64)") }),
         ExprKind::Cast(target, a) if a.ty.as_ref().is_some_and(number_union) => each_number(cx, a, |x, t| match (t, target) {
             (Type::Float, Type::Int64 | Type::Int) => format!("trunc_i64({x})?"),

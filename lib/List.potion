@@ -180,7 +180,7 @@ module List {
     }
 
     /// The elements added up: `sum([1, 2, 3])` is 6, and an empty list gives
-    /// 0 (`0.0` for a `list<float>`). An `int64` sum outside 64 bits raises
+    /// 0 (`0.0` for a `list<float>`). Of a `list<number>` it is a `number`. An `int64` sum outside 64 bits raises
     /// `int_overflow`. (Not in pure functions yet: native code has no
     /// functions with a `number` constraint.)
     export function sum<T: number>(xs: list<T>): T {

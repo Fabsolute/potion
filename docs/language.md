@@ -25,6 +25,7 @@ Comments start with `//` and run to the end of the line.
 | `int` | integers of any size | integer |
 | `int64` | 64-bit signed integers | integer; overflow raises `int_overflow` |
 | `float` | 64-bit floats | float |
+| `number` | an `int` or a `float`, see [`number`](#numbers-that-are-either-number) | integer or float |
 | `bool` | `true`, `false` | `true`, `false` atoms |
 | `void` | no value | the atom `ok` |
 | `atom` | `#ok`, `#"two words"` | atom |
@@ -480,7 +481,7 @@ module Division {
   `(#ok, int) | (#error, string)` is fine: the first elements differ.
 - A union value cannot be used as one of its members (`+` on `int | string`
   is an error) until `match` has taken it apart. Numbers are the exception:
-  see [`int | float`](#numbers-that-are-either-int--float).
+  see [`number`](#numbers-that-are-either-number).
 - An atom literal is of its literal type: `let r = (#ok, 5);` is an
   `(#ok, int)`, which fits `DivideResult`. In lists and maps atoms count as
   `atom` (`[#a, #b]` is a `list<atom>`). List and map literals whose values
@@ -1647,7 +1648,9 @@ module Totals {
 - A function's type parameter may have a constraint: `<T: number>`,
   `<T: json>`, or interfaces, `<T: Money>`, `<T: Money & Named>`. Each call
   checks it: a `T: Money` is a struct that implements `Money`.
-- `number` is `int`, `int64` or `float`. A `T: number` has `+`, `-`, `*`,
+- `number` is `int`, `int64` or `float`, or the type
+  [`number`](#numbers-that-are-either-number), either of `int` and `float`.
+  A `T: number` has `+`, `-`, `*`,
   `/`, unary `-`, comparisons and casts (`(T) n`, `(float) x`), each as for
   the type it is: `int64` checks for overflow, `/` divides integers as
   `div`. `%` is not there (a `float` has none). An integer literal is a `T`
@@ -1696,7 +1699,7 @@ module Totals {
 - On the BEAM, a function whose constraint is `number`, or an interface with
   a function that takes no `T` first (`empty`), takes one more argument per
   such type parameter, last: `0` for `int`, `0.0` for `float`, `int64` for
-  `int64`, and the struct's module for an interface. From Erlang this
+  `int64`, `number` for `number`, and the struct's module for an interface. From Erlang this
   is `'Potion.Totals':sum([1, 2], 0)` and
   `'Potion.Totals':total(Ms, 'Potion.Euro')`; from Elixir,
   `Potion.Totals.total(ms, Potion.Euro)` (the struct's Elixir module has
@@ -3152,39 +3155,48 @@ From lowest to highest precedence:
 `...` is not an operator: it only appears inside list and map literals and
 list patterns.
 
-### Numbers that are either: `int | float`
+### Numbers that are either: `number`
 
 ```potion
 module Price {
-    type Num = int | float;
+    export function total(price: number, count: int): number -> price * count;   // 5 * 2 is 10, 2.5 * 2 is 5.0
 
-    export function total(price: Num, count: int): Num -> price * count;   // 5 * 2 is 10, 2.5 * 2 is 5.0
+    export function with_tip(price: number, rate: float): float -> price + price * rate;
 
-    export function with_tip(price: Num, rate: float): float -> price + price * rate;
-
-    export function label(price: Num): string -> price == 0 ? "free" : "costs ${price}";
+    export function label(price: number): string -> price == 0 ? "free" : "costs ${price}";
 }
 ```
 
+- `number` is another name of `int | float` (declared in
+  [`lib/Core.potion`](../lib/Core.potion)): a value that is one or the other.
 - `+ - * /`, unary `-`, `== != < <= > >=`, the casts `(int)`, `(int64)` and
-  `(float)`, and `"${x}"` work on an `int | float` (and an `int64 | float`)
-  as it is, in pure functions too. The value says what happens, and an
+  `(float)`, and `"${x}"` work on a `number` (and an `int64 | float`) as it
+  is, in pure functions too. The value says what happens, and an
   integer stays an integer:
 
   | `a` | `b` | `a + b`, `a - b`, `a * b`, `a / b` |
   |---|---|---|
-  | `int \| float` | `int \| float` or `int` | `int \| float`: two integers give an integer (`7 / 2` is `3`), a float with anything a float |
-  | `int \| float` | `float` | `float` |
+  | `number` | `number` or `int` | `number`: two integers give an integer (`7 / 2` is `3`), a float with anything a float |
+  | `number` | `float` | `float` |
 
 - Comparisons are by value, `==` too: `1` equals `1.0`. (Inside a list,
   tuple or map, as in `(1, x) == (1, y)`, and in a pattern, an `int` and a
   `float` are never equal.)
-- `%`, the bit operators and shifts are for integers: an `int | float` is
-  an error there. Take the integer with `match`, or cast.
+- `%`, the bit operators and shifts are for integers: a `number` is an
+  error there. Take the integer with `match`, or cast.
 - An `int` literal next to an `int64 | float` is an `int64`, and integer
   results are checked for its range, as for an `int64`.
 - In a guard, `/` and arithmetic on an `int64 | float` are errors: the BEAM
   has no one operator for them there.
+- Where a `number` is expected, each value stays what it is written as:
+  `const xs: list<number> = [1, 2.5];` holds the integer 1, and `c ? 1 : 2.5`
+  may give it. Without that type, `[1, 2.5]` is a `list<float>`.
+- An `int64` fits a `number`, and is an `int` there: its range is no longer
+  checked.
+- `<T: number>` (see [constraints](#constraints)) is something else: `T` is one
+  kind of number, `int64` too, and the function gives back the kind it took
+  (`List.sum` of a `list<int>` is an `int`). `T` may also be `number`
+  itself: `List.sum` of a `list<number>` is a `number`.
 
 ### The conditional `c ? a : b`
 
@@ -4778,7 +4790,7 @@ module Api {
   They are made where those of `Json` are, all of a field in the order
   written. The field's type, or that of the value in its `Option`, must
   convert to `T`, or it is an error when compiling: a
-  `Json.Check<int | float>`, as `@Json.min` gives, goes on an `int` and on
+  `Json.Check<number>`, as `@Json.min` gives, goes on an `int` and on
   a `float`. A type parameter that no argument tells comes from the field
   (`Json.min_length<T>` gives a `Json.Check<string | list<T>>`). The message stands alone after the
   place (`seats: must be even`), and in `Json.decode_texts` without it. To
@@ -4823,7 +4835,7 @@ module Api {
   `T` among its members cannot be read or written: write an `Option<T>`, or
   a struct with a field of type `T`.
 - JSON of no fixed shape is `Json.decode<Json>(text)`, with the lib's type
-  `Json = #null | bool | int | float | string | list<Json> | map<string, Json>`:
+  `Json = #null | bool | number | string | list<Json> | map<string, Json>`:
   a number with a fraction or an exponent is a `float`, any other an `int`.
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
