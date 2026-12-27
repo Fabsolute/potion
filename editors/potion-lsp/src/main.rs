@@ -3897,7 +3897,7 @@ fn annotation_functions(src: &str) -> Vec<(String, String, String)> {
 }
 
 /// After `@`: the functions marked `@annotation<...>` (as this file reaches
-/// them), and Core's `annotation` and `deprecated`.
+/// them), and Core's `annotation`, `deprecated` and `validates`.
 fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let line = text.lines().nth(tdp.position.line as usize)?;
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -3916,7 +3916,8 @@ fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPos
             items.push(CompletionItem { label, kind: Some(CompletionItemKind::FUNCTION), detail: Some(detail), ..Default::default() });
         }
     };
-    push("annotation".into(), "Core.annotation<Where>(): marks a function as an annotation".into());
+    push("annotation".into(), "Core.annotation<Where>(unique: bool = false): marks a function as an annotation".into());
+    push("validates".into(), "Core.validates(...): marks a function that validates the annotations named".into());
     push("deprecated".into(), "Core.deprecated(message: string): each call warns".into());
     // The module whose block the place is in (its own functions bare).
     let inside_module = {
@@ -6907,13 +6908,13 @@ mod tests {
         assert!(shown("@Shop.get(\"/orders/${id}\")", 7).contains("A route of a struct's function"));
         assert!(shown("@Shop.column", 8).contains("column(name: string)"));
         assert!(shown("@deprecated", 4).contains("function deprecated(message: string)"));
-        assert!(shown("@annotation<Field>", 3).contains("function annotation<Where>()"));
-        // after `@`: annotations, and Core's two
+        assert!(shown("@annotation<Field>", 3).contains("function annotation<Where>(unique: bool = false)"));
+        // after `@`: annotations, and Core's three
         let typing = text.replace("    @Shop.get(Shop.ORDERS)", "    @");
         let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(Shop.ORDERS)").unwrap();
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
         let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        assert!(["annotation", "deprecated", "validates", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
         // reading them: Core's `annotations`, and `Annotated`'s fields as
         // the receiver's type gives them
         {
@@ -6929,6 +6930,15 @@ mod tests {
         assert!(shown("export function show", 17).contains("): Shop.Reply"));
         // a call of a `@deprecated` function is struck out
         assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
+    }
+
+    #[test]
+    fn validating_annotations() {
+        let src = "module Slots {\n    @annotation<Field>(unique: true)\n    export function from(hour: int): int -> hour;\n\n    @validates(from)\n    pure function early(hour: int): Option<string> -> hour < 0 ? Ok(\"no\") : #none;\n}\n";
+        assert!(hover_text(src, 4, 7).unwrap().contains("function validates("));
+        // the name in it is the annotation's function
+        assert!(hover_text(src, 4, 17).unwrap().contains("function from(hour: int): int"));
+        assert!(hover_text(src, 1, 6).unwrap().contains("function annotation<Field>(unique: bool = false)"));
     }
 
     #[test]

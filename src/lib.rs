@@ -2125,9 +2125,9 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     fn names(e: &ast::Expr) -> bool {
         matches!(e.kind, ExprKind::Var(_)) || e.children().into_iter().any(names)
     }
-    for x in module.annotations.iter().flat_map(|a| &a.args) {
+    for (a, x) in module.annotations.iter().flat_map(|a| a.args.iter().map(move |x| (a, x))) {
         expr(x, &mut out);
-        if names(x) {
+        if names(x) && !consts::validates(module, a) {
             add(builtin::TEMPLATE, x.span, &mut out);
             add(builtin::PARAM, x.span, &mut out);
         }

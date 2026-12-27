@@ -32,6 +32,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("IO.potion", include_str!("../lib/IO.potion")),
     ("Iterable.potion", include_str!("../lib/Iterable.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
+    ("Key.potion", include_str!("../lib/Key.potion")),
     ("Keyword.potion", include_str!("../lib/Keyword.potion")),
     ("Node.potion", include_str!("../lib/Node.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
@@ -58,6 +59,9 @@ pub const FILES: &[(&str, &str)] = &[
 /// Template` of its own next to a package whose annotations take the lib's.
 pub const PARAM: &str = "Core.Param";
 pub const TEMPLATE: &str = "Core.Template";
+
+/// `Json.Key`: what an annotation gives that names a field's JSON key.
+pub const JSON_KEY: &str = "Json.Key";
 
 /// The path a lib file is reported under (in errors and in the `-file`
 /// attribute): `<potion lib>/Core.potion`. Editors can show the text from
@@ -148,7 +152,7 @@ pub fn native_function(name: &str) -> Option<&'static crate::ast::Function> {
     modules().iter().find(|m| m.name == "Core")?.natives.iter().find(|f| f.name == name)
 }
 
-/// Core's `annotation` or `deprecated`, which work only after `@`.
+/// Core's `annotation`, `deprecated` or `validates`, which work only after `@`.
 pub fn annotation_function(name: &str) -> Option<&'static crate::ast::Function> {
     if !crate::parser::ANNOTATION_FUNCTIONS.contains(&name) {
         return None;

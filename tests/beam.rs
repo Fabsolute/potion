@@ -13057,6 +13057,108 @@ fn json_own_check_errors() {
 }
 
 #[test]
+fn validated_annotations() {
+    // The keys come from a program's own annotation, on the BEAM and in Rust.
+    let extra = r#"struct Row(@ValidatedAnnotations.column("n") @K.even n: int, @K.long("a", up: true) t: string);
+module K {
+    const DASH = "-";
+    @annotation<Field>
+    export pure function even(): Json.Check<int> -> (n -> n % 2 == 0, "must be even");
+    @annotation<Field>
+    export function long(name: string, up: bool = false): Json.Key -> Json.Key(match (up) { true -> "${DASH}${name}", false -> name });
+    export pure function copy(text: string): string -> match (Json.decode<Row>(text)) {
+        Ok(r) -> Json.encode(r),
+        Error(e) -> e,
+    };
+}
+"#;
+    let checks = [
+        r##"'Potion.K':copy(<<"{\"col_n\": 2, \"-a\": \"x\"}">>) =:= <<"{\"col_n\":2,\"-a\":\"x\"}">>"##,
+        r##"'Potion.K':copy(<<"{\"col_n\": 1, \"-a\": \"x\"}">>) =:= <<"col_n: must be even">>"##,
+        r##"element(1, 'Potion.ValidatedAnnotations':demo()) =:= <<"{\"start\":9,\"col_room\":\"Blue\"}">>"##,
+        "begin [{<<\"start\">>, _}] = element(2, 'Potion.ValidatedAnnotations':demo()), true end",
+        // What only the compiler calls is left out.
+        "not lists:any(fun({F, _}) -> lists:member(F, [in_order, step_fits, fits]) end, 'Potion.ValidatedAnnotations':module_info(functions))",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("validated-annotations-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("ValidatedAnnotations.potion"), read_example("ValidatedAnnotations.potion")), (PathBuf::from("K.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let probe = mode.probe("K");
+        let mut all = vec![probe.as_str()];
+        all.extend(checks);
+        assert_erlang(&dir, &all);
+    }
+}
+
+#[test]
+fn validated_annotation_errors() {
+    // On the annotations: after what is wrong with their types.
+    let decl = r#"@annotation<Field> export function from(n: int): string -> "";
+        @annotation<Field>(unique: true) export function to(n: int, m: int = 9): string -> "";
+        @validates(from, to) pure function order(a: int, b: int, c: int): Option<string> -> match ((a, b)) {
+            (0, _) -> Ok("zero"),
+            (x, y) if x > y -> Ok("${x} is after ${y}, ${c}"),
+            _ -> deep(a) ? #none : Ok("deep"),
+        };
+        pure function deep(n: int): bool -> n == 50 || deep(n + 1);
+        @annotation<Field> export pure function key(k: string): Json.Key -> Json.Key("${k}!");
+        @annotation<Fn<..., int>>(unique: true) export function once(): int -> 1;"#;
+    let errors = [
+        ("struct S(@Q.from(5) @Q.to(2) a: int);", "5 is after 2, 9"),
+        ("struct S(@Q.to(2, 4) @Q.from(1) @Q.from(5) a: int);", "5 is after 2, 4"),
+        ("struct S(@Q.from(0) @Q.to(m: 1, n: 2) a: int);", "zero"),
+        ("struct S(@Q.from(51) @Q.to(60) a: int);", "`order` of `Q`, which validates `@Q.to`, cannot be computed: computing `deep` takes too many calls"),
+        ("struct S(@Q.from(\"5\") @Q.to(2) a: int);", "type mismatch: expected `int`, found `string`"),
+        ("struct S(@Q.to(1) @Q.to(2) a: int);", "`@Q.to` is on field `a` twice, and it goes there once"),
+        ("struct S(a: int) { @Q.once @Q.once export function f(s: S): int -> 1; }", "`@Q.once` is on function `f` twice"),
+        ("struct S(@Q.key(\"a\") @Json.name(\"b\") a: int);", "field `a` has one JSON key, and both `@Q.key` and `@Json.name` give it one"),
+        ("struct S(@Q.key(\"a\") a: int, @Json.name(\"a!\") b: int);", "fields `a` and `b` both have JSON key `a!`"),
+        ("struct S(@Json.name(\"a\") @Json.name(\"b\") a: int);", "`@Json.name` is on field `a` twice"),
+        ("struct S(@Json.min(2) @Json.max(1) a: int);", "no number is at least 2 and at most 1"),
+        ("struct S(@Json.min(2.5) @Json.max(-1) a: Option<float>);", "no number is at least 2.5 and at most -1"),
+        ("struct S(@Json.min(2) @Json.min(3) a: int);", "`@Json.min` is on field `a` twice"),
+        ("struct S(@Json.min_length(3) @Json.max_length(2) a: string);", "nothing has a length of at least 3 and at most 2"),
+        ("struct S(@Json.max_length(-1) a: string);", "a length is not negative, as -1 is"),
+    ];
+    for (s, expected) in errors {
+        let src = format!("{s}\nmodule Q {{ {decl} export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{s}\n  wanted: {expected}\n  got: {message}");
+    }
+    // On the declarations.
+    let from = "@annotation<Field> export function from(n: int): string -> \"\";";
+    let errors = [
+        ("@validates(from) pure function o(a: string): Option<string> -> #none;", "it takes the arguments of `@from`: `int`"),
+        ("@validates(from) function o(a: int): Option<string> -> #none;", "it is `pure`: `pure function o`"),
+        ("@validates(from) pure function o(a: int): string -> \"\";", "it gives an `Option<string>`"),
+        ("@validates(from, from) pure function o(a: int, b: int): Option<string> -> #none;", "`@validates` names `from` twice"),
+        ("@validates(form) pure function o(a: int): Option<string> -> #none;", "`form` is not an annotation of this module"),
+        ("@validates pure function o(): Option<string> -> #none;", "`@validates` names the annotations whose arguments"),
+        ("@validates(from) pure function o(a: int): Option<string> { const b = a; return b > 1 ? Ok(\"\") : #none; }", "`o` cannot be: its body is more than one expression"),
+        ("@validates(from) pure function o(a: int): Option<string> -> p(a); pure function p(a: int): Option<string> -> String.length(\"\") > a ? Ok(\"\") : #none;", "`o` cannot be: it calls `p`, and it calls `length`"),
+        ("@annotation<Field> export function k(): Json.Key { const a = \"z\"; return Json.Key(a); }", "an annotation that gives a `Json.Key` is computed when compiling, and `k` cannot be"),
+        ("@annotation<Field>(uniqe: true) export function k(): int -> 1;", "`@annotation<Field>(unique: true)`"),
+    ];
+    for (body, expected) in errors {
+        let src = format!("module Q {{ {from} {body} export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}\n  wanted: {expected}\n  got: {message}");
+    }
+}
+
+#[test]
 fn json_check_errors() {
     let errors = [
         ("struct S(@Json.min(1) a: string);", "`@Json.min` checks a `float | int`, and field `a` is a `string`"),

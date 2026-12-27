@@ -364,6 +364,7 @@ impl Shared {
                         bounds: Vec::new(),
                         annotation: None,
                         deprecated: None,
+                        unique: false,
                         json_keys: Vec::new(),
                         json_rules: Vec::new(),
                     };

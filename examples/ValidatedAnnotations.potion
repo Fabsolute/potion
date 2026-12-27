@@ -1,0 +1,49 @@
+// Annotations that the compiler checks: `unique: true` lets one go on a field
+// once, and a function marked `@validates(...)` looks at the arguments of the
+// annotations it names, while compiling. An annotation that gives a
+// `Json.Key` names the field's key in JSON.
+// Run: potion run examples/ValidatedAnnotations.potion demo
+
+struct Hour(from: int, to: int);
+
+module ValidatedAnnotations {
+    // The hours of a day a field may hold.
+    @annotation<Field>(unique: true)
+    export function hours(from: int, to: int): Hour -> Hour(from, to);
+
+    // The step between them.
+    @annotation<Field>(unique: true)
+    export function every(step: int): int -> step;
+
+    // `@hours(17, 9)` is a compile error: "no hour is from 17 to 9".
+    @validates(hours)
+    pure function in_order(from: int, to: int): Option<string> ->
+        from > to ? Ok("no hour is from ${from} to ${to}") : #none;
+
+    // Where both are on one field: the arguments of `hours`, then of `every`.
+    @validates(hours, every)
+    pure function step_fits(from: int, to: int, step: int): Option<string> -> match (step) {
+        0 -> Ok("a step of 0 never ends"),
+        n -> fits(to - from, n) ? #none : Ok("${from} to ${to} is not made of steps of ${n}"),
+    };
+
+    // It may call other `pure` functions.
+    pure function fits(length: int, step: int): bool -> length % step == 0;
+
+    // The key of a field in JSON, as `@Json.name` gives it.
+    @annotation<Field>(unique: true)
+    export pure function column(name: string): Json.Key -> Json.Key("col_${name}");
+
+    export function demo(): (string, list<(string, Hour)>) {
+        const meeting = Meeting(9, room: "Blue");
+        return (
+            Json.encode(meeting),    // {"start":9,"col_room":"Blue"}
+            [a in annotations<Hour, Field>(meeting) -> (a.name, a.value)],
+        );
+    }
+}
+
+struct Meeting(
+    @ValidatedAnnotations.hours(9, 17) @ValidatedAnnotations.every(2) start: int,
+    @ValidatedAnnotations.column("room") room: string,
+);

@@ -132,6 +132,12 @@ pub fn expand_consts(module: &mut Module, modules: Loader) -> Result<(), Compile
     module.consts.iter_mut().try_for_each(|c| finder.expr(&mut c.value))
 }
 
+/// [`expand`] for one function of `home`, which another module computes
+/// (see `crate::consts`).
+pub fn expand_function(home: &Module, f: &mut Function, modules: Loader) -> Result<(), CompileError> {
+    Finder::new(Some(modules), home).stmts(&mut f.body)
+}
+
 /// A pattern, with the module that declares it: the names in its shape
 /// are looked for there.
 struct Found {

@@ -2602,14 +2602,54 @@ struct Orders(prefix: string) {
   lists, tuples and maps of those, and [constants](#constants) with such
   values: `@Http.get(Paths.ORDERS)`). Without arguments the parentheses are
   left out: `@annotation<Field>`.
+- `@annotation<Field>(unique: true)` marks one that goes on a field (or
+  function) once: a second `@Json.min` on a field is an error. Without it,
+  an annotation may be repeated.
 - A function with annotations is exported. One function or field may have
   several. An annotation is written with its module (`@Http.get`), or by
   its name after `use Http.get;` (`@get("/orders")`); `@` with a function
   that is not marked `@annotation<...>` is an error.
-- Core has two: `@annotation<Where>` itself, and `@deprecated("text")`,
+- Core has three: `@annotation<Where>` itself, `@deprecated("text")`,
   which makes each call of the function warn with the text and is shown by
-  `potion doc`. They work only after `@`: a program may name its own
-  functions `annotation` or `deprecated`.
+  `potion doc`, and `@validates(...)` (below). They work only after `@`: a
+  program may name its own functions `annotation`, `deprecated` or
+  `validates`.
+
+### Validating annotations: `@validates(...)`
+
+```potion
+module Slots {
+    @annotation<Field>(unique: true)
+    export function from(hour: int): int -> hour;
+
+    @annotation<Field>(unique: true)
+    export function to(hour: int): int -> hour;
+
+    @validates(from, to)
+    pure function order(first: int, last: int): Option<string> ->
+        first > last ? Ok("no hour is from ${first} to ${last}") : #none;
+}
+
+struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
+```
+
+- `@validates(from, to)` marks a function that the compiler calls for each
+  field (or function) that has all the annotations named, with their
+  arguments in that order. `Ok(text)` is a compile error with that text, at
+  the last of them: `@Slots.from(9) @Slots.to(8)` gives `no hour is from 9
+  to 8`. `#none` means they are fine. One name is enough:
+  `@validates(from)`.
+- The names are annotations of the same module. The function takes the
+  parameters of all of them, one after the other, and gives an
+  `Option<string>`. It need not be exported, may have several
+  `@validates(...)`, and is left out of the output when nothing else calls
+  it. An annotation that is on a field several times is validated for each.
+- It is computed while compiling, as a [constant](#constants) is, so it is
+  `pure` and its body is one expression: operators, `c ? a : b`, `"${...}"`,
+  `match` (with values, names, types, tuples and lists as patterns, and
+  guards), and calls of `pure` functions that are made of these too. Anything
+  else (a block with statements, a lambda, `String.length`) is an error at
+  the function. It gives an error or none, and never changes the program.
 
 ### Reading annotations: `annotations<V, Where>(value)`
 
@@ -4569,7 +4609,8 @@ module Api {
 - `@Json.name("key")` on a field gives it another key, for reading and
   writing (pure functions too), and errors name that key
   (`user_name: expected string, found int`). Two fields with one key are an
-  error. It is an [annotation](#annotations):
+  error. It is an ordinary [annotation](#annotations) that gives a
+  `Json.Key`:
 
   ```potion
   struct User(@Json.name("user_name") name: string, age: int);
@@ -4577,6 +4618,20 @@ module Api {
   module Users {
       export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
   }
+  ```
+
+  Any annotation that gives a `Json.Key` names the field's key, so a program
+  may write its own. A field has one key at most. The compiler computes it,
+  so the function is made of what a function with
+  [`@validates`](#validating-annotations-validates) is made of:
+
+  ```potion
+  module Columns {
+      @annotation<Field>(unique: true)
+      export pure function column(name: string): Json.Key -> Json.Key("col_${name}");
+  }
+
+  struct Row(@Columns.column("id") id: int);    // {"col_id":1}
   ```
 - Four other annotations of `Json` check what a field is read as (pure
   functions too). They are ordinary functions of lib/Json.potion that give
@@ -4601,8 +4656,9 @@ module Api {
   there is a value. Only reading checks (`Json.decode`, and
   `Json.decode_texts` below): building a struct, its defaults and
   `Json.encode` do not. As for a wrong type, the first error ends the
-  reading of `Json.decode`. Bounds that no value meets
-  (`@Json.min(2) @Json.max(1)`) are not an error when compiling.
+  reading of `Json.decode`. Each goes on a field once, and bounds that no
+  value meets (`@Json.min(2) @Json.max(1)`) and a negative length are errors
+  when compiling.
 - A program writes its own checks as annotations that give a
   `Json.Check<T>`: a tuple of whether a value is right, and what the error
   says when it is not.

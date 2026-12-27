@@ -1,0 +1,12 @@
+namespace Json;
+
+/// The key of a struct's field in JSON. An annotation that gives one names
+/// the key of the field it is on, as `Json.name` does. A program writes its
+/// own the same way:
+///
+///     @annotation<Field>(unique: true)
+///     export pure function column(name: string): Json.Key -> Json.Key("col_${name}");
+///
+/// The compiler computes it: the function's body is one expression, of
+/// operators, `c ? a : b`, `match`, and calls of `pure` functions like it.
+struct Key(text: string);

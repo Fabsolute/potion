@@ -92,8 +92,9 @@ module Json {
     /// The JSON key of a struct's field, when it is not the field's name:
     /// `struct User(@Json.name("user_name") name: string);` reads and
     /// writes `{"user_name": ...}`. Pure functions read and write it too.
-    @annotation<Field>
-    export function name(key: string): string -> key;
+    /// (Any annotation that gives a `Json.Key` does.)
+    @annotation<Field>(unique: true)
+    export function name(key: string): Json.Key -> Json.Key(key);
 
     /// A check of a field: whether a value is right, and what the error says
     /// when it is not. An annotation that gives one checks the fields it is
@@ -111,26 +112,38 @@ module Json {
 
     /// The smallest value of a number field, included:
     /// `struct User(@Json.min(18) age: int);` gives `age: must be at least 18`.
-    @annotation<Field>
+    @annotation<Field>(unique: true)
     export portable function min(bound: int | float): Check<int | float> ->
         (x -> at_most(bound, x), "must be at least ${number_text(bound)}");
 
     /// The largest value of a number field, included.
-    @annotation<Field>
+    @annotation<Field>(unique: true)
     export portable function max(bound: int | float): Check<int | float> ->
         (x -> at_most(x, bound), "must be at most ${number_text(bound)}");
 
     /// The smallest length of a `string` or list field, as `String.length`
     /// and `List.length` count it.
-    @annotation<Field>
+    @annotation<Field>(unique: true)
     export portable function min_length<T>(length: int): Check<string | list<T>> ->
         // (Any text but `""` has a length of 1: no need to count.)
         (x -> length <= 0 || (length == 1 ? !is_empty(x) : size(x) >= length), "must have a length of at least ${length}");
 
     /// The largest length of a `string` or list field.
-    @annotation<Field>
+    @annotation<Field>(unique: true)
     export portable function max_length<T>(length: int): Check<string | list<T>> ->
         (x -> is_short(x, length) || size(x) <= length, "must have a length of at most ${length}");
+
+    @validates(min, max)
+    portable function range(low: int | float, high: int | float): Option<string> ->
+        at_most(low, high) ? #none : Ok("no number is at least ${number_text(low)} and at most ${number_text(high)}");
+
+    @validates(min_length, max_length)
+    portable function lengths(least: int, most: int): Option<string> ->
+        least > most ? Ok("nothing has a length of at least ${least} and at most ${most}") : #none;
+
+    @validates(min_length)
+    @validates(max_length)
+    portable function length(length: int): Option<string> -> length < 0 ? Ok("a length is not negative, as ${length} is") : #none;
 
     portable function at_most(a: int | float, b: int | float): bool {
         return match ((a, b)) {

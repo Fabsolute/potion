@@ -2572,10 +2572,21 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         } else if let Some(&sym) = functions.get(&name) {
             remote.remove(&last);
             refs.insert(last, sym);
-        } else if matches!(name.as_str(), "annotation" | "deprecated") {
+        } else if matches!(name.as_str(), "annotation" | "deprecated" | "validates") {
             refs.remove(&last);
             remote.remove(&last);
             lib_calls.insert(last, ("Core".to_string(), name));
+        }
+        // `@validates(min, max)`: annotations of this module.
+        if txt(last) == "validates" && lib_calls.contains_key(&last) && txt(last + 1) == "(" {
+            for j in last + 2..matching_close(&tokens, last + 1) {
+                if let Some(&sym) = functions.get(txt(j)) {
+                    remote.remove(&j);
+                    lib_calls.remove(&j);
+                    refs.insert(j, sym);
+                }
+            }
+            continue;
         }
         // `@Http.get("/orders/${id}")`, `@Queue.on(["sensors", room])`: the
         // parameters of the function under it (docs/language.md).

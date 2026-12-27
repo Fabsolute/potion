@@ -1,6 +1,6 @@
 //! Abstract syntax tree for Potion source files.
 
-use crate::error::Span;
+use crate::error::{CompileError, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
@@ -672,6 +672,12 @@ pub struct Annotation {
     pub span: Span,
     /// Where the function or field it goes on is.
     pub on: Span,
+    /// The JSON key it gives a field: its function gives a `Json.Key`
+    /// (computed by [`crate::consts`]).
+    pub key: Option<String>,
+    /// What [`crate::consts`] found wrong with it by computing: told once the
+    /// type checker is content with it.
+    pub problem: Option<CompileError>,
 }
 
 #[derive(Debug, Clone)]

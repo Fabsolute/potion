@@ -48,10 +48,13 @@ pub struct Sig {
     /// `@annotation<Where>`: the function is an annotation, written with
     /// `@` on what `Where` says.
     pub annotation: Option<Type>,
+    /// `@annotation<Where>(unique: true)`: at most once on one field or
+    /// function.
+    pub unique: bool,
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
-    /// On a struct's [`STRUCT`] entry: the fields `@Json.name("...")`
-    /// gives another JSON key, with that key.
+    /// On a struct's [`STRUCT`] entry: the fields that an annotation, as
+    /// `@Json.name("...")`, gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
     /// On the same entry: the fields' annotations, some of them checks
     /// (`@Json.min(18)`).
@@ -229,9 +232,16 @@ fn annotation_tag(value: &Type, place: &Type) -> String {
     format!("{value} @ {place}")
 }
 
-/// Two fields of a struct with one JSON key are an error.
+/// Two fields of a struct with one JSON key are an error, and so is a field
+/// with two keys.
 fn check_json_keys(module: &Module) -> Result<()> {
     let Some(fields) = &module.fields else { return Ok(()) };
+    let keyed: Vec<&Annotation> = module.annotations.iter().filter(|a| a.key.is_some()).collect();
+    for (i, a) in keyed.iter().enumerate() {
+        if let (AnnotationTarget::Field(f), Some(b)) = (&a.target, keyed[..i].iter().find(|b| b.target == a.target)) {
+            return Err(CompileError::new(format!("field `{f}` has one JSON key, and both `@{}` and `@{}` give it one", b.name, a.name), a.span));
+        }
+    }
     let keys = json_keys(module);
     let key = |f: &str| keys.iter().find(|(n, _)| n == f).map_or(f.to_string(), |(_, k)| k.clone());
     for (i, f) in fields.iter().enumerate() {
@@ -243,15 +253,20 @@ fn check_json_keys(module: &Module) -> Result<()> {
     Ok(())
 }
 
-/// The function of `Json` that annotation `name` calls: `Json.min`, or `min`
-/// after `use Json.min;`.
-fn json_annotation<'a>(module: &'a Module, name: &'a str) -> Option<&'a str> {
-    name.strip_prefix("Json.").or_else(|| {
-        module.uses.iter().find_map(|u| match &u.function {
-            Some((f, alias)) if u.path == "Json" && alias == name => Some(f.as_str()),
-            _ => None,
-        })
-    })
+/// The `unique` of an `@annotation<Where>(...)`: false when it is left out,
+/// `None` when the arguments are others.
+fn is_unique(a: &Annotation) -> Option<bool> {
+    let x = match a.args.as_slice() {
+        [] => return Some(false),
+        [Expr { kind: ExprKind::NamedArg(n, v), .. }] if n == "unique" => v,
+        [x] => x,
+        _ => return None,
+    };
+    match &x.kind {
+        ExprKind::Bool(b) => Some(*b),
+        ExprKind::Typed(v, _) => if let ExprKind::Bool(b) = v.kind { Some(b) } else { None },
+        _ => None,
+    }
 }
 
 /// `@Json.min(18)` or `@Checks.even` on a struct's field, which checks it if
@@ -336,21 +351,14 @@ fn annotation_call(own: bool, m: &str, f: &str, sig: &Sig, args: &[Expr], ft: Op
     Expr::new(ExprKind::TypeArgs(Box::new(call), types), span)
 }
 
-/// The fields of a struct that `@Json.name("key")` (or `@name("key")`
-/// after `use Json.name;`) gives another JSON key, with that key.
+/// The fields of a struct that an annotation gives another JSON key (it
+/// gives a `Json.Key`, as `@Json.name("key")` does), with that key.
 fn json_keys(module: &Module) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for a in &module.annotations {
-        let AnnotationTarget::Field(field) = &a.target else { continue };
-        if json_annotation(module, &a.name) != Some("name") {
-            continue;
-        }
-        let arg = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x });
-        if let Some(ExprKind::Str(key)) = arg.map(|x| &x.kind) {
-            out.push((field.clone(), key.clone()));
-        }
-    }
-    out
+    let key = |a: &Annotation| match (&a.target, &a.key) {
+        (AnnotationTarget::Field(field), Some(key)) => Some((field.clone(), key.clone())),
+        _ => None,
+    };
+    module.annotations.iter().filter_map(key).collect()
 }
 
 /// `Json.Tagged<#say>`, `Json.Tagged<#say, #kind>` among the interfaces a
@@ -515,6 +523,7 @@ pub fn interface(module: &Module) -> Interface {
                 Some(ExprKind::Str(text)) => text.clone(),
                 _ => String::new(),
             }),
+            unique: marked(module, &f.name, "annotation").is_some_and(|a| is_unique(a) == Some(true)),
             json_keys: Vec::new(),
             json_rules: Vec::new(),
             arities: Vec::new(),
@@ -542,6 +551,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            unique: false,
             json_keys: json_keys(module),
             json_rules: json_rules(module),
             arities: Vec::new(),
@@ -591,6 +601,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+                unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
                 arities: Vec::new(),
@@ -639,6 +650,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+                unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
                 arities: Vec::new(),
@@ -691,6 +703,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
+                unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
                 arities: Vec::new(),
@@ -768,6 +781,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            unique: false,
             json_keys: Vec::new(),
             json_rules: Vec::new(),
             arities: Vec::new(),
@@ -2181,6 +2195,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
+                unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
                 arities: Vec::new(),
@@ -2254,12 +2269,23 @@ fn template_arguments(a: &Annotation, sig: &Sig) -> Result<Vec<Expr>> {
 /// Gives the entries of the struct's annotation table (see
 /// [`annotation_table`]).
 fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<Vec<Expr>> {
-    check_json_keys(module)?;
     let mut table = Vec::new();
+    let mut once: Vec<(&AnnotationTarget, String, String)> = Vec::new();
     // The functions and fields of a plain struct are in its table.
     let tabled = module.fields.is_some() && !module.server && !module.extern_server;
     for a in &module.annotations {
         let (m, f, sig) = annotation_function(a, module, sigs, others)?;
+        if sig.unique {
+            let this = (&a.target, m.clone(), f.clone());
+            if once.contains(&this) {
+                let on = match &a.target {
+                    AnnotationTarget::Field(n) => format!("field `{n}`"),
+                    AnnotationTarget::Function(n) => format!("function `{}`", crate::arity::plain(n)),
+                };
+                return Err(CompileError::new(format!("`@{}` is on {on} twice, and it goes there once (it is declared `unique: true`)", a.name), a.span));
+            }
+            once.push(this);
+        }
         let a = &Annotation { args: template_arguments(a, &sig)?, ..a.clone() };
         let shown = &a.name;
         let Some(place) = sig.annotation.clone() else {
@@ -2270,8 +2296,8 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         };
         let core = m == "Core";
         if core && f == "annotation" {
-            if a.type_args.len() != 1 || !a.args.is_empty() {
-                return Err(CompileError::new("`@annotation` takes what it goes on, and nothing else: `@annotation<Field>`, or a function type such as `@annotation<Fn<..., Request, Reply>>`", a.span));
+            if a.type_args.len() != 1 || is_unique(a).is_none() {
+                return Err(CompileError::new("`@annotation` takes what it goes on, `@annotation<Field>` or a function type such as `@annotation<Fn<..., Request, Reply>>`, and whether it goes there only once: `@annotation<Field>(unique: true)`", a.span));
             }
             let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
             if !ok {
@@ -2279,6 +2305,10 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         } else if !a.type_args.is_empty() {
             return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
+        }
+        if core && f == "validates" {
+            check_validates(module, a, sigs)?;
+            continue;
         }
         if let Some(bad) = a.args.iter().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x }).find(|x| !constant(x)) {
             return Err(CompileError::new(
@@ -2439,7 +2469,60 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         }
     }
+    // The types are right: what computing the annotations showed.
+    if let Some(problem) = module.annotations.iter().find_map(|a| a.problem.clone()) {
+        return Err(problem);
+    }
+    check_json_keys(module)?;
     Ok(table)
+}
+
+/// `@validates(min, max)`: on a `pure` function that takes what those
+/// annotations of the module take, and gives an `Option<string>`.
+fn check_validates(module: &Module, a: &Annotation, sigs: &Interface) -> Result<()> {
+    let AnnotationTarget::Function(name) = &a.target else {
+        return Err(CompileError::new("`@validates` goes on a function, not on a field", a.span));
+    };
+    let Some(func) = module.functions.iter().find(|g| g.name == *name) else { return Ok(()) };
+    let name = crate::arity::plain(name);
+    if a.args.is_empty() {
+        return Err(CompileError::new("`@validates` names the annotations whose arguments the function gets: `@validates(min, max)`", a.span));
+    }
+    let mut params: Vec<Type> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for x in &a.args {
+        let ExprKind::Var(n) = &x.kind else {
+            return Err(CompileError::new("`@validates` takes the names of annotations of this module: `@validates(min, max)`", x.span));
+        };
+        let Some(sig) = sigs.get(n.as_str()).filter(|s| s.annotation.is_some()) else {
+            return Err(CompileError::new(format!("`{n}` is not an annotation of this module: `@validates` takes the names of its functions marked `@annotation<...>`"), x.span));
+        };
+        if !sig.arities.is_empty() {
+            return Err(CompileError::new(format!("this module has several functions `{n}`, so `@validates` cannot name one"), x.span));
+        }
+        if names.contains(&n.as_str()) {
+            return Err(CompileError::new(format!("`@validates` names `{n}` twice"), x.span));
+        }
+        names.push(n);
+        params.extend(sig.params.iter().cloned());
+    }
+    let wrong = |what: String| Err(CompileError::new(format!("`{name}` validates annotations when compiling, so it {what}"), a.span));
+    if !func.pure && !func.portable {
+        return wrong(format!("is `pure`: `pure function {name}`"));
+    }
+    if !func.type_params.is_empty() {
+        return wrong("has no type parameters".into());
+    }
+    let own: Vec<Type> = func.params.iter().map(|p| p.ty.clone()).collect();
+    let shown = |ts: &[Type]| ts.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", ");
+    if own != params {
+        let theirs = if params.is_empty() { "nothing".to_string() } else { shown(&params) };
+        return wrong(format!("takes the arguments of {}: {theirs}", names.iter().map(|n| format!("`@{n}`")).collect::<Vec<_>>().join(" and ")));
+    }
+    if crate::sql::option_of(&func.ret) != Some(&Type::String) {
+        return wrong(format!("gives an `Option<string>` (`Ok` of what is wrong, or `#none`), not a `{}`", func.ret));
+    }
+    Ok(())
 }
 
 /// Checks the module's constants, used or not, and gives each its type.
@@ -2631,10 +2714,18 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     topic_warnings(module, &mut out);
     // Functions only the (left out) test files call.
     let for_tests = reached_from(module, &module.tests.used);
+    // And those the compiler calls, to validate annotations.
+    let validators: Vec<String> = module
+        .annotations
+        .iter()
+        .filter(|a| crate::consts::validates(module, a))
+        .filter_map(|a| if let AnnotationTarget::Function(n) = &a.target { Some(n.clone()) } else { None })
+        .collect();
+    let for_compiler = reached_from(module, &validators);
     out.extend(unused_functions(module)
         .into_iter()
         // The Potion body of an `extern rust` function is there when needed.
-        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name))
+        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name) && !for_compiler.contains(&f.name))
         .map(|f| {
             Warning::new(
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
@@ -6076,6 +6167,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
                 arities: Vec::new(),

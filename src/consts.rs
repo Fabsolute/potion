@@ -17,8 +17,12 @@
 //! Every constant is checked once, at its declaration, by the type checker
 //! (used or not); an exported one is also a function of no parameters on
 //! the BEAM, for Erlang and Elixir ([`accessors`]).
+//!
+//! The same code computes a `pure` function whose body is one expression, for
+//! what annotations tell while compiling ([`Folder::annotations`]): the key a
+//! `Json.Key` holds, and what a function marked `@validates` says.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -256,7 +260,8 @@ fn fit(v: Value, t: &Type) -> std::result::Result<Value, String> {
         (Type::Map(k, e), Value::Map(vs)) => {
             Value::Map(vs.into_iter().map(|(a, b)| Ok((fit(a, k)?, fit(b, e)?))).collect::<std::result::Result<_, String>>()?)
         }
-        (Type::Union(ms), v) => match ms.iter().find_map(|m| fit(v.clone(), m).ok()) {
+        // (An integer for `int | float` stays one.)
+        (Type::Union(ms), v) => match ms.iter().filter(|m| is(&v, m)).chain(ms).find_map(|m| fit(v.clone(), m).ok()) {
             Some(v) => v,
             None => return bad(&v),
         },
@@ -276,6 +281,28 @@ fn fit(v: Value, t: &Type) -> std::result::Result<Value, String> {
         (_, v) => v,
     })
 }
+
+/// Whether `v` is a value of type `t` as it is.
+fn is(v: &Value, t: &Type) -> bool {
+    match (t, v.bare()) {
+        (Type::Union(ts), _) => ts.iter().any(|t| is(v, t)),
+        (Type::Int | Type::Int64, Value::Int(..)) | (Type::Float, Value::Float(_)) | (Type::Bool, Value::Bool(_)) | (Type::Atom, Value::Atom(_)) | (Type::String, Value::Str(_)) => true,
+        (Type::AtomLit(a), Value::Atom(b)) => a == b,
+        (Type::List(t), Value::List(vs)) => vs.iter().all(|v| is(v, t)),
+        (Type::Tuple(ts), Value::Tuple(vs)) => ts.len() == vs.len() && vs.iter().zip(ts).all(|(v, t)| is(v, t)),
+        (Type::Struct(n, _), Value::Struct(m, _)) => n == m,
+        _ => false,
+    }
+}
+
+/// Whether `t` is `Json.Key`, what an annotation gives that names a field's
+/// JSON key.
+pub fn is_key(t: &Type) -> bool {
+    matches!(t, Type::Struct(n, _) if n == crate::builtin::JSON_KEY)
+}
+
+/// Said of a pattern that [`Folder::matches`] does not know.
+const UNKNOWN_PATTERN: &str = "this pattern is not one that is computed when compiling";
 
 /// Why an expression has no value here.
 struct Fail {
@@ -310,7 +337,17 @@ struct Folder<'a> {
     uses: RefCell<HashMap<String, HashSet<String>>>,
     /// The names in capitals the function being walked declares.
     locals: RefCell<Vec<String>>,
+    /// The variables of the functions being computed, the innermost last;
+    /// `None` for a constant's value, which has none and calls none.
+    vars: RefCell<Vec<Option<HashMap<String, Value>>>>,
+    /// How many more calls the function being computed may make.
+    calls: Cell<usize>,
 }
+
+/// The most calls one computation makes, and the most inside each other: a
+/// function that never ends is an error.
+const MOST_CALLS: usize = 10_000;
+const DEEPEST_CALL: usize = 100;
 
 /// Computes the module's constants and replaces every use of a constant in
 /// it by the constant's value.
@@ -325,6 +362,8 @@ pub fn expand(module: &mut Module, loader: Loader) -> Result<()> {
         used: Default::default(),
         uses: Default::default(),
         locals: Default::default(),
+        vars: Default::default(),
+        calls: Cell::new(0),
     };
     for c in module.consts.iter_mut() {
         let v = folder.constant(&folder.me, &c.name).map_err(|f| f.error)?;
@@ -346,18 +385,24 @@ pub fn expand(module: &mut Module, loader: Loader) -> Result<()> {
     // `${id}` in an annotation's argument: the function's parameter `id`.
     for a in module.annotations.iter_mut() {
         let AnnotationTarget::Function(name) = &a.target else { continue };
+        // (`@validates(min, max)` names annotations.)
+        if validates(&folder.me, a) {
+            continue;
+        }
         let Some(f) = module.functions.iter().chain(&module.natives).find(|f| f.name == *name) else { continue };
         let named = Named { function: arity::plain(name), params: f.params.iter().map(|p| p.shown()).collect() };
         for x in a.args.iter_mut() {
             folder.parameters(x, &named)?;
         }
     }
-    for x in module.annotations.iter_mut().flat_map(|a| a.args.iter_mut()) {
+    let me = folder.me.clone();
+    for x in module.annotations.iter_mut().filter(|a| !validates(&me, a)).flat_map(|a| a.args.iter_mut()) {
         folder.default(match &mut x.kind {
             ExprKind::NamedArg(_, v) => v,
             _ => x,
         })?;
     }
+    folder.annotations(&mut module.annotations);
     // Used: by code, or by a constant that is exported or used.
     let uses = folder.uses.borrow();
     let mut stack: Vec<String> = folder.used.borrow().iter().cloned().collect();
@@ -372,6 +417,19 @@ pub fn expand(module: &mut Module, loader: Loader) -> Result<()> {
         c.used = used.contains(&c.name);
     }
     Ok(())
+}
+
+/// Whether `a`, written in `module`, is Core's `@validates(...)`.
+pub fn validates(module: &Module, a: &Annotation) -> bool {
+    a.name == "Core.validates" || (a.name == "validates" && !module.uses.iter().any(|u| u.function.as_ref().is_some_and(|(_, n)| *n == a.name)))
+}
+
+/// The value of a function whose body is one expression.
+fn only_value(f: &Function) -> Option<&Expr> {
+    match f.body.as_slice() {
+        [Stmt::Return { value: Some(v), .. }] => Some(v),
+        _ => None,
+    }
 }
 
 /// Two constants, or a constant and another item of the module, with one name.
@@ -544,7 +602,9 @@ impl Folder<'_> {
             return failed(format!("{CYCLE}{}", path.join(" -> ")), c.span);
         }
         self.stack.borrow_mut().push(key.clone());
+        self.vars.borrow_mut().push(None);
         let v = self.declared(home, c);
+        self.vars.borrow_mut().pop();
         self.stack.borrow_mut().pop();
         let v = v?;
         self.done.borrow_mut().insert(key, v.clone());
@@ -627,6 +687,10 @@ impl Folder<'_> {
                 };
                 let a = truth(&self.eval(from, a)?)?;
                 let runs = a == (*op == BinOp::And);
+                // (In a function, what does not run may never end.)
+                if !runs && self.in_function() {
+                    return Ok(Value::Bool(a));
+                }
                 match self.eval(from, b) {
                     Err(f) if runs || !f.computing => return Err(f),
                     Err(_) => Value::Bool(a),
@@ -640,6 +704,9 @@ impl Folder<'_> {
             ExprKind::Cond(c, a, b) => {
                 let Value::Bool(c) = self.eval(from, c)?.bare().clone() else { return failed("the condition of `c ? a : b` is a `bool`", c.span) };
                 let (taken, other) = if c { (a, b) } else { (b, a) };
+                if self.in_function() {
+                    return self.eval(from, taken);
+                }
                 if let Err(f) = self.eval(from, other) {
                     if !f.computing {
                         return Err(f);
@@ -672,6 +739,7 @@ impl Folder<'_> {
                 }
                 Value::Str(out)
             }
+            ExprKind::Var(n) if self.variable(n).is_some() => self.variable(n).expect("just found"),
             ExprKind::Var(n) if from.consts.iter().any(|c| c.name == *n) => self.own(from, n)?,
             ExprKind::Var(n) => {
                 let what = if const_name(n) { format!("no constant `{n}` here{}", known(from, false)) } else { format!("`{n}` is not a constant: a constant's value is made of literals and other constants") };
@@ -686,6 +754,15 @@ impl Folder<'_> {
             },
             ExprKind::Call(name, args) if upper(name.rsplit('.').next().unwrap_or(name)) && !from.functions.iter().any(|f| arity::plain(&f.name) == name) => self.structure(from, name, args)?,
             ExprKind::RemoteCall(m, f, args) if upper(f) => self.structure(from, &format!("{m}.{f}"), args)?,
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) if self.in_function() => {
+                let (home, f) = self.callee(from, e)?;
+                let vals = self.arguments(from, &home, &f, args, span)?;
+                self.run(&home, &f, vals, span)?
+            }
+            ExprKind::Match(value, arms) if self.in_function() => {
+                let v = self.eval(from, value)?;
+                self.choose(from, &v, arms, span)?
+            }
             ExprKind::Call(name, _) => return call(name),
             ExprKind::RemoteCall(m, f, _) => return call(&format!("{m}.{f}")),
             ExprKind::MethodCall(_, f, _) => return call(f),
@@ -699,6 +776,331 @@ impl Folder<'_> {
                 )
             }
         })
+    }
+
+    /// The value of the variable `name` of the function being computed.
+    fn variable(&self, name: &str) -> Option<Value> {
+        self.vars.borrow().last()?.as_ref()?.get(name).cloned()
+    }
+
+    fn in_function(&self) -> bool {
+        matches!(self.vars.borrow().last(), Some(Some(_)))
+    }
+
+    /// The function that the call `e`, written in `from`, calls, ready to
+    /// compute, with its module.
+    fn callee(&self, from: &Rc<Module>, e: &Expr) -> Eval<(Rc<Module>, Function)> {
+        let (home, name, shown, args) = match &e.kind {
+            ExprKind::Call(name, args) => match from.uses.iter().find_map(|u| u.function.as_ref().filter(|(_, n)| n == name).map(|(f, _)| (&u.path, f))) {
+                Some((path, f)) => (self.module(from, path, e.span), f, name.clone(), args),
+                None => (Ok(Some(from.clone())), name, name.clone(), args),
+            },
+            ExprKind::RemoteCall(m, f, args) => (self.module(from, m, e.span), f, format!("{m}.{f}"), args),
+            _ => unreachable!("a call"),
+        };
+        let home = home.map_err(|error| Fail { error, computing: false })?;
+        match home.and_then(|h| self.function_of(&h, name, args.len()).map(|f| (h, f))) {
+            Some((h, f)) if f.pure || f.portable => Ok((h, f)),
+            Some(_) => not_constant(format!("`{shown}` is not a `pure` function, and only those are computed when compiling"), e.span),
+            None => not_constant(format!("`{shown}` cannot be computed when compiling"), e.span),
+        }
+    }
+
+    /// The function `name` of `home` that takes `given` arguments.
+    fn function_of(&self, home: &Rc<Module>, name: &str, given: usize) -> Option<Function> {
+        let takes = |f: &Function| given <= f.params.len() && given >= f.params.iter().filter(|p| p.default.is_none()).count();
+        let mut f = home.functions.iter().find(|f| (f.name == name || arity::plain(&f.name) == name) && takes(f))?.clone();
+        // (The module's own are expanded already.)
+        if home.name != self.me.name {
+            crate::patterns::expand_function(home, &mut f, self.loader).ok()?;
+        }
+        Some(f)
+    }
+
+    /// A type written in `home`, in full; `None` for one with a type
+    /// parameter, or that is an error (told where it is compiled).
+    fn full_type(&self, home: &Rc<Module>, t: &Type) -> Option<Type> {
+        let t = if home.name == self.me.name { t.clone() } else { crate::resolve::expand_types(home, t, self.loader).ok()? };
+        let mut vars = Vec::new();
+        t.vars(&mut vars);
+        vars.is_empty().then_some(t)
+    }
+
+    /// `v` as a value of the type `t` that `home` writes.
+    fn as_type(&self, home: &Rc<Module>, v: Value, t: &Type, span: Span) -> Eval<Value> {
+        match self.full_type(home, t) {
+            Some(t) => fit(v, &t).or_else(|why| failed(format!("this value {why}"), span)),
+            None => Ok(v),
+        }
+    }
+
+    /// The values of `args`, written in `from`, for each parameter of `f`.
+    fn arguments(&self, from: &Rc<Module>, home: &Rc<Module>, f: &Function, args: &[Expr], span: Span) -> Eval<Vec<Value>> {
+        let mut out: Vec<Option<Value>> = vec![None; f.params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let (i, x) = match &a.kind {
+                ExprKind::NamedArg(n, x) => (f.params.iter().position(|p| p.shown() == n), &**x),
+                _ => (Some(i), a),
+            };
+            let Some(p) = i.and_then(|i| f.params.get(i)) else { return failed(format!("`{}` has no such parameter", arity::plain(&f.name)), a.span) };
+            out[i.expect("found")] = Some(self.as_type(home, self.eval(from, x)?, &p.ty, x.span)?);
+        }
+        for (v, p) in out.iter_mut().zip(&f.params) {
+            if let (None, Some(d)) = (&v, &p.default) {
+                self.vars.borrow_mut().push(None);
+                let d = self.eval(home, d);
+                self.vars.borrow_mut().pop();
+                *v = Some(self.as_type(home, d?, &p.ty, span)?);
+            }
+        }
+        match out.into_iter().collect() {
+            Some(vals) => Ok(vals),
+            None => failed(format!("`{}` needs more arguments", arity::plain(&f.name)), span),
+        }
+    }
+
+    /// The result of `f`, a function of `home`, for the values `args`.
+    fn run(&self, home: &Rc<Module>, f: &Function, args: Vec<Value>, span: Span) -> Eval<Value> {
+        let name = arity::plain(&f.name);
+        let Some(body) = only_value(f) else {
+            return not_constant(format!("`{name}` is not computed when compiling: its body is more than one expression"), span);
+        };
+        if self.calls.get() == 0 || self.vars.borrow().len() > DEEPEST_CALL {
+            return failed(format!("computing `{name}` takes too many calls"), span);
+        }
+        self.calls.set(self.calls.get() - 1);
+        self.vars.borrow_mut().push(Some(f.params.iter().map(|p| p.name.clone()).zip(args).collect()));
+        let v = self.eval(home, body);
+        self.vars.borrow_mut().pop();
+        self.as_type(home, v?, &f.ret, span)
+    }
+
+    /// `match (v) { ... }` in a function that is computed.
+    fn choose(&self, from: &Rc<Module>, v: &Value, arms: &[MatchArm], span: Span) -> Eval<Value> {
+        for arm in arms {
+            let mut names = self.vars.borrow().last().cloned().flatten().unwrap_or_default();
+            if !self.matches(from, v, &arm.pattern, &mut names, arm.span)? {
+                continue;
+            }
+            self.vars.borrow_mut().push(Some(names));
+            let taken = match &arm.guard {
+                Some(g) => self.eval(from, g).map(|g| matches!(g.bare(), Value::Bool(true))),
+                None => Ok(true),
+            };
+            let result = match (taken, &arm.body) {
+                (Err(f), _) => Some(Err(f)),
+                (Ok(false), _) => None,
+                (Ok(true), ArmBody::Expr(e)) => Some(self.eval(from, e)),
+                (Ok(true), _) => Some(not_constant("a block is not computed when compiling: write `-> value`", arm.span)),
+            };
+            self.vars.borrow_mut().pop();
+            if let Some(result) = result {
+                return result;
+            }
+        }
+        failed("no case matches this value", span)
+    }
+
+    fn matches(&self, from: &Rc<Module>, v: &Value, p: &Pattern, names: &mut HashMap<String, Value>, span: Span) -> Eval<bool> {
+        let mut all = |vs: &[Value], ps: &[Pattern]| -> Eval<bool> {
+            for (v, p) in vs.iter().zip(ps) {
+                if !self.matches(from, v, p, names, span)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        Ok(match (p, v.bare()) {
+            (Pattern::Skip, _) => true,
+            // (`READ ->` is a constant.)
+            (Pattern::Name(n, at), _) if const_name(n) => v.same(&self.own_constant(from, n, *at)?) == Some(true),
+            (Pattern::Name(n, _), _) => {
+                names.insert(n.clone(), v.clone());
+                true
+            }
+            (Pattern::As(p, n, _), _) => {
+                let fits = self.matches(from, v, p, names, span)?;
+                names.insert(n.clone(), v.clone());
+                fits
+            }
+            (Pattern::Tuple(ps, _), Value::Tuple(vs)) => vs.len() == ps.len() && all(vs, ps)?,
+            (Pattern::List(ps, None, _), Value::List(vs)) => vs.len() == ps.len() && all(vs, ps)?,
+            (Pattern::Tuple(..) | Pattern::List(_, None, _), _) => false,
+            (Pattern::Literal(e), _) => v.same(&self.eval(from, e)?) == Some(true),
+            (Pattern::Typed(p, t, _), _) => {
+                let Some(t) = self.full_type(from, t) else { return not_constant("this type is not known when compiling", span) };
+                is(v, &t) && self.matches(from, v, p, names, span)?
+            }
+            (Pattern::Or(ps, _), _) => {
+                for p in ps {
+                    if self.matches(from, v, p, names, span)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            _ => return not_constant(UNKNOWN_PATTERN, span),
+        })
+    }
+
+    fn own_constant(&self, from: &Rc<Module>, name: &str, span: Span) -> Eval<Value> {
+        if from.consts.iter().any(|c| c.name == name) { self.own(from, name) } else { failed(format!("no constant `{name}` here"), span) }
+    }
+
+    /// Why the function `f` of `home` cannot be computed, whatever its
+    /// arguments are (`seen`: the functions looked at).
+    fn computable(&self, home: &Rc<Module>, f: &Function, seen: &mut HashSet<(String, String)>) -> std::result::Result<(), CompileError> {
+        if !seen.insert((home.name.clone(), f.name.clone())) {
+            return Ok(());
+        }
+        match only_value(f) {
+            Some(v) => self.computable_value(home, v, seen),
+            None => Err(CompileError::new("its body is more than one expression", f.span)),
+        }
+    }
+
+    fn computable_value(&self, home: &Rc<Module>, e: &Expr, seen: &mut HashSet<(String, String)>) -> std::result::Result<(), CompileError> {
+        fn pattern(p: &Pattern, span: Span) -> std::result::Result<(), CompileError> {
+            match p {
+                Pattern::Skip | Pattern::Name(..) | Pattern::As(..) | Pattern::Tuple(..) | Pattern::List(_, None, _) | Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Or(..) => {
+                    p.children().into_iter().try_for_each(|c| pattern(c, span))
+                }
+                _ => Err(CompileError::new(UNKNOWN_PATTERN, span)),
+            }
+        }
+        let is_struct = |name: &str| upper(name.rsplit('.').next().unwrap_or(name));
+        match &e.kind {
+            ExprKind::Call(name, _) | ExprKind::RemoteCall(_, name, _) if is_struct(name) => {}
+            ExprKind::Call(..) | ExprKind::RemoteCall(..) => {
+                let (m, f) = self.callee(home, e).map_err(|f| f.error)?;
+                self.computable(&m, &f, seen).map_err(|why| CompileError::new(format!("it calls `{}`, and {}", arity::plain(&f.name), why.message), e.span))?;
+            }
+            ExprKind::Match(_, arms) => {
+                for a in arms {
+                    pattern(&a.pattern, a.span)?;
+                    if !matches!(a.body, ArmBody::Expr(_)) {
+                        return Err(CompileError::new("a block is not computed when compiling: write `-> value`", a.span));
+                    }
+                }
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::Regex(..) | ExprKind::List(_) | ExprKind::Tuple(_)
+            | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) | ExprKind::Typed(..) | ExprKind::Unary(..)
+            | ExprKind::Binary(..) | ExprKind::Cond(..) | ExprKind::Template(_) | ExprKind::Var(_) | ExprKind::NamedArg(..) => {}
+            ExprKind::Cast(Type::Int | Type::Int64 | Type::Float, _) => {}
+            ExprKind::Field(..) | ExprKind::FnRef(..) if self.named(home, e, e.span).map_err(|f| f.error)?.is_some() => return Ok(()),
+            _ => return Err(CompileError::new("this is not computed when compiling: only operators, `c ? a : b`, `match`, and calls of `pure` functions made of these are", e.span)),
+        }
+        e.children().into_iter().try_for_each(|c| self.computable_value(home, c, seen))
+    }
+
+    /// Computes what the module's annotations tell while compiling: the JSON
+    /// keys, and what the functions marked `@validates` say of those that are
+    /// on one field or function together. What is wrong is left in
+    /// [`Annotation::problem`] for the type checker, which first says what is
+    /// wrong with the types.
+    fn annotations(&self, annotations: &mut [Annotation]) {
+        let me = &self.me;
+        let problem = |a: &mut Annotation, message: String, span: Span| {
+            a.problem.get_or_insert_with(|| CompileError::new(message, span));
+        };
+        // (The annotation's module, function and arguments.)
+        type Known = (Rc<Module>, Function, Vec<Value>);
+        let mut known: Vec<Option<Known>> = Vec::new();
+        for a in annotations.iter_mut() {
+            (a.key, a.problem) = (None, None);
+            known.push(None);
+            let core = validates(me, a);
+            if core || a.name == "annotation" {
+                // The functions that will be computed can be.
+                let AnnotationTarget::Function(name) = &a.target else { continue };
+                let Some(f) = me.functions.iter().find(|f| f.name == *name) else { continue };
+                if core || is_key(&f.ret) {
+                    if let Err(why) = self.computable(me, f, &mut HashSet::new()) {
+                        let what = if core { "a function with `@validates`" } else { "an annotation that gives a `Json.Key`" };
+                        problem(a, format!("{what} is computed when compiling, and `{}` cannot be: {}", arity::plain(name), why.message), why.span);
+                    }
+                }
+                continue;
+            }
+            let Some((home, f)) = self.annotation_function(a) else { continue };
+            self.calls.set(MOST_CALLS);
+            let Ok(args) = self.arguments(me, &home, &f, &a.args, a.span) else { continue };
+            if matches!(a.target, AnnotationTarget::Field(_)) && self.full_type(&home, &f.ret).is_some_and(|t| is_key(&t)) {
+                match self.run(&home, &f, args.clone(), a.span) {
+                    Ok(Value::Struct(_, vs)) => {
+                        if let [(_, v)] = vs.as_slice() {
+                            if let Value::Str(key) = v.bare() {
+                                a.key = Some(key.clone());
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(why) => problem(a, format!("the JSON key of `@{}` cannot be computed: {}", a.name, why.error.message), a.span),
+                }
+            }
+            *known.last_mut().expect("pushed") = Some((home, f, args));
+        }
+        for i in 0..annotations.len() {
+            // Once for each field or function, from its first annotation.
+            if annotations[..i].iter().any(|a| a.target == annotations[i].target) {
+                continue;
+            }
+            let here: Vec<usize> = (i..annotations.len()).filter(|&j| annotations[j].target == annotations[i].target && known[j].is_some()).collect();
+            let mut homes: Vec<Rc<Module>> = Vec::new();
+            for (home, ..) in here.iter().filter_map(|&j| known[j].as_ref()) {
+                if !homes.iter().any(|h| h.name == home.name) {
+                    homes.push(home.clone());
+                }
+            }
+            for home in homes {
+                for v in home.annotations.iter().filter(|v| validates(&home, v)) {
+                    let AnnotationTarget::Function(name) = &v.target else { continue };
+                    // Each way to pick one use of every annotation it names.
+                    let mut picks: Vec<Vec<usize>> = vec![Vec::new()];
+                    for x in &v.args {
+                        let ExprKind::Var(n) = &x.kind else { continue };
+                        let uses: Vec<usize> = here.iter().copied().filter(|&j| known[j].as_ref().is_some_and(|(h, f, _)| h.name == home.name && arity::plain(&f.name) == n)).collect();
+                        picks = picks.iter().flat_map(|p| uses.iter().map(|&j| p.iter().copied().chain([j]).collect())).collect();
+                    }
+                    for pick in picks.into_iter().filter(|p| !p.is_empty()) {
+                        let args: Vec<Value> = pick.iter().flat_map(|&j| known[j].as_ref().expect("known").2.clone()).collect();
+                        let last = *pick.iter().max().expect("not empty");
+                        let Some(f) = self.function_of(&home, name, args.len()) else { continue };
+                        self.calls.set(MOST_CALLS);
+                        let a = &mut annotations[last];
+                        let span = a.span;
+                        match self.run(&home, &f, args, span) {
+                            Ok(Value::Tuple(vs)) => {
+                                if let [_, v] = vs.as_slice() {
+                                    if let Value::Str(message) = v.bare() {
+                                        problem(a, message.clone(), span);
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(why) => problem(a, format!("`{}` of `{}`, which validates `@{}`, cannot be computed: {}", arity::plain(name), home.short_name(), a.name, why.error.message), span),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The function that annotation `a` of the module calls.
+    fn annotation_function(&self, a: &Annotation) -> Option<(Rc<Module>, Function)> {
+        let (m, f) = match a.name.rsplit_once('.') {
+            Some((m, f)) => (Some(m), f),
+            None => match self.me.uses.iter().find_map(|u| u.function.as_ref().filter(|(_, n)| *n == a.name).map(|(f, _)| (&u.path, f))) {
+                Some((path, f)) => (Some(path.as_str()), f.as_str()),
+                None => (None, a.name.as_str()),
+            },
+        };
+        let home = match m {
+            Some(m) => self.module(&self.me, m, a.span).ok()??,
+            None => self.me.clone(),
+        };
+        let f = self.function_of(&home, f, a.args.len())?;
+        Some((home, f))
     }
 
     /// The constant that `e` (`Files.READ`, not a plain name) means.

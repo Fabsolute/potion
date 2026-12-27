@@ -71,10 +71,31 @@ module Core {
     /// The parameters under a `...` come from the annotation, which names
     /// them: `@Http.get("/orders/${id}")` (see `Template`).
     ///
+    /// With `unique: true` it goes on one field or function once: a second
+    /// time is an error.
+    ///
+    ///     @annotation<Field>(unique: true)
+    ///     export function label(text: string): Label -> Label(text);
+    ///
     /// Without arguments the parentheses are left out. It works only after
     /// `@`, so a program may have a function of its own named `annotation`.
     @annotation<Fn<..., unknown>>
-    export native function annotation<Where>(): void;
+    export native function annotation<Where>(unique: bool = false): void;
+
+    /// Marks a function that validates annotations of its module: where all
+    /// those named are on one field (or function), the compiler calls it
+    /// with their arguments, in the order of the names. The text it gives is
+    /// the compile error there, `#none` means they are fine.
+    ///
+    ///     @validates(from, to)
+    ///     pure function order(low: int, high: int): Option<string> ->
+    ///         low > high ? Ok("no number is from ${low} to ${high}") : #none;
+    ///
+    /// It runs only while compiling, so it is `pure` and its body is one
+    /// expression: operators, `c ? a : b`, `match`, and calls of `pure`
+    /// functions like it. It works only after `@`.
+    @annotation<Fn<..., unknown>>
+    export native function validates(annotations: unknown): void;
 
     /// The annotations of the struct of `value` whose function returns a
     /// `V` and is marked `@annotation<Where>`, each an `Annotated<V, C>`
