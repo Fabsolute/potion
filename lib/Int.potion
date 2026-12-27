@@ -5,9 +5,6 @@ extern module erlang {
     unchecked function trunc(x: unknown): int;
     unchecked function error(reason: unknown): unknown;
 }
-extern module "Potion.num@" as Digits {
-    unchecked function parse(s: string, base: int): Option<int>;
-}
 
 /// Integers.
 module Int {
@@ -25,8 +22,14 @@ module Int {
     /// and nothing else (no spaces, no `0x`). Otherwise `#none`.
     /// `Int.parse("ff", base: 16)` is `Ok(255)`. Another base raises
     /// `badarg`.
-    export portable inline function parse(s: string, base: int = 10): Option<int> {
-        return Digits.parse(s, base);
+    export portable function parse(s: string, base: int = 10): Option<int> {
+        // (The body is for the BEAM; `int_text` in src/rustgen.rs is its
+        // native copy, see `typecheck::NATIVE_COPIES`.) Another base:
+        // `binary_to_integer/2` raises.
+        if (base < 2 || base > 36 || spelled(s, base)) {
+            return Ok(erlang.binary_to_integer(s, base));
+        }
+        return #none;
     }
 
     export portable inline function abs(n: int): int {
@@ -46,13 +49,43 @@ module Int {
         }
         return b;
     }
+
+    // What `binary_to_integer/2` takes: a sign or none, then digits.
+    function spelled(text: unknown, base: int): bool {
+        return match (text) {
+            bytes[0x2B, ...rest] | bytes[0x2D, ...rest] -> digits(rest, base),
+            _ -> digits(text, base),
+        };
+    }
+
+    // One digit or more, each less than `base`.
+    function digits(text: unknown, base: int): bool {
+        return match (text) {
+            bytes[u8(c)] -> value(c) < base,
+            bytes[u8(c), ...rest] -> value(c) < base && digits(rest, base),
+            _ -> false,
+        };
+    }
+
+    function value(c: int): int {
+        if (c >= 0x30 && c <= 0x39) {
+            return c - 0x30;
+        }
+        if (c >= 0x41 && c <= 0x5A) {
+            return c - 0x37;
+        }
+        if (c >= 0x61 && c <= 0x7A) {
+            return c - 0x57;
+        }
+        return 36;
+    }
 }
 
 // The run-time part of `<T: number>`: arithmetic on a `T`, which may be an
 // `int`, an `int64`, a `float` or a `number`, and on a `number` where the BEAM
 // has no operator for it. The first argument says which: `0`, `#int64`,
 // `0.0` or `#number` (the compiler passes it to each function with such a
-// `T`). Also `Int.parse` (`parse`).
+// `T`).
 module "Potion.num@" {
     export function add(kind: unknown, a: unknown, b: unknown): unknown {
         return match ((a, b)) {
@@ -150,45 +183,5 @@ module "Potion.num@" {
             erlang.error(#int_overflow);
         }
         return v;
-    }
-
-    // `Int.parse(s, base)`: the integer the whole text spells in a base from
-    // 2 to 36, as `Ok(n)`, or `#none`. Another base raises `badarg`, as
-    // `binary_to_integer/2` does.
-    export function parse(s: string, base: int): Option<int> {
-        if (base < 2 || base > 36 || spelled(s, base)) {
-            return Ok(erlang.binary_to_integer(s, base));
-        }
-        return #none;
-    }
-
-    // What `binary_to_integer/2` takes: a sign or none, then digits.
-    function spelled(text: unknown, base: int): bool {
-        return match (text) {
-            bytes[0x2B, ...rest] | bytes[0x2D, ...rest] -> digits(rest, base),
-            _ -> digits(text, base),
-        };
-    }
-
-    // One digit or more, each less than `base`.
-    function digits(text: unknown, base: int): bool {
-        return match (text) {
-            bytes[u8(c)] -> value(c) < base,
-            bytes[u8(c), ...rest] -> value(c) < base && digits(rest, base),
-            _ -> false,
-        };
-    }
-
-    function value(c: int): int {
-        if (c >= 0x30 && c <= 0x39) {
-            return c - 0x30;
-        }
-        if (c >= 0x41 && c <= 0x5A) {
-            return c - 0x37;
-        }
-        if (c >= 0x61 && c <= 0x7A) {
-            return c - 0x57;
-        }
-        return 36;
     }
 }

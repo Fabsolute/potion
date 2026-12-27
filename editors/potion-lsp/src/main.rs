@@ -6558,7 +6558,7 @@ mod tests {
         let src = potion::builtin::source_of("Int").unwrap().1;
         let syms = document_symbols(src);
         let names: Vec<_> = syms.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"Int") && names.contains(&"Digits"), "{names:?}");
+        assert!(names.contains(&"Int"), "{names:?}");
         // Nothing of `module "Potion.num@" { ... }`, at the top or nested.
         assert!(!names.contains(&"add"), "{names:?}");
         let int = syms.iter().find(|s| s.name == "Int").unwrap();

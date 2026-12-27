@@ -149,6 +149,28 @@ impl CallGraph<'_> {
     }
 }
 
+/// `module` as native code has it, when that is not as it is written: each of
+/// [`NATIVE_COPIES`](crate::typecheck::NATIVE_COPIES) only calls itself on
+/// the BEAM, `return 'Potion.Int':parse(s, base);`, and `expr` writes that
+/// call as its native copy.
+pub fn native_copies(module: &Module) -> Option<Module> {
+    let copied = |f: &Function| f.portable && crate::typecheck::NATIVE_COPIES.contains(&(module.name.as_str(), f.name.as_str()));
+    module.functions.iter().any(copied).then(|| {
+        let mut m = module.clone();
+        for f in m.functions.iter_mut().filter(|f| copied(f)) {
+            let typed = |kind, ty: &Type| {
+                let mut e = Expr::new(kind, f.span);
+                e.ty = Some(ty.clone());
+                e
+            };
+            let args = f.params.iter().map(|p| typed(ExprKind::Var(p.name.clone()), &p.ty)).collect();
+            let call = ExternCall { module: crate::codegen::beam_module(&module.name), function: f.name.clone(), args, check: false, rust: None };
+            f.body = vec![Stmt::Return { value: Some(typed(ExprKind::ExternCall(call), &f.ret)), span: f.span }];
+        }
+        m
+    })
+}
+
 fn call_graph<'a>(module: &'a Module, program: &[&'a Module]) -> CallGraph<'a> {
     let by_name: HashMap<&str, &Module> = program.iter().map(|m| (m.name.as_str(), *m)).collect();
     let mut nodes = Vec::new();
@@ -3531,7 +3553,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 ("erlang", "integer_to_binary") if a.len() == 2 && !matches!(&c.args[1].kind, ExprKind::Int(b) if b == "10") => format!("int_digits({}, {})?", a[0], a[1]),
                 ("erlang", "integer_to_binary") => format!("Str::from_vec({}.to_string().into_bytes())", a[0]),
                 // `Int.parse`: `(#ok, n)`, or `#none`.
-                (crate::codegen::NUM_MODULE, "parse") => {
+                ("Potion.Int", "parse") => {
                     let ok_t = Type::Tuple(vec![Type::AtomLit("ok".into()), Type::Int]);
                     let none_t = Type::AtomLit("none".into());
                     let rt = e.ty.clone().expect("typed");

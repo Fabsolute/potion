@@ -6464,7 +6464,8 @@ module Uses {
     let remotes = remote_calls(&own.forms);
     for m in ["IO", "List", "File", "Int", "Task", "DateTime", "Date", "Duration"] {
         let module = format!("'Potion.{m}'");
-        let calls: Vec<_> = remotes.iter().filter(|(r, f)| *r == module && f != "'$potion_new'").collect();
+        // (`Int.parse` is no inline function.)
+        let calls: Vec<_> = remotes.iter().filter(|(r, f)| *r == module && f != "'$potion_new'" && (m, f.as_str()) != ("Int", "'parse'")).collect();
         assert!(calls.is_empty(), "a call of `{m}`: {calls:?}\n{}", own.forms);
     }
     // (What `Task.start` wraps.)
@@ -7591,6 +7592,35 @@ module Main {
     let dir = out_dir("annotations_own");
     build_files(&[("M.potion", "module M { export function deprecated(x: int): int -> x; export function g(): int -> deprecated(1); }")], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["1 =:= 'Potion.M':g()"]);
+}
+
+/// `Int.parse` has a body for the BEAM and a native copy: both say the same.
+#[test]
+fn int_parse_native_copy() {
+    let src = r#"module P {
+    export pure function native(s: string, b: int): Option<int> -> Int.parse(s, b);
+    export function beam(s: string, b: int): Option<int> -> Int.parse(s, b);
+    export pure function sum(xs: list<string>): int {
+        let n = 0;
+        for (const x in xs) {
+            n += Int.parse(x) ?? 0;
+        }
+        return n;
+    }
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("int_parse_native_copy-{mode:?}"));
+        build_with("P.potion", src, &dir, mode);
+        assert_erlang(
+            &dir,
+            &[
+                r#"lists:all(fun({S, B, R}) -> 'Potion.P':native(S, B) =:= R andalso 'Potion.P':beam(S, B) =:= R end, [{<<"12">>,10,{ok,12}},{<<"-zZ">>,36,{ok,-1295}},{<<"+7">>,8,{ok,7}},{<<"8">>,8,none},{<<"+">>,10,none},{<<>>,10,none},{<<"-+1">>,10,none},{<<" 1">>,10,none},{<<"1_0">>,10,none},{<<"-9223372036854775808">>,10,{ok,-9223372036854775808}}])"#,
+                r#"[badarg, badarg] =:= [try 'Potion.P':F(<<"1">>, 37) catch error:E -> E end || F <- [native, beam]]"#,
+                r#"21 =:= 'Potion.P':sum([<<"1">>, <<"20">>, <<"x">>])"#,
+            ],
+        );
+    }
 }
 
 #[test]

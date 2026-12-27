@@ -1834,7 +1834,7 @@ pub const ANNOTATIONS_MODULE: &str = "Potion.annotations@";
 pub const TEST_MODULE: &str = "Potion.test@";
 pub const TEST_FORMS: &str = include_str!("runtime/test.forms");
 
-/// The runtime of `<T: number>` arithmetic and `Int.parse` (`module
+/// The runtime of `<T: number>` arithmetic (`module
 /// "Potion.num@"` in lib/Int.potion).
 pub const NUM_MODULE: &str = "Potion.num@";
 /// The runtime of interface calls (`module "Potion.iface@"` in

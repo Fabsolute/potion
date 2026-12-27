@@ -173,7 +173,8 @@ into one crate per module under `_build/native/<Module>/`:
   `portable` lib function may make (`NATIVE_BUILTINS` in the type checker:
   `erlang:length`, `lists:reverse/member/sort/uniq/map/filter/...`, and the binary,
   `string:to_integer/to_float` and `unicode` calls of `String`, `Bytes`,
-  `Int` and `Float`) are written as Rust. A `string` is `Str` and `bytes`
+  `Int` and `Float`) are written as Rust. The body of `Int.parse` is only
+  for the BEAM (`NATIVE_COPIES`), and its native copy is `int_text`. A `string` is `Str` and `bytes`
   is `Byt`: both a part of a shared byte buffer, never a Rust `String`
   (a string need not be UTF-8). `erl_float` writes a float as
   `float_to_binary(X, [short])` does.

@@ -1187,7 +1187,8 @@ fn compile_units(
         }
     }
 
-    let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
+    let copies: Vec<Option<ast::Module>> = units.iter().map(|u| rustgen::native_copies(&u.module)).collect();
+    let program: Vec<&ast::Module> = units.iter().zip(&copies).map(|(u, c)| c.as_ref().unwrap_or(&u.module)).collect();
     if let Err((module, error)) = rustgen::check_generics(&program) {
         let u = units.iter().find(|u| u.module.name == module).expect("a module of the program");
         return Err(u.err(error));

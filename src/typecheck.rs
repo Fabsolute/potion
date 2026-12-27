@@ -1997,7 +1997,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             module: &module.name,
             ret: f.ret.clone(),
             name: &f.name,
-            pure: (f.pure || f.portable),
+            pure: native_body(&module.name, f),
             portable: f.portable,
             try_ok: std::cell::Cell::new(true),
             unchecked: Default::default(),
@@ -4054,7 +4054,7 @@ fn body_type(f: &Function, module: &Module, sigs: &Interface, others: &Interface
         module: &module.name,
         ret: Type::Void,
         name: &f.name,
-        pure: f.pure || f.portable,
+        pure: native_body(&module.name, f),
         portable: f.portable,
         try_ok: std::cell::Cell::new(true),
         unchecked: Default::default(),
@@ -12260,6 +12260,16 @@ fn holds(t: &Type, is: &dyn Fn(&Type) -> bool, fields: &dyn Fn(&str) -> Option<V
     }
 }
 
+/// The `portable` lib functions, as `(module, function)`, whose body is only
+/// for the BEAM: any code may be in it, and `crate::rustgen` writes their
+/// native copies itself.
+pub const NATIVE_COPIES: &[(&str, &str)] = &[("Int", "parse")];
+
+/// Whether the body of `f` of `module` is native code too.
+fn native_body(module: &str, f: &Function) -> bool {
+    f.pure || (f.portable && !NATIVE_COPIES.contains(&(module, f.name.as_str())))
+}
+
 /// The Erlang functions a `portable` lib function can call: native code has
 /// a copy of each with the same results.
 pub const NATIVE_BUILTINS: &[&str] = &[
@@ -12312,8 +12322,6 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "binary.bin_to_list",
     "string.to_integer",
     "string.to_float",
-    // `Int.parse`: `'Potion.num@':parse/2`.
-    "Digits.parse",
     "unicode.characters_to_binary",
 ];
 
