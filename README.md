@@ -1,3 +1,5 @@
+<img src="docs/potion.svg" alt="The Potion icon: a tilted bottle with a cat for a liquid" width="128">
+
 # Potion
 
 Potion is a small statically typed language that compiles to the BEAM, the
