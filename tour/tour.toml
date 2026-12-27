@@ -121,6 +121,7 @@ lessons = [
     "json-any-shape",
     "decode-texts",
     "json-own-checks",
+    "json-key",
     "regex",
     "regex-parse",
     "dates",
@@ -224,6 +225,7 @@ lessons = [
     "by-type",
     "on-functions",
     "parameters-from-text",
+    "validates",
 ]
 
 [[chapter]]

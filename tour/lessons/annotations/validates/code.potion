@@ -1,0 +1,28 @@
+struct Meeting(
+    @Hours.from(9) @Hours.to(17) start: int,
+    @Hours.from(10) end: int,
+    room: string,
+);
+
+module Main {
+    export function main() {
+        for (const a in annotations<Limit, Field, Meeting>()) {
+            IO.println("${a.name}: ${a.value.kind} ${a.value.hour}");
+        }
+    }
+}
+
+// file: Hours.potion
+struct Limit(kind: string, hour: int);
+
+module Hours {
+    @annotation<Field>(unique: true)
+    export function from(hour: int): Limit -> Limit("from", hour);
+
+    @annotation<Field>(unique: true)
+    export function to(hour: int): Limit -> Limit("to", hour);
+
+    @validates(from, to)
+    pure function in_order(first: int, last: int): Option<string> ->
+        first > last ? Ok("no hour is from ${first} to ${last}") : #none;
+}

@@ -1,0 +1,21 @@
+struct Tea(
+    @Shop.key("title") name: string,
+    @Shop.key("price") price: int,
+    organic: bool = false,
+);
+
+module Main {
+    export function main(): (string, Result<Tea, string>, Result<Tea, string>) {
+        return (
+            Json.encode(Tea("Sencha", 40)),
+            Json.decode<Tea>("{\"shop_title\": \"Assam\", \"shop_price\": 35}"),
+            Json.decode<Tea>("{\"shop_title\": \"Assam\", \"price\": 35}"),
+        );
+    }
+}
+
+// file: Shop.potion
+module Shop {
+    @annotation<Field>(unique: true)
+    export pure function key(name: string): Json.Key -> Json.Key("shop_${name}");
+}

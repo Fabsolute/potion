@@ -1,0 +1,1 @@
+=> ("{\"shop_title\":\"Sencha\",\"shop_price\":40,\"organic\":false}", (#ok, Tea(name: "Assam", price: 35, organic: false)), (#error, "shop_price: expected int, found nothing (the field is missing)"))
