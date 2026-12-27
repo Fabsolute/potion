@@ -1,5 +1,14 @@
 use Web;
 
+extern module application {
+    unchecked function set_env(app: atom, name: atom, value: string): #ok;
+    unchecked function unset_env(app: atom, name: atom): #ok;
+}
+
+extern module public_key {
+    unchecked function cacerts_clear(): bool;
+}
+
 module OAuthTest {
     function request(query: map<string, string>, cookies: list<Cookie> = [], headers: map<string, string> = {}): Request ->
         Request("GET", ["done"], query, {...headers, "cookie": String.join([c in cookies -> "${c.name}=${c.value}"], "; ")}, "");
@@ -154,6 +163,25 @@ module OAuthTest {
         assert a.token() == Ok("x");
         a.keep(OAuth.Profile("77", "ada", tokens: OAuth.Tokens("x", ends: Ok(DateTime(0)))));
         assert a.token() == Http.error(401, "log in at the service again");
+    }
+
+    test "without CA certificates nothing is sent over HTTPS" {
+        const (service, at) = service();
+        const a = kept(service, at, MemoryTokens.start(), 3600);
+        // As on a machine without the package `ca-certificates`.
+        public_key.cacerts_clear();
+        application.set_env(#public_key, #cacerts_path, "/no/such/file");
+        defer {
+            application.unset_env(#public_key, #cacerts_path);
+        }
+        const https = String.join(["https", ...List.drop(String.split(at, "http"), 1)], "");
+        assert a.get<GitHubUser>("${https}/user") == Http.error(502, "the service's certificate cannot be checked");
+        const started = login(at).start();
+        const secure = {...login(at), token: "${https}/token"};
+        assert status_of(secure.finish(request({"code": "good", "state": state(started)}, started.cookies))) == 502;
+        // HTTP has no certificates.
+        assert a.get<GitHubUser>("${at}/user") == Ok(GitHubUser(77, "ada"));
+        assert a.token() == Ok("access1");
     }
 
     test "API keys" {

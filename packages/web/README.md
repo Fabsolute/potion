@@ -587,6 +587,11 @@ module Repos {
   comes with the service's status (a 404, a 422), and no answer or no `T` is
   a 502. When the service is down, the tokens are kept.
 
+The services' certificates are always checked, against the machine's list of
+authorities. A small image such as `erlang:29-slim` has none: install the
+package `ca-certificates` there (`apt-get install -y ca-certificates`). Without
+it every login and call is a 502, and the log says why.
+
 Where the tokens are kept:
 
 - **`MemoryTokens()`** is an entry of the supervisor. They are lost when the

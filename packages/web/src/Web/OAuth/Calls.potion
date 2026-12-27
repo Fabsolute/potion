@@ -19,6 +19,10 @@ extern module httpc {
     unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;
 }
 
+extern module logger {
+    unchecked function error(format: string, args: list<unknown>): unknown;
+}
+
 /// The requests to other services, for `OAuth` and `Account`: OTP's `httpc`,
 /// which checks their certificates.
 module Calls {
@@ -36,8 +40,11 @@ module Calls {
             Ok((type, data)) -> (text(url), headers, text(type), data),
             #none -> (text(url), headers),
         };
+        const Ok(ssl) = ssl_options(url) else {
+            return Http.error(502, "the service's certificate cannot be checked");
+        };
         // A token is for this address: a redirect is not followed.
-        const options: list<unknown> = [(#timeout, 10_000), (#autoredirect, false), (#ssl, httpc.ssl_verify_host_options(true))];
+        const options: list<unknown> = [(#timeout, 10_000), (#autoredirect, false), (#ssl, ssl)];
         return match (httpc.request(method, request, options, [(#body_format, #binary)])) {
             (#ok, ((_, status: int, _), _, answer: string)) -> Ok((status, answer)),
             _ -> Http.error(502, "the service did not answer"),
@@ -52,6 +59,21 @@ module Calls {
 
     /// Names and values as a query or a form sends them.
     export function form(pairs: list<(string, string)>): string -> uri_string.compose_query(pairs);
+
+    // How the service's certificate is checked, which takes the machine's list
+    // of authorities. `#none` without one: nothing is sent unchecked.
+    function ssl_options(url: string): Option<list<unknown>> {
+        if (const "http://" + _ = url) {
+            return Ok([]);
+        }
+        return match (try httpc.ssl_verify_host_options(true)) {
+            Ok(options) -> Ok(options),
+            Error(why) -> {
+                logger.error("no request to ~ts: this machine's CA certificates could not be read, so the service's certificate cannot be checked. Install the package `ca-certificates` (~tp)", [List.first(String.split(url, "?")) ?? "", why]);
+                return #none;
+            },
+        };
+    }
 
     // httpc takes lists of bytes.
     function text(s: string): unknown -> erlang.binary_to_list(s);
