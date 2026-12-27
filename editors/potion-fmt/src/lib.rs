@@ -999,6 +999,15 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 out.push(t, true);
             } else {
                 out.newline();
+                // A comment line in a statement the author broke (after
+                // `->`, `=` or an operator): as deep as the code it is in.
+                let mid_statement = brackets.is_empty()
+                    && !stmt_cont
+                    && prev.is_some_and(|p| p.kind != Kind::Comment && matches!(p.text.as_str(), "->" | "=" | "+" | "-" | "*" | "/" | "&&" | "||" | "??" | "|>" | "?" | ":"));
+                if mid_statement {
+                    stmt_cont = true;
+                    out.cont = 1;
+                }
                 out.push(t, false);
             }
             out.newline();
@@ -1607,6 +1616,15 @@ module I {
     fn lambdas_and_function_types() {
         let src = "module L {\nfunction f(g:(int)->int, h:list<(int)->bool>, k:((int)->int)|:none, z:()->void):((int)->int) {\nlet d=(x:int)->x*2;\nlet m=()->({tea:3});\nlet e=(t):Result<int,string> ->{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)->{\nreturn t;\n});\n}\n}\n";
         let want = "module L {\n    function f(g: (int) -> int, h: list<(int) -> bool>, k: ((int) -> int) | #none, z: () -> void): ((int) -> int) {\n        let d = (x: int) -> x * 2;\n        let m = () -> ({tea: 3});\n        let e = (t): Result<int, string> -> {\n            return (#ok, t);\n        };\n        return List.map(xs, (t) -> {\n            return t;\n        });\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn comment_lines_in_broken_statements() {
+        let src = "module M {\nexport function f(x: int): int ->\n// why\nx + 1;\nfunction g(): int {\nconst a =\n// why\n1;\nreturn a;\n}\n}\n";
+        let want = "module M {\n    export function f(x: int): int ->\n        // why\n        x + 1;\n    function g(): int {\n        const a =\n            // why\n            1;\n        return a;\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
