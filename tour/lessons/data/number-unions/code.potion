@@ -1,18 +1,20 @@
 module Main {
-    type Num = int | float;
+    function half(x: number): number -> x / 2;
 
-    function half(x: Num): Num -> x / 2;
+    function double<T: number>(x: T): T -> x + x;
 
-    function add(a: Num, b: Num): Num -> a + b;
-
-    function with_tip(price: Num, rate: float): float -> price + price * rate;
-
-    function label(price: Num): string -> price == 0 ? "free" : "costs ${price}";
+    function label(price: number): string ->
+        price == 0 ? "free" : "costs ${price}";
 
     export function main() {
         IO.println("${half(7)} and ${half(7.0)}");
-        IO.println("${add(1, 2)} and ${add(1, 2.5)}");
-        IO.println("${with_tip(10, 0.5)}");
+
+        const prices: list<number> = [3, 2.5];
+        IO.println("together ${List.sum(prices)}");
+
+        const cups: int = double(4);
+        IO.println("${cups} cups, ${double(1.5)} litres");
+
         IO.println("${label(0.0)}, ${label(4)}, ${label(4.5)}");
     }
 }
