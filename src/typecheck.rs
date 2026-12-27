@@ -180,10 +180,10 @@ pub type Interfaces = HashMap<String, Interface>;
 /// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
 /// `which` without a module).
 /// A struct's annotations, as the function `annotations@` that
-/// `crate::comptime` reads and removes: for each, `(tag, value, name, #name, kind)`, the kind `#field` or `(#function,
-/// before, [(hole, #int | #string)], after, rest)`: how many parameters
-/// come before the `...`, its `{name}`s, how many after, and whether there
-/// is one.
+/// `crate::comptime` reads and removes: for each, `(tag, value, name, #name,
+/// kind)`, the kind `#field` or `(#function, before, [(hole, #int | #string)],
+/// after, rest)`: how many parameters come before the `...`, the names the
+/// annotation fills, how many come after, and whether there is a `...`.
 fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
     let span = module.span;
     Function {
