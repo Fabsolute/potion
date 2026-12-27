@@ -34,6 +34,85 @@ pub enum SymKind {
     /// `functions` (or the struct's), since it is named like one
     /// (`READ`, `Files.READ`).
     Constant,
+    /// `Audit` in `Log as Audit: Console("audit")` of a `provide` block,
+    /// taken by `log: Log = provided Audit`.
+    Provided,
+}
+
+/// An entry of a `provide { ... }` block (the program's, or a statement's).
+#[derive(Debug, Clone)]
+pub struct ProvideEntry {
+    /// The type as written: `Store`, `server<Users>`, `list<Check>`.
+    pub ty: String,
+    /// `Audit` of `Log as Audit: ...`.
+    pub name: Option<String>,
+    /// `once` or `scoped`.
+    pub mode: Option<String>,
+    /// Token range of the entry: its first token and the last.
+    pub first: usize,
+    pub last: usize,
+    /// Is it the top-level block's (not a statement's)?
+    pub top: bool,
+}
+
+/// The `provide { ... }` blocks of `tokens`: (the `provide` token, the
+/// closing `}`, top level?). At the top (after `}` or `;`, or first) and as
+/// a statement (after `{`, `}` or `;` in a body).
+pub fn provide_blocks(tokens: &[Token]) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    for k in 0..tokens.len() {
+        match tokens[k].text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.saturating_sub(1),
+            "provide"
+                if tokens[k].kind == Kind::Word
+                    && tokens.get(k + 1).is_some_and(|n| n.text == "{")
+                    && (k == 0 || matches!(tokens[k - 1].text.as_str(), "{" | "}" | ";")) =>
+            {
+                out.push((k, matching_close(tokens, k + 1), depth == 0));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The entries of the block whose `{` is at `open` and `}` at `close`.
+pub fn provide_entries(tokens: &[Token], open: usize, close: usize, top: bool) -> Vec<ProvideEntry> {
+    let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    let mut out = Vec::new();
+    let mut k = open + 1;
+    while k < close {
+        let first = k;
+        // The type: up to `as` or `:` outside `<...>`.
+        let mut angle = 0usize;
+        let mut ty = String::new();
+        while k < close {
+            match txt(k) {
+                "<" => angle += 1,
+                ">" => angle = angle.saturating_sub(1),
+                "as" | ":" if angle == 0 => break,
+                _ => {}
+            }
+            ty.push_str(txt(k));
+            if txt(k) == "," {
+                ty.push(' ');
+            }
+            k += 1;
+        }
+        let name = (txt(k) == "as").then(|| {
+            k += 2;
+            txt(k - 1).to_string()
+        });
+        let mode = (txt(k) == ":" && matches!(txt(k + 1), "once" | "scoped") && !matches!(txt(k + 2), "," | "}" | "." | "(")).then(|| txt(k + 1).to_string());
+        let end = scan_to(tokens, k, &[","]).min(close);
+        if !ty.is_empty() {
+            out.push(ProvideEntry { ty, name, mode, first, last: end.saturating_sub(1).max(first), top });
+        }
+        k = end + 1;
+    }
+    out
 }
 
 /// A name in capitals (`READ`, `MAX_SIZE`): a constant, never a variable.
@@ -210,6 +289,8 @@ pub struct Resolved {
     pub lib_calls: HashMap<usize, (String, String)>,
     /// This file's structs: name -> declaration.
     pub structs: HashMap<String, StructDecl>,
+    /// The entries of this file's `provide { ... }` blocks.
+    pub provides: Vec<ProvideEntry>,
 }
 
 impl Resolved {
@@ -1263,6 +1344,43 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     for i in partial_at.into_iter().rev() {
         tokens.remove(i);
     }
+    // `provide struct DiskCheck(): Check`, `provide Users();` in a
+    // supervisor: read without the mark.
+    let marks: Vec<usize> = (0..tokens.len())
+        .filter(|&i| {
+            tokens[i].text == "provide"
+                && tokens[i].kind == Kind::Word
+                && tokens.get(i + 1).is_some_and(|n| {
+                    matches!(n.text.as_str(), "struct" | "partial")
+                        || (n.kind == Kind::Word
+                            && i > 0
+                            && matches!(tokens[i - 1].text.as_str(), "{" | ";")
+                            && tokens.get(i + 2).is_some_and(|m| matches!(m.text.as_str(), "(" | "<" | ".")))
+                })
+        })
+        .collect();
+    for i in marks.into_iter().rev() {
+        tokens.remove(i);
+    }
+    // `provide { Store: App.Memory, Log as Audit: Console("a") }`: the
+    // entries; the names after `as` are symbols, the types are linked as
+    // types.
+    let mut provides: Vec<ProvideEntry> = Vec::new();
+    let mut provide_keys: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut provide_top: Vec<usize> = Vec::new();
+    for (k, close, top) in provide_blocks(&tokens) {
+        if top {
+            provide_top.push(k);
+        }
+        for e in provide_entries(&tokens, k + 1, close, top) {
+            let mut q = e.first;
+            while q <= e.last && !matches!(tokens[q].text.as_str(), "as" | ":") {
+                provide_keys.insert(q);
+                q += 1;
+            }
+            provides.push(e);
+        }
+    }
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut refs: HashMap<usize, usize> = HashMap::new();
     let mut remote: HashMap<usize, (String, Option<String>)> = HashMap::new();
@@ -1822,6 +1940,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `config { shop: [url: Env.require("DB_URL")] }` at the top level:
         // its values are walked like a body.
         let config_item = txt(i) == "config" && txt(i + 1) == "{" && (i == 0 || matches!(txt(i - 1), "}" | ";"));
+        // The program's `provide { ... }` block: the same.
+        let config_item = config_item || provide_top.contains(&i);
         // A pattern declaration: its parameters, then its shape like a `-> value;` body.
         if txt(i) != "function" && handler.is_none() && !test_item && !config_item && !pattern_head(&tokens, i) {
             i += 1;
@@ -2474,7 +2594,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         let prev = if k > 0 { txt(k - 1) } else { "" };
         // (`&`: `<T: Money & Named>`)
-        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "&" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
+        if !provide_keys.contains(&k) && !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "&" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
             continue;
         }
         let name = &tokens[k].text;
@@ -2631,7 +2751,34 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             aliased.insert(j);
         }
     }
+    // The names of `provide` entries (`Log as Audit: ...`), and `provided
+    // Audit` in a default that takes one.
+    for e in &provides {
+        if let Some(name) = &e.name {
+            let at = (e.first..=e.last).find(|&q| txt(q) == "as").map(|q| q + 1);
+            if let Some(at) = at.filter(|&q| txt(q) == name) {
+                let id = symbols.len();
+                symbols.push(Symbol { name: name.clone(), kind: SymKind::Provided, def: at });
+                refs.insert(at, id);
+            }
+        }
+    }
+    for j in 1..tokens.len().saturating_sub(1) {
+        if txt(j) == "provided" && txt(j - 1) == "=" && tokens.get(j + 1).is_some_and(is_ident) && !matches!(txt(j + 2), "." | "(") {
+            remote.remove(&(j + 1));
+            let found = symbols.iter().position(|s| s.kind == SymKind::Provided && s.name == txt(j + 1));
+            match found {
+                Some(id) => {
+                    refs.insert(j + 1, id);
+                }
+                None => {
+                    refs.remove(&(j + 1));
+                }
+            }
+        }
+    }
     let mut resolved = Resolved {
+        provides,
         arity_groups: HashMap::new(),
         other_interfaces: HashMap::new(),
         tokens,

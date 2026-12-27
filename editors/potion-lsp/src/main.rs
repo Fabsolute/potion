@@ -432,6 +432,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     items.extend(local_completions(text, here.as_deref(), tdp.position));
                     items.extend(missing_interface_functions(text, here.as_deref(), tdp));
                     items.extend(bound_completions(text, tdp));
+                    items.extend(provide_completions(text, tdp));
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
@@ -3345,6 +3346,40 @@ fn in_type_params(r: &resolve::Resolved, tok: usize) -> bool {
     false
 }
 
+/// `provided` as the default of a parameter or field (`store: Store = `),
+/// and `once` / `scoped` after the type of an entry of the program's
+/// `provide { ... }` block.
+fn provide_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
+    let lines: Vec<&str> = text.lines().collect();
+    let l = tdp.position.line as usize;
+    let Some(line) = lines.get(l) else { return Vec::new() };
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let head = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').trim_end();
+    let item = |label: &str, doc: &str| CompletionItem {
+        label: label.into(),
+        kind: Some(CompletionItemKind::KEYWORD),
+        documentation: Some(Documentation::String(doc.into())),
+        ..Default::default()
+    };
+    let declaration = ["function ", "struct ", "server ", "call ", "cast "].iter().any(|w| head.contains(w));
+    let open_paren = head.matches('(').count() > head.matches(')').count();
+    if head.ends_with('=') && !matches!(head.chars().rev().nth(1), Some('=' | '!' | '<' | '>')) && declaration && open_paren {
+        return vec![item("provided", PROVIDED_DOC)];
+    }
+    // `    Settings: |` in the top-level block that starts with `provide {`.
+    let entry_head = head.ends_with(':') && line.starts_with(char::is_whitespace) && head.trim_start().chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    let in_provide = lines[..l]
+        .iter()
+        .rev()
+        .find(|t| !t.trim().is_empty() && !t.starts_with(char::is_whitespace) && !t.starts_with("//"))
+        .is_some_and(|t| t.trim_end() == "provide {");
+    if entry_head && in_provide && head.matches(':').count() == 1 && !head.contains('(') {
+        return vec![item("once", ONCE_DOC), item("scoped", SCOPED_DOC)];
+    }
+    Vec::new()
+}
+
 fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
     let Some(line) = text.lines().nth(tdp.position.line as usize) else { return Vec::new() };
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -4260,7 +4295,105 @@ fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Opt
     }
 }
 
+const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). The program has one at the top of a file. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
+const PROVIDE_STRUCT_DOC: &str = "Marked `provide`: the value for its own type and for the interfaces it implements, where the program's `provide` block has no entry. All the marked ones together are a `list<I>`.";
+const PROVIDE_CHILD_DOC: &str = "Marked `provide`: this server is the value for its interfaces and for `server<...>`, where the program's `provide` block has no entry.";
+const ONCE_DOC: &str = "`once`: built at the first use and kept for the whole program (one on each node).";
+const SCOPED_DOC: &str = "`scoped`: a `provide` statement may replace it until its block ends, in this process and the tasks it starts.";
+const PROVIDED_DOC: &str = "`provided`: left out, this parameter or field takes the value the program's `provide` block has for its type. `provided Name` takes the entry `Type as Name`; `provided ?? value` has a value of its own for a program that provides none.";
+
+/// The source text of a `provide` entry (its lines joined).
+fn provide_entry_text(r: &resolve::Resolved, text: &str, e: &resolve::ProvideEntry) -> String {
+    let (a, b) = (&r.tokens[e.first], &r.tokens[e.last]);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::new();
+    for l in a.line..=b.line {
+        let chars: Vec<char> = lines.get(l - 1).unwrap_or(&"").chars().collect();
+        let from = if l == a.line { a.col.min(chars.len()) } else { 0 };
+        let to = if l == b.line { (b.col + b.text.chars().count()).min(chars.len()) } else { chars.len() };
+        let part: String = chars[from..to.max(from)].iter().collect();
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part.trim());
+    }
+    out
+}
+
+/// Hover on the words of provided values: `provide` (a block, a marked
+/// struct or supervisor child), `once` and `scoped` in an entry, `provided`
+/// in a default, and an entry's name.
+fn provide_hover(text: &str, line0: usize, col: usize) -> Option<Hover> {
+    let words = ["provide", "provided", "once", "scoped"];
+    let toks: Vec<potion_fmt::Token> = potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let k = toks.iter().position(|t| t.kind == potion_fmt::Kind::Word && t.line == line0 + 1 && col >= t.col && col <= t.col + t.text.chars().count())?;
+    let t = &toks[k];
+    let r = resolve::resolve(text);
+    let show = |code: Option<String>, doc: &str| {
+        let mut value = code.map(|c| format!("```potion\n{c}\n```\n\n")).unwrap_or_default();
+        value.push_str(doc);
+        Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: Some(token_range(text, t)) })
+    };
+    let at = |q: usize| toks.get(q).map_or("", |t| t.text.as_str());
+    // The entry of the program's block for a type and name.
+    let entry = |ty: &str, name: Option<&str>| -> Option<String> {
+        let r = r.as_ref()?;
+        let e = r.provides.iter().find(|e| e.top && e.ty == ty && e.name.as_deref() == name)?;
+        Some(format!("provide {{ {} }}", provide_entry_text(r, text, e)))
+    };
+    if !words.contains(&t.text.as_str()) {
+        // `Audit` of `Log as Audit:` or of `= provided Audit`.
+        let r = r.as_ref()?;
+        let rk = r.token_at(line0, col)?;
+        let sym = &r.symbols[*r.refs.get(&rk)?];
+        if sym.kind != resolve::SymKind::Provided {
+            return None;
+        }
+        let e = r.provides.iter().find(|e| e.name.as_deref() == Some(sym.name.as_str()) && (e.first..=e.last).contains(&sym.def))?;
+        return show(Some(format!("provide {{ {} }}", provide_entry_text(r, text, e))), "A provided value by name: `= provided Name` takes it.");
+    }
+    match t.text.as_str() {
+        "provide" if at(k + 1) == "{" => show(None, PROVIDE_DOC),
+        "provide" if matches!(at(k + 1), "struct" | "partial") => show(None, PROVIDE_STRUCT_DOC),
+        "provide" if k > 0 && matches!(at(k - 1), "{" | ";") && toks.get(k + 1).is_some_and(|n| n.kind == potion_fmt::Kind::Word) => show(None, PROVIDE_CHILD_DOC),
+        "once" | "scoped" if k > 0 && at(k - 1) == ":" => {
+            let r = r.as_ref()?;
+            let rk = r.tokens.iter().position(|u| u.line == t.line && u.col == t.col)?;
+            r.provides.iter().find(|e| e.mode.as_deref() == Some(t.text.as_str()) && (e.first..=e.last).contains(&rk))?;
+            show(None, if t.text == "once" { ONCE_DOC } else { SCOPED_DOC })
+        }
+        "provided" if k > 0 && at(k - 1) == "=" => {
+            // The type: back from `=` to the `:` outside brackets.
+            let mut q = k - 1;
+            let mut depth = 0i32;
+            while q > 0 {
+                q -= 1;
+                match at(q) {
+                    ")" | "]" | ">" => depth += 1,
+                    "(" | "[" | "<" => depth -= 1,
+                    ":" if depth == 0 => break,
+                    "," | "{" if depth == 0 => return show(None, PROVIDED_DOC),
+                    _ => {}
+                }
+            }
+            let mut ty = String::new();
+            for u in &toks[q + 1..k - 1] {
+                ty.push_str(&u.text);
+                if u.text == "," {
+                    ty.push(' ');
+                }
+            }
+            let name = toks.get(k + 1).filter(|n| n.kind == potion_fmt::Kind::Word && !matches!(at(k + 2), "." | "(")).map(|n| n.text.as_str());
+            show(entry(&ty, name), PROVIDED_DOC)
+        }
+        _ => None,
+    }
+}
+
 fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    if let Some(h) = provide_hover(text, line0, col) {
+        return Some(h);
+    }
     // In `sql"..."`: what the name is in the schema.
     if let Some(value) = path.filter(|_| sqlnav::in_query(text, line0, col)).and_then(|p| sqlnav::hover(&sql_schema_of(docs, p, text)?, text, line0, col)) {
         return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
@@ -5495,6 +5628,14 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
         .iter()
         .enumerate()
         .filter(|(i, t)| !(t.text == "partial" && code.get(i + 1).is_some_and(|n| matches!(n.text.as_str(), "module" | "pure" | "struct" | "server"))))
+        // `provide struct X`, `provide Users();`: read without the mark.
+        .filter(|(i, t)| {
+            !(t.text == "provide"
+                && code.get(i + 1).is_some_and(|n| {
+                    matches!(n.text.as_str(), "struct" | "partial")
+                        || (n.kind == potion_fmt::Kind::Word && *i > 0 && matches!(code[i - 1].text.as_str(), "{" | ";") && code.get(i + 2).is_some_and(|m| matches!(m.text.as_str(), "(" | "<" | ".")))
+                }))
+        })
         .map(|(_, t)| *t)
         .collect();
     let toks = without_hidden_modules(toks);
@@ -6199,7 +6340,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
         match t.text.as_str() {
             "{" | "(" | "[" => depth += 1,
             "}" | ")" | "]" => depth = depth.saturating_sub(1),
-            "config" if depth == 0 && toks.get(i + 1).is_some_and(|n| n.text == "{") && (i == 0 || matches!(toks[i - 1].text.as_str(), "}" | ";")) => {
+            // `provide { Store: App.Memory, Log as Audit: ... }`: the same, its
+            // entries by type (and name).
+            "config" | "provide" if depth == 0 && toks.get(i + 1).is_some_and(|n| n.text == "{") && (i == 0 || matches!(toks[i - 1].text.as_str(), "}" | ";")) => {
+                let provide = t.text == "provide";
+                let mut past = 0usize;
                 let mut d = 0usize;
                 let mut children = Vec::new();
                 let mut end = i + 1;
@@ -6213,7 +6358,32 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                                 break;
                             }
                         }
-                        _ if d == 1 && u.kind == potion_fmt::Kind::Word && toks.get(j + 1).is_some_and(|n| n.text == ":") && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
+                        _ if provide && j >= past && d == 1 && u.kind == potion_fmt::Kind::Word && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
+                            // The type up to `:` (`server<Users>`, `Log as Audit`).
+                            let mut name = String::new();
+                            let mut q = j;
+                            let mut angle = 0i32;
+                            while q < toks.len() && !(angle == 0 && toks[q].text == ":") && !matches!(toks[q].text.as_str(), "{" | "}") {
+                                match toks[q].text.as_str() {
+                                    "<" => angle += 1,
+                                    ">" => angle -= 1,
+                                    _ => {}
+                                }
+                                if toks[q].text == "as" {
+                                    name.push(' ');
+                                }
+                                name.push_str(&toks[q].text);
+                                if matches!(toks[q].text.as_str(), "," | "as") {
+                                    name.push(' ');
+                                }
+                                q += 1;
+                            }
+                            past = q;
+                            let r = token_range(text, u);
+                            #[allow(deprecated)]
+                            children.push(DocumentSymbol { name, detail: None, kind: SymbolKind::PROPERTY, tags: None, deprecated: None, range: r, selection_range: r, children: None });
+                        }
+                        _ if !provide && d == 1 && u.kind == potion_fmt::Kind::Word && toks.get(j + 1).is_some_and(|n| n.text == ":") && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
                             let r = token_range(text, u);
                             #[allow(deprecated)]
                             children.push(DocumentSymbol { name: u.text.clone(), detail: None, kind: SymbolKind::PROPERTY, tags: None, deprecated: None, range: r, selection_range: r, children: None });
@@ -6224,7 +6394,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 let r = token_range(text, t);
                 let range = Range::new(r.start, token_range(text, toks[end]).end);
                 #[allow(deprecated)]
-                modules.push(DocumentSymbol { name: "config".into(), detail: None, kind: SymbolKind::NAMESPACE, tags: None, deprecated: None, range, selection_range: r, children: Some(children) });
+                modules.push(DocumentSymbol { name: t.text.clone(), detail: None, kind: SymbolKind::NAMESPACE, tags: None, deprecated: None, range, selection_range: r, children: Some(children) });
             }
             _ => {}
         }
@@ -6235,8 +6405,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 32] = [
-    "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
+const KEYWORDS: [&str; 33] = [
+    "provide", "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "spawn_link", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
 /// In a Potion body of an `extern rust` function: the block's functions
@@ -7892,6 +8062,53 @@ mod tests {
         assert!(shown(7, "n,", 0).contains("n: int"), "{}", shown(7, "n,", 0));
         assert!(shown(5, "p =", 0).contains("p: (#ok, int) | #none"), "{}", shown(5, "p =", 0));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn provided_values() {
+        let src = std::fs::read_to_string("../../examples/Provide.potion").unwrap();
+        let r = resolve::resolve(&src).unwrap();
+        let at = |needle: &str, off: usize| {
+            let (l, line) = src.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        let def = |(l, c): (usize, usize)| r.token_at(l, c).and_then(|k| r.refs.get(&k)).map(|&s| (r.symbols[s].kind, r.tokens[r.symbols[s].def].line));
+        // an entry's type is the type; its value's names resolve
+        assert_eq!(def(at("Store: App", 0)), Some((resolve::SymKind::Type, 4)));
+        assert!(hover_text_full(&src, at("Console(\"shop", 0).0, at("Console(\"shop", 0).1).contains("struct Console(prefix: string): Log"));
+        // `provided Audit` goes to `Log as Audit`, and shows it
+        let audit = def(at("Audit:", 0)).unwrap();
+        assert_eq!(audit.0, resolve::SymKind::Provided);
+        assert_eq!(def(at("provided Audit", 9)), Some(audit));
+        let (l, c) = at("provided Audit", 0);
+        assert!(hover_text_full(&src, l, c).contains("provide { Log as Audit: Console(\"audit\") }"));
+        let (l, c) = at("provided ??", 0);
+        assert!(hover_text_full(&src, l, c).contains("provide { Log: Console(\"shop\") }"));
+        let (l, c) = at("scoped Shop", 0);
+        assert!(hover_text_full(&src, l, c).starts_with("`scoped`"));
+        let (l, c) = at("provide struct StoreCheck", 0);
+        assert!(hover_text_full(&src, l, c).starts_with("Marked `provide`"));
+        // a statement's entry
+        assert_eq!(def(at("Tenant: Shop(shop", 0)), Some((resolve::SymKind::Type, 13)));
+        // the outline: the block with its entries; marked structs as structs
+        let syms = document_symbols(&src);
+        let block = syms.iter().find(|s| s.name == "provide").unwrap();
+        let names: Vec<String> = block.children.iter().flatten().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["Store", "Log", "Log as Audit", "Settings", "Tenant"]);
+        assert!(syms.iter().any(|s| s.name == "StoreCheck"));
+        let sup = "provide {\n    Topic<string, Msg> as Chat: x,\n}\nsupervisor App {\n    provide Users();\n    provide Topic<string, Msg>() as Chat;\n}\n";
+        let syms = document_symbols(sup);
+        assert_eq!(syms[0].children.iter().flatten().map(|c| c.name.clone()).collect::<Vec<_>>(), ["Topic<string, Msg> as Chat"]);
+        assert_eq!(syms[1].children.iter().flatten().map(|c| c.name.clone()).collect::<Vec<_>>(), ["Users", "Chat"]);
+        // completion: `provided` as a default, `once` / `scoped` in an entry
+        let tdp = |src: &str, l: usize, c: usize| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, c as u32) };
+        let typing = "module M {\n    function f(store: Store = p) {}\n}\n";
+        let labels: Vec<String> = provide_completions(typing, &tdp(typing, 1, 31)).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["provided"]);
+        let typing = "provide {\n    Store: o\n}\n";
+        let labels: Vec<String> = provide_completions(typing, &tdp(typing, 1, 12)).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["once", "scoped"]);
+        assert!(provide_completions("config {\n    shop: o\n}\n", &tdp("", 1, 11)).is_empty());
     }
 
     #[test]
