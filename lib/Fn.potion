@@ -1,0 +1,12 @@
+/// Functions as values.
+module Fn {
+    /// `f` with all its parameters but the first: `Counter.add.with(15)` is
+    /// `c -> Counter.add(c, 15)`.
+    export function with<T, A, R>(f: Fn<T, A, R>, a: A): Fn<T, R> -> x -> f(x, a);
+
+    /// `Shop.between.with(0, 100)`: two parameters.
+    export function with<T, A, B, R>(f: Fn<T, A, B, R>, a: A, b: B): Fn<T, R> -> x -> f(x, a, b);
+
+    /// Three parameters.
+    export function with<T, A, B, C, R>(f: (T, A, B, C) -> R, a: A, b: B, c: C): Fn<T, R> -> x -> f(x, a, b, c);
+}

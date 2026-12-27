@@ -1,0 +1,38 @@
+// `with`: a function with all its parameters but the first given.
+// `Counter.add.with(15)` is `c -> Counter.add(c, 15)`.
+struct Counter(count: int = 0) {
+    export function add(c: Counter, by: int): Counter -> {...c, count: c.count + by};
+}
+
+module With {
+    function between(n: int, low: int, high: int): int -> Int.max(low, Int.min(n, high));
+
+    // The struct comes last, when the function is called.
+    export function added(): int {
+        const add15 = Counter.add.with(15);    // a `Fn<Counter, Counter>`
+        return add15(Counter(3)).count;        // 18
+    }
+
+    // Where a function with one parameter is asked for.
+    export function percents(xs: list<int>): list<int> -> List.map(xs, between.with(0, 100));
+
+    // Of the lib, also a generic function.
+    export function lib(): (list<string>, list<list<int>>) -> (
+        List.map([10, 255], Int.to_string.with(16)),       // ["A", "FF"]
+        List.map([[1, 2, 3], [4]], List.take.with(2)),     // [[1, 2], [4]]
+    );
+
+    // On a variable that holds a function.
+    export function halves(xs: list<float>): list<float> {
+        const divide = (a: float, b: float) -> a / b;
+        return List.map(xs, divide.with(2.0));
+    }
+
+    // The values are read now, not when the function is called.
+    export function early(): int {
+        let by = 1;
+        const add = Counter.add.with(by);
+        by = 100;
+        return add(Counter()).count + by;      // 101
+    }
+}

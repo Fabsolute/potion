@@ -2485,9 +2485,26 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                             }
                         }
                     }
+                    // `add.with(15)`, `Counter.add.with(15)`: a function, then
+                    // the lib's `with` on it.
+                    let mut with = segs.len() > 1 && txt(segs[segs.len() - 1]) == "with" && txt(segs[segs.len() - 1] + 1) == "(";
+                    if with && segs.len() == 2 {
+                        let own = own_fns.iter().find(|(n, _)| *n == t.text).map(|&(_, id)| id).or_else(|| functions.get(&t.text).copied());
+                        if let Some(id) = own.filter(|_| !extern_modules.contains_key(&t.text)) {
+                            refs.insert(j, id);
+                            remote.insert(segs[1], ("Fn".to_string(), Some("with".to_string())));
+                            j = segs[1] + 1;
+                            continue;
+                        }
+                    }
+                    with = with && segs.len() > 2 && txt(segs[0]).starts_with(|c: char| c.is_ascii_uppercase()) && !txt(segs[segs.len() - 2]).starts_with(|c: char| c.is_ascii_uppercase());
+                    if with {
+                        remote.insert(segs[segs.len() - 1], ("Fn".to_string(), Some("with".to_string())));
+                        segs.pop();
+                    }
                     let end = segs[segs.len() - 1] + 1;
                     // `System.Math.` while typing: all segments are the module.
-                    let func = if txt(end) == "." { None } else { segs.pop() };
+                    let func = if txt(end) == "." && !with { None } else { segs.pop() };
                     let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
                     let mtok = segs[segs.len() - 1];
                     let function = func.map(|f| (f, tokens[f].text.clone()));

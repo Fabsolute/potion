@@ -8449,6 +8449,18 @@ mod tests {
     }
 
     #[test]
+    fn hover_with() {
+        let src = "struct Counter(count: int = 0) {\n    export function add(c: Counter, by: int): Counter -> {...c, count: c.count + by};\n}\nmodule M {\n    function twice(n: int, by: int): int -> n * by;\n    export function f(xs: list<int>): list<int> {\n        const g = Counter.add.with(15);\n        return List.map(xs, twice.with(g(Counter()).count));\n    }\n}\n";
+        let hover = |l, c| hover_text(src, l, c).unwrap_or_default();
+        assert_eq!(hover(6, 15), "g: Fn<Counter, Counter>");
+        assert_eq!(hover(6, 28), "export function add(c: Counter, by: int): Counter");
+        assert_eq!(hover(7, 30), "function twice(n: int, by: int): int");
+        for (l, c) in [(6, 32), (7, 36)] {
+            assert!(hover(l, c).starts_with("export function with<T, A, R>("), "{}", hover(l, c));
+        }
+    }
+
+    #[test]
     fn hover_generics() {
         let src = "module M {\n    type Pair<T> = (T, T);\n    export function twice<T>(x: T): Pair<T> {\n        return (x, x);\n    }\n    export function f(): int {\n        let p = twice(1);\n        return 1;\n    }\n}\n";
         assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type Pair<T> = (T, T)"));
