@@ -4772,7 +4772,7 @@ module LibTour {
 |---|---|
 | `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)`; `sum(xs)`; `min(xs)`, `max(xs)`: `Option<T>` |
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
-| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)` |
+| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)`, `to_charlist(s)` and `from_charlist(characters)` for [Erlang's own strings](interop.md#erlangs-strings) |
 | `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |

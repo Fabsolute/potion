@@ -76,6 +76,35 @@ module Interop {
 - A `void` extern function's result is dropped; the call returns `ok`.
 - Pure functions cannot call extern functions.
 
+### Erlang's strings
+
+Erlang's own string, `"text"`, is a list of characters, and many functions of
+Erlang take or give one. Declare it as `list<int>`; `String.to_charlist` and
+`String.from_charlist` convert (`examples/Charlists.potion`):
+
+```potion
+extern module inet {
+    function parse_address(text: list<int>): Result<(int, int, int, int), atom>;
+    function ntoa(address: (int, int, int, int)): list<int>;
+}
+
+module Addresses {
+    export function parse(text: string): Result<(int, int, int, int), atom> {
+        return inet.parse_address(String.to_charlist(text));     // "10.0.0.5"
+    }
+
+    export function show(address: (int, int, int, int)): string {
+        return String.from_charlist(inet.ntoa(address));
+    }
+}
+```
+
+- A `string` given where Erlang wants its own string mostly fails with
+  `badarg` or `function_clause`.
+- The same goes for texts inside options: `[cacertfile: String.to_charlist(path)]`.
+- Elixir's strings are Potion's: nothing to convert.
+- `String.from_charlist` raises for a list that is not text (`[-1]`).
+
 ### Renaming with `as`
 
 ```potion

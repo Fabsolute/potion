@@ -1,0 +1,16 @@
+// Erlang's own strings are lists of characters: `String.to_charlist` and
+// `String.from_charlist` convert.
+extern module inet {
+    function parse_address(text: list<int>): Result<(int, int, int, int), atom>;
+    function ntoa(address: (int, int, int, int)): list<int>;
+}
+
+module Addresses {
+    export function parse(text: string): Result<(int, int, int, int), atom> {
+        return inet.parse_address(String.to_charlist(text));
+    }
+
+    export function show(address: (int, int, int, int)): string {
+        return String.from_charlist(inet.ntoa(address));
+    }
+}

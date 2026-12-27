@@ -2139,6 +2139,24 @@ fn functions_named_like_bifs_call_the_module() {
 }
 
 #[test]
+fn erlang_strings() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("charlists");
+    build("Charlists.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Addresses':parse(<<\"10.0.0.5\">>) =:= {ok, {10, 0, 0, 5}}",
+            "'Potion.Addresses':parse(<<\"ten\">>) =:= {error, einval}",
+            "'Potion.Addresses':show({10, 0, 0, 5}) =:= <<\"10.0.0.5\">>",
+        ],
+    );
+}
+
+#[test]
 fn extern_calls_to_erlang() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -16269,6 +16287,16 @@ fn config_function() {
             assert String.contains(why, "the setting `${key}` of `shop`");
         }
         const Error(_) = try Application.get<int>(#shop, #name) else { raise "read"; };
+    }
+
+    test "Erlang's strings and back" {
+        assert String.to_charlist("çay 🍵") == [231, 97, 121, 32, 0x1F375];
+        assert String.from_charlist([231, 97, 121, 32, 0x1F375]) == "çay 🍵";
+        assert String.to_charlist("") == [] && String.from_charlist([]) == "";
+        for (const wrong in [[-1], [0xD800], [97, 0x110000]]) {
+            const Error((_, why)) = try String.from_charlist(wrong) else { raise "converted"; };
+            assert why == "the list does not hold characters";
+        }
     }
 }
 "#,

@@ -207,6 +207,7 @@ repository that they were last tested with.
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/numbers/Numbers.potion](examples/numbers/Numbers.potion) | numbers: `List.sum` / `min` / `max`, `Float.round` / `floor` / `ceil`, `Math` (`sqrt`, `pow`, `log10`, `atan2`, `pi`, ...) in a pure function too, and `sleep` keeping the messages that come meanwhile (in a folder of its own: next to examples/Math.potion, `Math` would mean that file's module) |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern`; checked results (a `Box<int>` by its tag and `value`) and `unchecked` |
+| [examples/Charlists.potion](examples/Charlists.potion) | Erlang's own strings, lists of characters: `String.to_charlist` and `String.from_charlist` with Erlang's `inet` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |
 | [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |

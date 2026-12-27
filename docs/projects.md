@@ -276,7 +276,8 @@ module Shop {
   the setting.
 - `T` is a type with a [JSON form](language.md#json): `string`, `int`, `bool`,
   lists of them, `#eur | #usd`. Not a plain `atom` or a keyword list.
-- `"text"` in `sys.config` is Erlang's string, a list of characters. Where `T`
+- `"text"` in `sys.config` is
+  [Erlang's string](interop.md#erlangs-strings), a list of characters. Where `T`
   asks for a `string` it is read as one, also inside a list, and so is
   `<<"text">>`. (A `list<int>` stays a list. For letters outside ASCII, start
   the file with `%% coding: utf-8`, and write `<<"çay"/utf8>>`.)

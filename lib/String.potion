@@ -15,6 +15,10 @@ extern module erlang {
     unchecked function binary_part(s: string, start: int, length: int): bytes;
     unchecked function byte_size(s: string): int;
 }
+extern module unicode {
+    unchecked function characters_to_list(s: string): list<int>;
+    unchecked function characters_to_binary(characters: list<int>): string | (#error | #incomplete, unknown, unknown);
+}
 
 /// Strings (UTF-8). Lengths count characters as people see them (grapheme
 /// clusters), not bytes.
@@ -66,5 +70,21 @@ module String {
     /// The text's UTF-8 bytes (the same binary: no copy).
     export portable inline function to_bytes(s: string): bytes {
         return erlang.binary_part(s, 0, erlang.byte_size(s));
+    }
+
+    /// The text as Erlang's own string, a list of its characters, for Erlang
+    /// functions that take one: `to_charlist("çay")` is `[231, 97, 121]`.
+    export inline function to_charlist(s: string): list<int> {
+        return unicode.characters_to_list(s);
+    }
+
+    /// The text of Erlang's own string, a list of characters, as many Erlang
+    /// functions give it: `from_charlist([231, 97, 121])` is `"çay"`. A list
+    /// that holds something else raises.
+    export function from_charlist(characters: list<int>): string {
+        return match (unicode.characters_to_binary(characters)) {
+            s: string -> s,
+            _ -> raise "the list does not hold characters",
+        };
     }
 }
