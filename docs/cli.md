@@ -116,7 +116,7 @@ call) and writes HTML pages of its declarations to `doc/` next to
 `-o <dir>`):
 
 ```bash
-cd examples/geo_tools && potion doc   # wrote .../doc/index.html (6 declarations)
+cd examples/geo_tools && potion doc   # wrote .../doc/index.html (9 declarations)
 ```
 
 - `index.html` is the front page: the project's `README.md`, then every

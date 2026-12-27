@@ -194,7 +194,7 @@ repository that they were last tested with.
 | [examples/geo_tools](examples/geo_tools) | a package (`[package]`, `namespace GeoTools;`) with `///` documentation; `potion doc` writes HTML pages with search, `potion package` its Hex package, `potion publish --dry-run` the tarball |
 | [examples/KeywordLists.potion](examples/KeywordLists.potion) | keyword lists: `[port: 4000, #inet]` values and `[port: int, #inet]` types, string and computed keys, spreads, `[port: p, ...rest]` patterns, passed to Erlang's `proplists` |
 | [examples/repl/session.txt](examples/repl/session.txt) | inputs for the prompt, `potion repl`: values with their types, a declaration, a `let` declared again that reads the old value, `/type` |
-| [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern` |
+| [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern`, and provides another `Unit` than the package does |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
 | [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |

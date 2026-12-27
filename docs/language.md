@@ -4170,7 +4170,7 @@ while the program runs, and what nothing provides is a compile error at the
 call that leaves it out.
 
 - **One block.** `provide { ... }` stands at the top of a file, as `config`
-  does, and a program has one. An entry is a type and an expression:
+  does, and a project has one. An entry is a type and an expression:
   `Store: App.Memory`. The expression may take provided values itself
   (`Store: SqlStore()` where `SqlStore` has `db: SqlDatabase = provided`),
   read `Env`, or choose with `c ? a : b`.
@@ -4198,10 +4198,7 @@ call that leaves it out.
   each value left out would start another.
 - Two entries for one type and name, a value of another type, and values that
   wait for each other are compile errors.
-- **Packages** write `= provided` in what they export, and the program
-  fills it. A package's own block is not used by the programs that depend on
-  it, so its own code takes such a value as a parameter and passes it on. For
-  its tests it may have a block in its `test/` folder.
+- **Packages** have a block too: see [In packages](#in-packages).
 - A function with [annotations](#annotations) may have `= provided`
   parameters at its end: they are not part of the type the annotation asks
   for.
@@ -4287,8 +4284,63 @@ module Health {
   until the block says which.
 - `provide Outbox();` in a supervisor does the same for that server: for its
   interfaces and `server<Outbox>`.
-- An entry in the `provide` block wins over marks. Marks in packages do
-  nothing in the programs that use them.
+- An entry in the `provide` block wins over marks. A package's marks count
+  as entries of its own block.
+
+### In packages
+
+A [package](#packages) may have a `provide` block as well, with the values its
+own code takes and the defaults for others:
+
+```potion
+namespace Kargo;
+
+interface Rates for R {
+    function price(r: R, kg: int): int;
+}
+
+struct FlatRate(): Rates {
+    export function price(r: FlatRate, kg: int): int -> kg * 10;
+}
+
+provide {
+    Rates: FlatRate(),
+}
+
+module Shipping {
+    export function cost(kg: int, rates: Rates = provided): int -> rates.price(kg);
+    export function box(): int -> cost(5);
+}
+```
+
+A value that is left out is the first of these that there is:
+
+1. what the program provides, in all code, also that of its packages;
+2. what the package provides whose code leaves it out;
+3. what the package provides that declares the parameter or field.
+
+- So a program without a `Rates` gets `FlatRate`, and one with `Rates:
+  Express()` changes `box()` too. A package `shop` with `Rates: Express()` in
+  its block changes the `Shipping.cost(5)` in its own code, and not what
+  `box()` takes inside `kargo`: two packages never change each other's calls.
+- Leave out of the block what each program has to decide, such as its
+  database: then it is a compile error in a program that does not provide it.
+  A package takes such a value as a parameter and passes it on.
+- A project with a `[package]` section is a package also where it is compiled
+  itself: its block is for its own calls. Its `test/` folder's block is for
+  all code, as a program's.
+- A package's `scoped` and `once` values are its own. A `provide` statement in
+  it replaces what its own code takes; when the program provides that type,
+  its entry has to be `scoped`, and then the statement is for all code.
+- Only the program's supervisors run in a Potion program, so an entry that
+  names a server of the package's own supervisor (`Store: App.Memory`) does
+  not count there: the program provides that one.
+- In a package on Hex the block is a module of the package
+  (`'Potion.Kargo.Provide@'`), so Erlang and Elixir projects may leave the
+  values out too.
+
+[examples/geo_tools](../examples/geo_tools) provides a `Unit`, and
+[examples/geo_app](../examples/geo_app) another one.
 
 ### In tests
 

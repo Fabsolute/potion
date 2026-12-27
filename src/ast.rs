@@ -831,6 +831,8 @@ pub struct Provided {
     /// The constant after `??`, for a program that provides nothing.
     pub otherwise: Option<Expr>,
     pub from: ProvidedFrom,
+    /// In the code of other packages, by their number, where it differs.
+    pub elsewhere: Vec<(usize, ProvidedFrom)>,
 }
 
 /// Where a `provided` value comes from; set by [`crate::provide::assemble`].
@@ -840,8 +842,9 @@ pub enum ProvidedFrom {
     Unknown,
     /// A function of a `provide` block's module.
     Entry(String, String),
-    /// Nothing provides it.
-    Missing,
+    /// Nothing provides it, in the code of a program or (`true`) of a project
+    /// that is a package.
+    Missing(bool),
     /// Several structs are marked `provide`: their names.
     Several(Vec<String>),
 }

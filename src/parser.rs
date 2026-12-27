@@ -586,11 +586,11 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
 /// the applications' environments (see `potion run`).
 pub const CONFIG_MODULE: &str = "Config@";
 
-/// The module of a `provide` block at `span` without entries, for a program
+/// The module of a `provide` block at `span` without entries, for a project
 /// that only marks structs and servers `provide`.
-pub fn empty_provide_block(span: Span) -> Module {
+pub fn empty_provide_block(name: String, span: Span) -> Module {
     let mut m = extern_file(span, provide::externs(), Vec::new());
-    m.name = provide::MODULE.into();
+    m.name = name;
     m.functions = provide::helpers();
     resolve_types(&mut m, crate::builtin::prelude()).expect("the helpers' types");
     m
@@ -1960,7 +1960,7 @@ impl Parser {
             _ => None,
         };
         let otherwise = if self.eat(&Tok::Default) { Some(self.expr()?) } else { None };
-        Ok(Expr::new(ExprKind::Provided(Box::new(Provided { ty: ty.clone(), name, otherwise, from: ProvidedFrom::Unknown })), span))
+        Ok(Expr::new(ExprKind::Provided(Box::new(Provided { ty: ty.clone(), name, otherwise, from: ProvidedFrom::Unknown, elsewhere: Vec::new() })), span))
     }
 
     /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`

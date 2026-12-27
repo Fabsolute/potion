@@ -4299,12 +4299,12 @@ fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Opt
     }
 }
 
-const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). The program has one at the top of a file. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
+const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). A project has one at the top of a file; a package's is for its own code, and for programs that provide nothing. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
 const PROVIDE_STRUCT_DOC: &str = "Marked `provide`: the value for its own type and for the interfaces it implements, where the program's `provide` block has no entry. All the marked ones together are a `list<I>`.";
 const PROVIDE_CHILD_DOC: &str = "Marked `provide`: this server is the value for its interfaces and for `server<...>`, where the program's `provide` block has no entry.";
 const ONCE_DOC: &str = "`once`: built at the first use and kept for the whole program (one on each node).";
 const SCOPED_DOC: &str = "`scoped`: a `provide` statement may replace it until its block ends, in this process and the tasks it starts.";
-const PROVIDED_DOC: &str = "`provided`: left out, this parameter or field takes the value the program's `provide` block has for its type. `provided Name` takes the entry `Type as Name`; `provided ?? value` has a value of its own for a program that provides none.";
+const PROVIDED_DOC: &str = "`provided`: left out, this parameter or field takes the value the program's `provide` block has for its type, or else the package's. `provided Name` takes the entry `Type as Name`; `provided ?? value` has a value of its own for a program that provides none.";
 
 /// The source text of a `provide` entry (its lines joined).
 fn provide_entry_text(r: &resolve::Resolved, text: &str, e: &resolve::ProvideEntry) -> String {

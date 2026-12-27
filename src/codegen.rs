@@ -2565,7 +2565,7 @@ fn const_code(l: usize, e: &Expr) -> String {
             entries.iter().map(|(k, v)| format!("{{map_field_assoc,{l},{},{}}}", const_code(l, k), const_code(l, v))).collect::<Vec<_>>().join(",")
         ),
         ExprKind::StructLit(name, fields) => remote(l, &beam_module(name), NEW_STRUCT, &fields.iter().map(|(_, x)| const_code(l, x)).collect::<Vec<_>>()),
-        ExprKind::RemoteCall(m, f, _) if crate::provide::is_call(e) => remote(l, &beam_module(m), f, &[]),
+        ExprKind::RemoteCall(m, f, _) if crate::provide::is_call(e) => remote(l, &beam_module(m), crate::provide::written(f), &[]),
         // Left out from Erlang or Elixir: nothing provides it.
         ExprKind::Provided(p) => remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},not_provided}},{}]}}", binary_lit(l, &p.ty.to_string()))]),
         _ => unreachable!("the type checker allows only constants as defaults"),
@@ -5579,6 +5579,7 @@ impl FnGen {
             ExprKind::RemoteCall(m, func, args) => {
                 // Goes through the callee's public function, so a pure callee may run natively.
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
+                let func = if crate::provide::is_call(e) { crate::provide::written(func) } else { func };
                 remote(l, &beam_module(m), func, &args)
             }
             ExprKind::Call(name, args) => {

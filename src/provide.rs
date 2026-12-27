@@ -3,9 +3,17 @@
 //!
 //! The program's block is a module of its own, [`MODULE`], and one in the
 //! project's `test/` folder is [`TEST_MODULE`], whose entries win there. Each
-//! entry is a function `provide <type>` (`provide SqlDatabase as Reports`),
-//! so a value left out is a plain call that the compiler writes, and what
-//! nothing provides is a compile error: no container runs.
+//! entry is a function named by its type (`SqlDatabase as Reports`), so a
+//! value left out is a plain call that the compiler writes, and what nothing
+//! provides is a compile error: no container runs.
+//!
+//! A package's block is a module in the package's namespace
+//! (`Kargo.Provide@`, see [`module_of`]), and part of the package. A value
+//! left out is, in this order, what the program provides, what the package
+//! whose code leaves it out does, and what the package that declares the
+//! parameter or field does ([`Entries::find`]). So a package never changes
+//! what another one's own calls take, and means the same where it is compiled
+//! on its own, for Erlang and Elixir.
 //!
 //! - [`assemble`], once every type is known, makes those functions, adds the
 //!   structs and servers marked `provide`, and tells each `= provided` which
@@ -25,7 +33,8 @@ use crate::ast::*;
 use crate::error::{CompileError, Span};
 use crate::Tests;
 
-/// The program's `provide { ... }` block.
+/// The program's `provide { ... }` block, and the last part of a package's
+/// (see [`module_of`]).
 pub const MODULE: &str = "Provide@";
 
 /// The block in the project's `test/` folder.
@@ -35,8 +44,13 @@ pub const TEST_MODULE: &str = "ProvideTest@";
 /// `Parser::provide_statement`).
 pub const BACK: &str = "provided@";
 
+/// The block of the package whose namespace is `namespace`.
+pub fn module_of(namespace: &str) -> String {
+    format!("{namespace}.{MODULE}")
+}
+
 pub fn is_block(name: &str) -> bool {
-    name == MODULE || name == TEST_MODULE
+    name == TEST_MODULE || name.strip_suffix(MODULE).is_some_and(|ns| ns.is_empty() || ns.ends_with('.'))
 }
 
 /// Whether `e` takes a value of a block: a default, once it is known.
@@ -44,8 +58,33 @@ pub fn is_call(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::RemoteCall(m, f, _) if is_block(m) && f.starts_with(CALLED))
 }
 
+/// How the functions that give an entry's value start until the code is
+/// written: `Settings` alone would hide the struct in the block.
 const CALLED: &str = "provide ";
 const VALUE: &str = "value ";
+
+/// The name of function `f` of a block in the generated code: an entry's is
+/// its type's.
+pub fn written(f: &str) -> &str {
+    f.strip_prefix(CALLED).unwrap_or(f)
+}
+
+/// Gives the functions of the block `module`, which is checked, the names
+/// they have in the generated code.
+pub fn name_entries(module: &mut Module) {
+    for f in module.functions.iter_mut() {
+        f.name = written(&f.name).to_string();
+    }
+}
+
+/// What the entry `id` of block `module` is kept under at run time: its own
+/// for each package.
+fn kept_as(module: &str, id: &str) -> String {
+    match module.strip_suffix(MODULE).and_then(|ns| ns.strip_suffix('.')) {
+        Some(ns) => format!("{ns}/{id}"),
+        None => id.to_string(),
+    }
+}
 
 /// An entry as the parser reads it.
 pub struct Written {
@@ -274,10 +313,12 @@ struct Marked {
     span: Span,
 }
 
-/// Everything marked `provide` in the program itself.
-fn marked(parts: &[Part]) -> At<Vec<Marked>> {
+/// Everything marked `provide` in `package` (0: the program itself). Only the
+/// program's supervisors run in a program, so a package's servers count where
+/// it is compiled on its own.
+fn marked(parts: &[Part], package: usize) -> At<Vec<Marked>> {
     let mut out: Vec<Marked> = Vec::new();
-    for (k, p) in parts.iter().enumerate().filter(|(_, p)| p.package == 0 && !p.lib) {
+    for (k, p) in parts.iter().enumerate().filter(|(_, p)| p.package == package && !p.lib) {
         let m = &*p.module;
         let Some(at) = m.provide.marked else { continue };
         let short = m.name.rsplit('.').next().unwrap_or(&m.name);
@@ -298,6 +339,9 @@ fn marked(parts: &[Part]) -> At<Vec<Marked>> {
         for ty in m.implements.iter().map(|(t, _)| t.clone()).chain([me]) {
             out.push(Marked { ty, name: m.name.clone(), value: Expr::new(ExprKind::Call(m.name.clone(), Vec::new()), at), part: k, span: at });
         }
+    }
+    if package > 0 {
+        return Ok(out);
     }
     // The supervisors that no other one starts.
     let started: HashSet<&str> = parts.iter().flat_map(|p| p.module.supervisor.iter()).flat_map(|s| s.children.iter()).filter_map(|c| c.supervisor.as_deref()).collect();
@@ -333,16 +377,58 @@ fn marked(parts: &[Part]) -> At<Vec<Marked>> {
     Ok(out)
 }
 
-/// What the program provides, for [`check`].
+/// The module of a block, and an entry's [`key`].
+type Id = (String, String);
+
+/// What is provided, for [`check`].
 #[derive(Default)]
 pub struct Provision {
+    entries: BTreeMap<Id, Entry>,
+}
+
+/// What one block and the marks beside it provide, by [`key`].
+#[derive(Default)]
+struct Block {
     entries: BTreeMap<String, Entry>,
+    /// Types with several marks and no entry: the names of what is marked.
+    several: HashMap<String, Vec<String>>,
+}
+
+impl Block {
+    fn find(&self, id: &str) -> Option<Found<'_>> {
+        self.entries.get(id).map(Found::Entry).or_else(|| self.several.get(id).map(|n| Found::Several(n)))
+    }
+}
+
+enum Found<'a> {
+    Entry(&'a Entry),
+    Several(&'a [String]),
+}
+
+/// Everything that is provided.
+#[derive(Default)]
+struct Entries {
+    /// By the program, or by the block of a project's `test/` folder: these
+    /// fill what any code leaves out.
+    program: Block,
+    /// By each package: number 0 is the project itself, when it is one.
+    packages: BTreeMap<usize, Block>,
+}
+
+impl Entries {
+    /// What `id` is in the code of package `caller`, for a parameter or field
+    /// that package `owner` declares.
+    fn find(&self, id: &str, caller: usize, owner: usize) -> Option<Found<'_>> {
+        let package = |p: usize| self.packages.get(&p).and_then(|b| b.find(id));
+        self.program.find(id).or_else(|| package(caller)).or_else(|| package(owner))
+    }
 }
 
 /// Makes the functions of what is provided, and tells each `= provided` and
 /// each `provide` statement which one it means. The types of `parts` are
-/// known, and not checked yet.
-pub fn assemble(parts: &mut [Part], tests: Tests) -> At<Provision> {
+/// known, and not checked yet. `is_package`: the project is a package, whose
+/// block counts as one of a package also where it is compiled itself.
+pub fn assemble(parts: &mut [Part], tests: Tests, is_package: bool) -> At<Provision> {
     // What is asked for: only that is made from the marks.
     let mut asked: BTreeMap<String, Type> = BTreeMap::new();
     for p in parts.iter_mut().filter(|p| !p.lib) {
@@ -359,64 +445,22 @@ pub fn assemble(parts: &mut [Part], tests: Tests) -> At<Provision> {
             });
         }
     }
-    let blocks: Vec<usize> = (0..parts.len()).filter(|k| is_block(&parts[*k].module.name)).collect();
-    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
-    // The blocks' entries. Those of `test/` win.
-    for name in [TEST_MODULE, MODULE] {
-        let Some(&part) = blocks.iter().find(|k| parts[**k].module.name == name) else { continue };
-        let m = &mut *parts[part].module;
-        let mut mine: HashMap<String, Span> = HashMap::new();
-        for (k, e) in m.provide.entries.clone().into_iter().enumerate() {
-            let Some(at) = m.functions.iter().position(|f| f.name == entry(k)) else { continue };
-            let mut f = m.functions.remove(at);
-            if !can_be_key(&f.ret) {
-                return Err((part, CompileError::new(format!("`{}` cannot be provided: {KEYS}", f.ret), e.span)));
-            }
-            let id = key(&f.ret, e.name.as_deref());
-            if let Some(first) = mine.insert(id.clone(), e.span) {
-                let other = if e.name.is_some() { "take one out".to_string() } else { format!("name one, as in `{id} as Other: ...`, for `= provided Other`") };
-                return Err((part, CompileError::new(format!("`{id}` is provided twice (first on line {}): {other}", first.line), e.span)));
-            }
-            f.span = e.span;
-            add(m, &id, f, e.kind, tests);
-            entries.entry(id).or_insert(Entry { module: name.to_string(), kind: e.kind, part, owner: name.to_string(), span: e.span });
-        }
-    }
-    // What the marks add to them.
-    let marks = marked(parts)?;
-    let mut several: HashMap<String, Vec<String>> = HashMap::new();
+    let mut blocks: Vec<usize> = (0..parts.len()).filter(|k| is_block(&parts[*k].module.name)).collect();
+    // Those of `test/` win.
+    blocks.sort_by_key(|k| parts[*k].module.name != TEST_MODULE);
+    let mut found = Entries::default();
     let mut used: BTreeSet<usize> = BTreeSet::new();
-    if let Some(&block) = blocks.iter().find(|k| parts[**k].module.name == MODULE) {
-        let span = parts[block].module.span;
-        for (id, ty) in &asked {
-            if entries.contains_key(id) || *id != ty.to_string() {
-                continue;
-            }
-            let of = |t: &Type| marks.iter().filter(|m| m.ty == *t).collect::<Vec<_>>();
-            let single = of(ty);
-            let (value, from) = match (&single[..], ty) {
-                ([], Type::List(item)) => {
-                    let all = of(item);
-                    if all.is_empty() {
-                        continue;
-                    }
-                    (ExprKind::List(all.iter().map(|m| m.value.clone()).collect()), all)
-                }
-                ([], _) => continue,
-                ([one], _) => (one.value.kind.clone(), single),
-                _ => {
-                    several.insert(id.clone(), single.iter().map(|m| m.name.clone()).collect());
-                    continue;
-                }
-            };
-            used.extend(from.iter().map(|m| m.part));
-            let mut value = Expr::new(value, span);
-            respan(&mut value, span);
-            add(parts[block].module, id, function(VALUE, ty.clone(), value), ProvideKind::Each, tests);
-            entries.insert(id.clone(), Entry { module: MODULE.into(), kind: ProvideKind::Each, part: from[0].part, owner: parts[from[0].part].module.name.clone(), span: from[0].span });
+    for &block in &blocks {
+        let package = parts[block].package;
+        let of_tests = parts[block].module.name == TEST_MODULE;
+        let to = if of_tests || (package == 0 && !is_package) { &mut found.program } else { found.packages.entry(package).or_default() };
+        block_entries(parts, block, to, tests)?;
+        if !of_tests {
+            used.extend(marked_entries(parts, block, &asked, to, tests)?);
         }
     }
-    // Which one each `= provided` gets.
+    // Which one each `= provided` gets, in its own package and in the others.
+    let callers: BTreeSet<usize> = parts.iter().filter(|p| !p.lib).map(|p| p.package).collect();
     for k in 0..parts.len() {
         if parts[k].lib {
             continue;
@@ -427,29 +471,32 @@ pub fn assemble(parts: &mut [Part], tests: Tests) -> At<Provision> {
         defaults(parts[k].module, &mut |d, field, name, span| {
             let id = key(&d.ty, d.name.as_deref());
             let ty = d.ty.clone();
-            d.from = match entries.get(&id) {
-                Some(e) => {
-                    if field && e.kind == ProvideKind::Scoped && problem.is_none() {
-                        let start = format!("`{id}` is `scoped`: it changes while the program runs, and field `{name}` ");
-                        problem = Some(if package == 0 {
-                            (
-                                k,
-                                CompileError::new(
-                                    format!("{start}would keep the one from when `{owner}` was built. Take it as a function's parameter (`{name}: {ty} = provided`)"),
-                                    span,
-                                ),
-                            )
-                        } else {
-                            (e.part, CompileError::new(format!("{start}of `{owner}`, in a package, would keep the one from when it was built: provide it without `scoped`"), e.span))
-                        });
-                    }
-                    ProvidedFrom::Entry(e.module.clone(), format!("{CALLED}{id}"))
-                }
-                None => match several.get(&id) {
-                    Some(names) => ProvidedFrom::Several(names.clone()),
-                    None => ProvidedFrom::Missing,
-                },
+            let from = |caller: usize| match found.find(&id, caller, package) {
+                Some(Found::Entry(e)) => ProvidedFrom::Entry(e.module.clone(), format!("{CALLED}{id}")),
+                Some(Found::Several(names)) => ProvidedFrom::Several(names.to_vec()),
+                None => ProvidedFrom::Missing(caller == 0 && is_package),
             };
+            d.from = from(package);
+            d.elsewhere = callers.iter().filter(|c| **c != package).map(|c| (*c, from(*c))).filter(|(_, f)| *f != d.from).collect();
+            // A field that would keep a value which changes.
+            for caller in [package, 0] {
+                let Some(Found::Entry(e)) = found.find(&id, caller, package) else { continue };
+                if !field || e.kind != ProvideKind::Scoped || problem.is_some() {
+                    continue;
+                }
+                let start = format!("`{id}` is `scoped`: it changes while the program runs, and field `{name}` ");
+                problem = Some(if package == 0 {
+                    (
+                        k,
+                        CompileError::new(
+                            format!("{start}would keep the one from when `{owner}` was built. Take it as a function's parameter (`{name}: {ty} = provided`)"),
+                            span,
+                        ),
+                    )
+                } else {
+                    (e.part, CompileError::new(format!("{start}of `{owner}`, in a package, would keep the one from when it was built: provide it without `scoped`"), e.span))
+                });
+            }
             if !can_be_key(&ty) && problem.is_none() {
                 problem = Some((k, CompileError::new(format!("a `{ty}` cannot be `provided`: {KEYS}"), span)));
             }
@@ -474,7 +521,7 @@ pub fn assemble(parts: &mut [Part], tests: Tests) -> At<Provision> {
             return Err((k, problem));
         }
     }
-    statements(parts, &entries)?;
+    statements(parts, &found, is_package)?;
     // Only the helpers in use are compiled.
     for k in blocks {
         let name = parts[k].module.name.clone();
@@ -507,7 +554,92 @@ pub fn assemble(parts: &mut [Part], tests: Tests) -> At<Provision> {
             x.functions.retain(|f| externs.contains(&(x.name.clone(), f.name.clone())));
         }
     }
-    Ok(Provision { entries })
+    let blocks = std::iter::once(found.program).chain(found.packages.into_values());
+    Ok(Provision { entries: blocks.flat_map(|b| b.entries).map(|(id, e)| ((e.module.clone(), id), e)).collect() })
+}
+
+/// Makes the functions of the entries written in the block at `block`.
+fn block_entries(parts: &mut [Part], block: usize, to: &mut Block, tests: Tests) -> At<()> {
+    // (Only the program's supervisors run: a package's servers are not there.)
+    let supervisors: HashSet<String> = if parts[block].package > 0 {
+        parts.iter().filter(|p| p.module.supervisor.is_some()).map(|p| p.module.name.clone()).collect()
+    } else {
+        HashSet::new()
+    };
+    let m = &mut *parts[block].module;
+    let name = m.name.clone();
+    let mut mine: HashMap<String, Span> = HashMap::new();
+    for (k, e) in m.provide.entries.clone().into_iter().enumerate() {
+        let Some(at) = m.functions.iter().position(|f| f.name == entry(k)) else { continue };
+        let mut f = m.functions.remove(at);
+        if !can_be_key(&f.ret) {
+            return Err((block, CompileError::new(format!("`{}` cannot be provided: {KEYS}", f.ret), e.span)));
+        }
+        let id = key(&f.ret, e.name.as_deref());
+        if let Some(first) = mine.insert(id.clone(), e.span) {
+            let other = if e.name.is_some() { "take one out".to_string() } else { format!("name one, as in `{id} as Other: ...`, for `= provided Other`") };
+            return Err((block, CompileError::new(format!("`{id}` is provided twice (first on line {}): {other}", first.line), e.span)));
+        }
+        let mut server = false;
+        each_expr(&mut f.body, &mut |e| server |= matches!(&e.kind, ExprKind::Var(n) if supervisors.contains(n)));
+        if server {
+            continue;
+        }
+        f.span = e.span;
+        add(m, &id, f, e.kind, tests);
+        to.entries.entry(id).or_insert(Entry { module: name.clone(), kind: e.kind, part: block, owner: name.clone(), span: e.span });
+    }
+    Ok(())
+}
+
+/// Adds what is marked `provide` in the package of the block at `block` and
+/// is asked for; gives the modules whose marks are used.
+fn marked_entries(parts: &mut [Part], block: usize, asked: &BTreeMap<String, Type>, to: &mut Block, tests: Tests) -> At<BTreeSet<usize>> {
+    let marks = marked(parts, parts[block].package)?;
+    let mut used = BTreeSet::new();
+    let span = parts[block].module.span;
+    let name = parts[block].module.name.clone();
+    for (id, ty) in asked {
+        if to.entries.contains_key(id) || *id != ty.to_string() {
+            continue;
+        }
+        let of = |t: &Type| marks.iter().filter(|m| m.ty == *t).collect::<Vec<_>>();
+        let single = of(ty);
+        let (value, from) = match (&single[..], ty) {
+            ([], Type::List(item)) => {
+                let all = of(item);
+                if all.is_empty() {
+                    continue;
+                }
+                (ExprKind::List(all.iter().map(|m| m.value.clone()).collect()), all)
+            }
+            ([], _) => continue,
+            ([one], _) => (one.value.kind.clone(), single),
+            _ => {
+                to.several.insert(id.clone(), single.iter().map(|m| m.name.clone()).collect());
+                continue;
+            }
+        };
+        used.extend(from.iter().map(|m| m.part));
+        let mut value = Expr::new(value, span);
+        respan(&mut value, span);
+        add(parts[block].module, id, function(VALUE, ty.clone(), value), ProvideKind::Each, tests);
+        to.entries.insert(id.clone(), Entry { module: name.clone(), kind: ProvideKind::Each, part: from[0].part, owner: parts[from[0].part].module.name.clone(), span: from[0].span });
+    }
+    Ok(used)
+}
+
+/// The defaults of `sig`, a function or struct of another package, as package
+/// `caller` gets them.
+pub fn seen_from(sig: &mut crate::typecheck::Sig, caller: usize) {
+    let fields = sig.fields.iter_mut().flatten().map(|f| &mut f.default);
+    for d in sig.defaults.iter_mut().chain(fields).flatten() {
+        if let ExprKind::Provided(p) = &mut d.kind {
+            if let Some((_, from)) = p.elsewhere.iter().find(|(c, _)| *c == caller) {
+                p.from = from.clone();
+            }
+        }
+    }
 }
 
 /// `nothing provides `Mail`...`, for a value that is left out; `None` when
@@ -516,7 +648,10 @@ pub fn missing(d: &Provided) -> Option<String> {
     let id = key(&d.ty, d.name.as_deref());
     match &d.from {
         ProvidedFrom::Unknown | ProvidedFrom::Entry(..) => None,
-        ProvidedFrom::Missing => Some(format!("nothing provides `{id}`: give it here, or add `{id}: ...` to the program's `provide {{ ... }}` block")),
+        ProvidedFrom::Missing(package) => {
+            let whose = if *package { "package" } else { "program" };
+            Some(format!("nothing provides `{id}`: give it here, or add `{id}: ...` to the {whose}'s `provide {{ ... }}` block"))
+        }
         ProvidedFrom::Several(names) => {
             let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
             Some(format!("{} are all marked `provide` as the `{id}`: say which one it is in the program's `provide {{ ... }}` block", names.join(" and ")))
@@ -542,11 +677,12 @@ fn add(m: &mut Module, id: &str, mut value: Function, kind: ProvideKind, tests: 
     if kind == ProvideKind::Once {
         helpers.push("once");
     }
+    let kept = kept_as(&m.name, id);
     let names: Vec<String> = (0..helpers.len()).map(|i| if i == 0 { format!("{CALLED}{id}") } else { format!("{} {id}", helpers[i]) }).chain([format!("{VALUE}{id}")]).collect();
     let span = value.span;
     let at = |k| Expr::new(k, span);
     for (i, helper) in helpers.iter().enumerate() {
-        let call = ExprKind::Call(helper.to_string(), vec![at(ExprKind::Atom(id.to_string())), at(ExprKind::Var(names[i + 1].clone()))]);
+        let call = ExprKind::Call(helper.to_string(), vec![at(ExprKind::Atom(kept.clone())), at(ExprKind::Var(names[i + 1].clone()))]);
         let mut f = function(&names[i], value.ret.clone(), at(call));
         if i == 0 {
             f.visibility = Visibility::Export;
@@ -563,9 +699,12 @@ fn add(m: &mut Module, id: &str, mut value: Function, kind: ProvideKind, tests: 
 
 /// `provide { Tenant: Shop(id) }` in functions: a call of the block's `scope`,
 /// or `set` in a test.
-fn statements(parts: &mut [Part], entries: &BTreeMap<String, Entry>) -> At<()> {
+fn statements(parts: &mut [Part], entries: &Entries, is_package: bool) -> At<()> {
     for (k, p) in parts.iter_mut().enumerate().filter(|(_, p)| !p.lib) {
-        let mut problem: Option<CompileError> = None;
+        let mut problem: Option<(usize, CompileError)> = None;
+        let package = p.package;
+        let whose = if package > 0 || is_package { "package" } else { "program" };
+        let owner = p.module.name.clone();
         let tests = p.module.tests.clone();
         for f in p.module.functions.iter_mut() {
             let test = tests.allowed_in(f.span.file);
@@ -574,26 +713,35 @@ fn statements(parts: &mut [Part], entries: &BTreeMap<String, Entry>) -> At<()> {
                 let ExprKind::Provide(v, name) = &mut e.kind else { return };
                 let ExprKind::Typed(_, ty) = &v.kind else { return };
                 let id = key(ty, name.as_deref());
-                let found = entries.get(&id);
+                let found = match entries.find(&id, package, package) {
+                    Some(Found::Entry(e)) => Some(e),
+                    _ => None,
+                };
                 let message = match found {
                     _ if !can_be_key(ty) => format!("`{ty}` cannot be provided: {KEYS}"),
-                    None if test => format!("the program provides no `{id}`, so nothing asks for this one: add `{id}: ...` to the program's `provide` block, or to one in the `test/` folder"),
-                    None => format!("the program's `provide` block has no `{id}`: add `{id}: scoped ...`, with the value where nothing else is provided"),
+                    None if test => format!("the {whose} provides no `{id}`, so nothing asks for this one: add `{id}: ...` to the {whose}'s `provide` block, or to one in the `test/` folder"),
+                    None => format!("the {whose}'s `provide` block has no `{id}`: add `{id}: scoped ...`, with the value where nothing else is provided"),
+                    // (The program's entry, over a package's `scoped` one.)
+                    Some(e) if !test && e.kind != ProvideKind::Scoped && package > 0 => {
+                        let message = format!("package code (`{owner}`) changes `{id}` while the program runs, so mark it here: `{id}: scoped ...`");
+                        problem = problem.take().or(Some((e.part, CompileError::new(message, e.span))));
+                        return;
+                    }
                     Some(e) if !test && e.kind != ProvideKind::Scoped => {
-                        format!("`{id}` is one value for the whole program: to change it here, mark it in the program's `provide` block, `{id}: scoped ...`")
+                        format!("`{id}` is one value for the whole {whose}: to change it here, mark it in the {whose}'s `provide` block, `{id}: scoped ...`")
                     }
                     Some(e_) => {
                         let value = std::mem::replace(&mut **v, Expr::new(ExprKind::Bool(false), span));
-                        let args = vec![Expr::new(ExprKind::Atom(id), span), value];
+                        let args = vec![Expr::new(ExprKind::Atom(kept_as(&e_.module, &id)), span), value];
                         e.kind = ExprKind::RemoteCall(e_.module.clone(), if test { "set" } else { "scope" }.into(), args);
                         return;
                     }
                 };
-                problem = problem.take().or(Some(CompileError::new(message, span)));
+                problem = problem.take().or(Some((k, CompileError::new(message, span))));
             });
         }
         if let Some(problem) = problem {
-            return Err((k, problem));
+            return Err(problem);
         }
     }
     Ok(())
@@ -612,11 +760,12 @@ pub fn check(modules: &[&Module], provision: &Provision) -> Result<(), (String, 
         find(VALUE).or_else(|| find(CALLED))
     };
     // The keys each value takes: written in it, and in the functions it calls.
-    let mut needs: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (id, e) in &provision.entries {
+    let mut needs: BTreeMap<&Id, Vec<Id>> = BTreeMap::new();
+    for (at, e) in &provision.entries {
+        let id = &at.1;
         let Some(f) = value(id, e) else { continue };
-        let mut found: Vec<String> = Vec::new();
-        let mut direct: Vec<String> = Vec::new();
+        let mut found: Vec<Id> = Vec::new();
+        let mut direct: Vec<Id> = Vec::new();
         let mut started: Option<(String, Span)> = None;
         let mut todo = vec![(e.module.as_str(), f)];
         let mut seen: HashSet<*const Function> = HashSet::new();
@@ -629,7 +778,7 @@ pub fn check(modules: &[&Module], provision: &Provision) -> Result<(), (String, 
             each_call(&g.body, &mut |m, name, span| {
                 let m = m.unwrap_or(module);
                 if is_block(m) && name.starts_with(CALLED) {
-                    let id = name[CALLED.len()..].to_string();
+                    let id = (m.to_string(), written(name).to_string());
                     if own {
                         direct.push(id.clone());
                     }
@@ -637,7 +786,7 @@ pub fn check(modules: &[&Module], provision: &Provision) -> Result<(), (String, 
                     return;
                 }
                 let starts = matches!(name, "start" | "start_detached") && modules.iter().any(|x| x.name == m && (x.server || x.extern_server || x.supervisor.is_some()));
-                if own && e.module == MODULE && starts {
+                if own && e.module != TEST_MODULE && starts {
                     started.get_or_insert((m.to_string(), span));
                 }
                 if let Some(found) = functions.get(&(m, name)) {
@@ -657,7 +806,7 @@ pub fn check(modules: &[&Module], provision: &Provision) -> Result<(), (String, 
             ));
         }
         if e.kind != ProvideKind::Scoped {
-            if let Some(s) = direct.iter().find(|d| provision.entries.get(*d).is_some_and(|x| x.kind == ProvideKind::Scoped)) {
+            if let Some((_, s)) = direct.iter().find(|d| provision.entries.get(*d).is_some_and(|x| x.kind == ProvideKind::Scoped)) {
                 let message = match e.kind {
                     ProvideKind::Once => format!("`{id}` is built `once`, and `{s}`, which it takes, is `scoped`: it would keep the first one. Build it each time (`{id}: scoped ...`)"),
                     _ => format!("`{id}` takes `{s}`, which is `scoped`, so it changes too: write `{id}: scoped ...`"),
@@ -665,25 +814,26 @@ pub fn check(modules: &[&Module], provision: &Provision) -> Result<(), (String, 
                 return Err((e.owner.clone(), CompileError::new(message, e.span)));
             }
         }
-        needs.insert(id, found);
+        needs.insert(at, found);
     }
     // A way from a value back to itself.
-    fn back<'a>(at: &str, goal: &str, needs: &'a BTreeMap<&str, Vec<String>>, seen: &mut HashSet<&'a str>) -> Option<Vec<String>> {
+    fn back<'a>(at: &Id, goal: &Id, needs: &'a BTreeMap<&Id, Vec<Id>>, seen: &mut HashSet<&'a Id>) -> Option<Vec<String>> {
         for n in needs.get(at)? {
             if n == goal {
                 return Some(Vec::new());
             }
             if seen.insert(n) {
                 if let Some(mut path) = back(n, goal, needs, seen) {
-                    path.insert(0, n.clone());
+                    path.insert(0, n.1.clone());
                     return Some(path);
                 }
             }
         }
         None
     }
-    for (id, e) in &provision.entries {
-        if let Some(path) = back(id, id, &needs, &mut HashSet::new()) {
+    for (at, e) in &provision.entries {
+        let id = &at.1;
+        if let Some(path) = back(at, at, &needs, &mut HashSet::new()) {
             let mut text = format!("`{id}` waits for itself: it takes ");
             for n in &path {
                 text.push_str(&format!("`{n}`, which takes "));

@@ -1,0 +1,27 @@
+namespace GeoTools;
+
+/// How lengths are written.
+interface Unit for U {
+    /// `length` metres, as text.
+    function show(u: U, length: int): string;
+}
+
+/// Metres: `4 m`.
+struct Metres(): Unit {
+    export function show(u: Metres, length: int): string -> "${length} m";
+}
+
+// The package's own values: for what its code leaves out, and for the
+// projects that provide none themselves.
+provide {
+    Unit: Metres(),
+}
+
+/// Lengths as text, in the `Unit` that is provided.
+module Label {
+    /// `side(4)` is `4 m`, unless the project provides another `Unit`.
+    export function side(length: int, unit: Unit = provided): string -> unit.show(length);
+
+    /// A square's side and perimeter.
+    export function square(length: int): string -> "${side(length)}, ${side(Area.perimeter(length))} around";
+}

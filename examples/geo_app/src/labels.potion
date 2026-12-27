@@ -1,0 +1,18 @@
+use GeoTools;
+
+struct Centimetres(): Unit {
+    export function show(u: Centimetres, length: int): string -> "${length * 100} cm";
+}
+
+// The program's entry comes before the package's, also in the package's own
+// code. Without this block both lines below are in metres.
+provide {
+    Unit: Centimetres(),
+}
+
+module Labels {
+    export function main() {
+        IO.println(Label.side(4));      // 400 cm
+        IO.println(Label.square(4));    // 400 cm, 1600 cm around
+    }
+}

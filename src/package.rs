@@ -215,9 +215,11 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         .into_iter()
         // (With `no_nif`, a module's "native" one holds the BEAM code of its
         // pure functions.)
-        .filter(|o| !o.extern_only && !o.lib && o.package.is_none() && o.kind != "runtime")
-        // A `config` block is the running program's, never a dependency's.
-        .filter(|o| !crate::parser::is_block(&o.module))
+        .filter(|o| !o.extern_only && !o.lib && o.package.is_none())
+        // The package's `provide` block goes along, for its own calls (a
+        // `config` block is the running program's).
+        .filter(|o| o.kind != "runtime" || (crate::provide::is_block(&o.module) && o.module != crate::provide::TEST_MODULE))
+        .map(|o| if o.kind == "runtime" { CompileOutput { bridge: String::new(), ..o } } else { o })
         .collect();
     let mut modules: Vec<String> = Vec::new();
     for path in write_erl_files(&own, &work, &src)? {

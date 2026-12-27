@@ -15315,7 +15315,7 @@ fn potion_doc() {
     };
     let (code, stdout, stderr) = potion(&["doc"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stdout.contains("doc/index.html (6 declarations)"), "{stdout}");
+    assert!(stdout.contains("doc/index.html (9 declarations)"), "{stdout}");
     assert!(!stderr.contains("warning"), "{stderr}");
     let read = |f: &str| std::fs::read_to_string(root.join("doc").join(f)).unwrap();
     // The README is the front page, with every declaration and its summary.
@@ -15468,7 +15468,9 @@ fn potion_packages() {
     assert!(built.iter().any(|f| f.starts_with("Potion.GeoTools.Area@nif") && f.ends_with(".so")), "{built:?}");
     // `check` and `doc` are about the project's own declarations.
     let (_, stdout, _) = potion(&app, &["check"]);
-    assert_eq!(stdout, "ok: module Plan\n");
+    assert_eq!(stdout, "ok: module Labels\nok: struct Centimetres\nok: module Plan\n");
+    let (_, stdout, _) = potion(&app, &["run", "Labels", "main"]);
+    assert!(stdout.starts_with("400 cm\n400 cm, 1600 cm around\n"), "{stdout}");
     let (code, _, _) = potion(&app, &["doc"]);
     assert_eq!(code, Some(0));
     assert!(!app.join("doc/GeoTools.Area.html").exists() && app.join("doc/Plan.html").exists());
@@ -15582,6 +15584,7 @@ fn potion_packages() {
     // from its sources; its Erlang copy and `potion_lib` are never loaded.
     let hex = base.join("hex_app");
     copy_dir(&app.join("src"), &hex.join("src"));
+    std::fs::remove_file(hex.join("src/labels.potion")).unwrap();
     std::fs::write(hex.join("potion.toml"), "[project]\nname = \"hex_app\"\n\n[dependencies]\ngeo_tools = \"~> 0.1\"\n").unwrap();
     let (code, _, stderr) = potion(&hex, &["check"]);
     assert_eq!(code, Some(1));

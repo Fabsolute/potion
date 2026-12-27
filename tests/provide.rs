@@ -389,7 +389,7 @@ module Main {
         &[
             ("kit/potion.toml", "[project]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"A kit\"\nlicenses = [\"MIT\"]\n"),
             ("kit/src/Sessions.potion", lib),
-            // Not the program's.
+            // Not the program's: only for what the program leaves out.
             ("kit/src/own.potion", "namespace Kit;\nstruct Own(): Store {\n    export function get(s: Own, key: string): string -> \"package\";\n}\nprovide {\n    Store: Own(),\n}\n"),
             ("app/potion.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nkit = { path = \"../kit\" }\n"),
             ("app/src/Main.potion", main),
@@ -397,14 +397,176 @@ module Main {
     );
     let (ok, out, err) = p.potion_in("app", &["run", "Main", "main"]);
     assert!(ok && out.starts_with("s program id"), "{out}{err}");
-    // Nothing provided: an error in the program, not in the package.
     p.write("app/src/Main.potion", &main.replace("provide {\n    Store: Fixed(\"program\"),\n}\n", ""));
+    let (ok, out, err) = p.potion_in("app", &["run", "Main", "main"]);
+    assert!(ok && out.starts_with("s package"), "{out}{err}");
+    // Nothing provided: an error in the program, not in the package.
+    std::fs::remove_file(p.0.join("kit/src/own.potion")).unwrap();
     let (ok, _, err) = p.potion_in("app", &["check"]);
     assert!(!ok && err.contains("nothing provides `Kit.Store`") && err.contains("Main.potion:8:"), "{err}");
     // Its fields keep what they get.
     p.write("app/src/Main.potion", &main.replace("Store: Fixed", "Store: scoped Fixed"));
     let (ok, _, err) = p.potion_in("app", &["check"]);
     assert!(!ok && err.contains("field `store` of `Sessions`, in a package, would keep the one") && err.contains("Main.potion:7:"), "{err}");
+}
+
+const KARGO: &str = r#"
+namespace Kargo;
+interface Rates for R {
+    function price(r: R, kg: int): int;
+}
+interface Zone for Z {
+    function name(z: Z): string;
+}
+struct Flat(ten: int = 10): Rates {
+    export function price(r: Flat, kg: int): int -> kg * r.ten;
+}
+provide struct North(): Zone {
+    export function name(z: North): string -> "north";
+}
+struct Seen(at: string);
+provide {
+    Rates: scoped Flat(),
+    Seen: once Shipping.seen(),
+}
+module Shipping {
+    export function cost(kg: int, rates: Rates = provided): int -> rates.price(kg);
+    export function box(): int -> cost(5);
+    export function zone(z: Zone = provided): string -> z.name();
+    export function free_box(): int {
+        provide { Rates: Flat(0) }
+        return box();
+    }
+    export function seen(): Seen -> Seen("kargo");
+    export function at(s: Seen = provided): string -> s.at;
+}
+"#;
+
+const SHOP: &str = r#"
+namespace Shop;
+use Kargo;
+struct Express(times: int = 30): Rates {
+    export function price(r: Express, kg: int): int -> kg * r.times;
+}
+provide {
+    Rates: scoped Express(),
+    Seen: once Seen("shop"),
+}
+module Cart {
+    export function own(): int -> Shipping.cost(5);
+    export function kargos(): int -> Shipping.box();
+    export function zone(): string -> Shipping.zone();
+    export function at(): string -> Shipping.at();
+    export function half(): string {
+        provide { Rates: Express(15) }
+        return "${own()} ${kargos()}";
+    }
+    export function all(): string -> "${own()} ${kargos()} ${zone()} ${at()} ${half()} ${own()}";
+}
+"#;
+
+const PACKAGE_MAIN: &str = r#"
+use Kargo;
+use Shop;
+module Main {
+    export function main() {
+        IO.println("${Cart.all()} | ${Shipping.cost(5)} ${Shipping.box()} ${Shipping.free_box()} ${Shipping.zone()} ${Shipping.at()}");
+    }
+}
+"#;
+
+fn packages(name: &str) -> Project {
+    let toml = |name: &str, deps: &str| format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"x\"\nlicenses = [\"MIT\"]\n{deps}");
+    Project::new(
+        name,
+        &[
+            ("kargo/potion.toml", &toml("kargo", "")),
+            ("kargo/src/Kargo.potion", KARGO),
+            ("shop/potion.toml", &toml("shop", "\n[dependencies]\nkargo = { path = \"../kargo\" }\n")),
+            ("shop/src/Shop.potion", SHOP),
+            ("app/potion.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nkargo = { path = \"../kargo\" }\nshop = { path = \"../shop\" }\n"),
+            ("app/src/Main.potion", PACKAGE_MAIN),
+        ],
+    )
+}
+
+#[test]
+fn packages_provide_for_their_own_calls() {
+    if !have_erlang() {
+        return eprintln!("skipping: erl not found");
+    }
+    let p = packages("own_calls");
+    // What a package leaves out is its own, then the declaring package's.
+    let (ok, out, err) = p.potion_in("app", &["run", "Main", "main"]);
+    assert!(ok && out.starts_with("150 50 north shop 75 50 150 | 50 50 0 north kargo"), "{out}{err}");
+    // The same where the package is compiled itself.
+    let (ok, out, err) = p.potion_in("shop", &["run", "Shop.Cart", "all"]);
+    assert!(ok && out.contains("150 50 north shop 75 50 150"), "{out}{err}");
+    // The program's entry is for all code, and must allow what they change.
+    let own = |entry: &str| format!("{PACKAGE_MAIN}struct Mine(n: int = 1): Rates {{\n    export function price(r: Mine, kg: int): int -> r.n;\n}}\nprovide {{\n    {entry}\n}}\n");
+    p.write("app/src/Main.potion", &own("Rates: scoped Mine(),"));
+    let (ok, out, err) = p.potion_in("app", &["run", "Main", "main"]);
+    assert!(ok && out.starts_with("1 1 north shop 75 75 1 | 1 1 0 north kargo"), "{out}{err}");
+    p.write("app/src/Main.potion", &own("Rates: Mine(),"));
+    let (ok, _, err) = p.potion_in("app", &["check"]);
+    assert!(!ok && err.contains("changes `Kargo.Rates` while the program runs, so mark it here: `Kargo.Rates: scoped ...`") && err.contains("Main.potion:13:"), "{err}");
+    // The program's own calls may be changed only by what it provides.
+    p.write("app/src/Main.potion", &PACKAGE_MAIN.replace("        IO", "        provide { Zone: North() }\n        IO"));
+    let (ok, _, err) = p.potion_in("app", &["check"]);
+    assert!(!ok && err.contains("the program's `provide` block has no `Kargo.Zone`"), "{err}");
+}
+
+#[test]
+fn a_published_package_has_its_provide_block() {
+    if !have_erlang() {
+        return eprintln!("skipping: erl not found");
+    }
+    let p = packages("published");
+    let erl = |dir: &str, module: &str| std::fs::read_to_string(p.0.join(format!("{dir}/_build/package/{dir}-0.1.0/src/{module}.erl")));
+    // (A second package with a block of its own, beside it.)
+    p.write("post/potion.toml", &std::fs::read_to_string(p.0.join("kargo/potion.toml")).unwrap().replace("kargo", "post"));
+    p.write("post/src/Post.potion", &KARGO.replace("Kargo", "Post").replace("kargo", "post").replace("ten: int = 10", "ten: int = 20"));
+    for dir in ["kargo", "post"] {
+        let (ok, out, err) = p.potion_in(dir, &["package"]);
+        assert!(ok, "{out}{err}");
+        assert!(!out.contains("src/Potion.Provide@.erl") && !out.contains("Elixir.Potion.Kargo.Provide@"), "{out}");
+    }
+    let shipping = erl("kargo", "Potion.Kargo.Shipping").unwrap();
+    assert!(shipping.contains("'Potion.Kargo.Provide@':'Kargo.Rates'()"), "{shipping}");
+    // Both together, as an Erlang project has them.
+    let ebin = p.0.join("ebin");
+    std::fs::create_dir_all(&ebin).unwrap();
+    let (ok, out, err) = p.potion_in("", &["package", "--lib", "-o", "lib"]);
+    assert!(ok, "{out}{err}");
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in ["lib/src", "kargo/_build/package/kargo-0.1.0/src", "post/_build/package/post-0.1.0/src"] {
+        files.extend(std::fs::read_dir(p.0.join(dir)).unwrap().map(|e| e.unwrap().path()).filter(|f| f.extension().is_some_and(|x| x == "erl")));
+    }
+    let o = Command::new("erlc").arg("-o").arg(&ebin).args(&files).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    let call = "[io:format(\"~p ~p ~p ~ts ~ts \", [M:cost(5), M:box(), M:free_box(), M:zone(), M:at()]) || M <- ['Potion.Kargo.Shipping', 'Potion.Post.Shipping', 'Potion.Kargo.Shipping']], halt().";
+    let o = Command::new("erl").args(["-noshell", "-pa"]).arg(&ebin).args(["-eval", call]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "50 50 0 north kargo 100 100 0 north post 50 50 0 north kargo ", "{}", String::from_utf8_lossy(&o.stderr));
+    // A package that uses another one calls its own block and the other's.
+    let (ok, out, err) = p.potion_in("shop", &["build", "--emit-erl"]);
+    assert!(ok, "{out}{err}");
+    let cart = std::fs::read_to_string(p.0.join("shop/_build/Potion.Shop.Cart.erl")).unwrap();
+    assert!(cart.contains("'Potion.Shop.Provide@':'Kargo.Rates'()") && cart.contains("'Potion.Kargo.Provide@':'Kargo.Zone'()"), "{cart}");
+}
+
+#[test]
+fn a_packages_servers_do_not_run_in_a_program() {
+    let p = packages("servers");
+    p.write(
+        "kargo/src/Kargo.potion",
+        "namespace Kargo;\ninterface Store for S {\n    function get(s: S): string;\n}\nserver Memory(): Store {\n    export call get(s: Memory): string -> \"m\";\n}\nsupervisor App {\n    Memory();\n}\nprovide {\n    Store: App.Memory,\n}\nmodule Shipping {\n    export function read(s: Store = provided): string -> s.get();\n}\n",
+    );
+    p.write("app/potion.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nkargo = { path = \"../kargo\" }\n");
+    p.write("app/src/Main.potion", "use Kargo;\nmodule Main {\n    export function main(): string -> Shipping.read();\n}\n");
+    let (ok, out, err) = p.potion_in("kargo", &["check"]);
+    assert!(ok, "{out}{err}");
+    let (ok, _, err) = p.potion_in("app", &["check"]);
+    assert!(!ok && err.contains("nothing provides `Kargo.Store`") && err.contains("the program's `provide { ... }` block"), "{err}");
 }
 
 #[test]
@@ -563,4 +725,13 @@ fn one_file_in_an_editor() {
     assert!(check("module Main { export function g() { provide { Tenant: Shop(1) } IO.println(\"\"); } }").is_err());
     assert!(check("module Main { } provide { Tenant: Shop(1) }").is_err());
     assert!(check("module Main { } provide { Tenant: Noon() }").is_err());
+    // A package's block and the one in `test/` are others.
+    let p = packages("editor_blocks");
+    let file = p.0.join("app/src/Main.potion");
+    p.write("app/test/values.potion", "use Kargo;\nprovide {\n    Rates: Flat(2),\n}\n");
+    let text = "use Kargo;\nmodule Main { export function f(): int -> Shipping.box(); }\nprovide { Rates: scoped Flat(1) }\n";
+    p.write("app/src/Main.potion", text);
+    potion::check_file(&file, text, &[]).map(|_| ()).map_err(|e| e.message).unwrap();
+    p.write("app/src/Other.potion", "use Kargo;\nprovide { Rates: Flat(1) }\n");
+    assert!(potion::check_file(&file, text, &[]).is_err_and(|e| e.message.contains("a project has one `provide` block")));
 }

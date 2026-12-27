@@ -452,6 +452,9 @@ geo_tools = { path = "../geo_tools" }
   only the project's own declarations.
 - A package's shared `extern` declarations (exported extern functions) are
   for the package itself: the project does not see them.
+- A package's `provide` block gives the values that its own code leaves out,
+  and those the project does not provide: see [Provided values in
+  packages](language.md#in-packages).
 - The Erlang copy in a package from Hex, and `potion_lib`, are never loaded:
   Potion builds the lib itself. (Mix fetches the packages; a local
   stand-in takes the place of `potion_lib`.)
