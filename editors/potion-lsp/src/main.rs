@@ -3632,6 +3632,44 @@ fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey>
     r.project_key_at(line0, col)
 }
 
+const UNIQUE_DOC: &str = "With `unique: true` the annotation goes on one field or function once: a second time is an error.";
+
+/// `unique: ` in `@annotation<Field>(...)`.
+fn unique_item() -> CompletionItem {
+    CompletionItem {
+        label: "unique".into(),
+        kind: Some(CompletionItemKind::PROPERTY),
+        detail: Some("bool = false".into()),
+        insert_text: Some("unique: ".into()),
+        documentation: Some(Documentation::String(UNIQUE_DOC.into())),
+        ..Default::default()
+    }
+}
+
+/// Whether token `k` is `unique` of `@annotation<Where>(unique: ...)`.
+fn annotation_unique(tokens: &[potion_fmt::Token], k: usize) -> bool {
+    let t = |i: usize| tokens.get(i).map_or("", |t| t.text.as_str());
+    if t(k) != "unique" || t(k + 1) != ":" || k < 2 || t(k - 1) != "(" || t(k - 2) != ">" {
+        return false;
+    }
+    // back over `<...>` to `annotation` and `@`
+    let mut d = 0i32;
+    let mut i = k - 2;
+    loop {
+        match t(i) {
+            ">" => d += 1,
+            ">>" => d += 2,
+            "<" => d -= 1,
+            _ => {}
+        }
+        if d == 0 || i == 0 {
+            break;
+        }
+        i -= 1;
+    }
+    i >= 2 && t(i - 1) == "annotation" && t(i - 2) == "@"
+}
+
 /// In an annotation's arguments, a name (`room`) or `${...}` in a text:
 /// the parameters of the function under it (docs/language.md).
 fn annotation_parameter_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
@@ -3641,6 +3679,10 @@ fn annotation_parameter_completions(text: &str, tdp: &TextDocumentPositionParams
     let col = utf16_to_char_col(line, tdp.position.character as usize);
     let before: String = line.chars().take(col).collect();
     let head = before.trim_start();
+    // `@annotation<Field>(`: its one option
+    if head.starts_with("@annotation<") && head.contains(">(") && !head.contains("unique") {
+        return Some(vec![unique_item()]);
+    }
     // `@Http.get(` on this line, still open at the cursor
     let open = head.strip_prefix('@')?.find('(')?;
     if !head[1..1 + open].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
@@ -4139,6 +4181,10 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
                 return Some(markdown(format!("namespace {target}\n\n`use {target} as {name};`")));
             }
         }
+    }
+    // `@annotation<Field>(unique: true)`
+    if annotation_unique(&r.tokens, tok) {
+        return Some(markdown(format!("unique: bool = false\n\n{UNIQUE_DOC}")));
     }
     // `annotations<Route, Fn<..., Request, Reply>>(c)` and
     // `annotations<string, Field, T>()`: the list the compiler gives.
@@ -6641,6 +6687,20 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn annotation_unique_option() {
+        let src = std::fs::read_to_string("../../examples/ValidatedAnnotations.potion").unwrap();
+        let (l, line) = src.lines().enumerate().find(|(_, t)| t.contains("@annotation<Field>(unique: true)")).unwrap();
+        let c = line.find("unique").unwrap();
+        assert_eq!(hover_text(&src, l, c).as_deref(), Some("unique: bool = false"));
+        let typing = src.replacen("@annotation<Field>(unique: true)", "@annotation<Field>()", 1);
+        let (l, line) = typing.lines().enumerate().find(|(_, t)| t.contains("@annotation<Field>()")).unwrap();
+        let col = line.find(">(").unwrap() + 2;
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, col as u32) };
+        let labels: Vec<String> = annotation_parameter_completions(&typing, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["unique"]);
     }
 
     #[test]
