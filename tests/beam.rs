@@ -131,7 +131,8 @@ fn remote_calls(forms: &str) -> Vec<(String, String)> {
 fn assert_erlang(out_dir: &Path, checks: &[&str]) {
     let body = checks
         .iter()
-        .map(|c| format!("true = ({c})"))
+        // `PARAMS(Q)`: the parameters' values of a `Sql`.
+        .map(|c| format!("true = ({})", c.replace("PARAMS(", "(fun({'$potion_sql', Ps}) -> [V || {param, V} <- Ps] end)(")))
         .collect::<Vec<_>>()
         .join(", ");
     let script = format!("{}, {body}, halt(0).", load_modules(out_dir));
@@ -3859,20 +3860,20 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
         &[
             // Values are parameters, apart from the text: NULL is `none`, an
             // enum's atom its text, a list an array.
-            r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2::text is null or name = $3)\nand tier = $4 and tier = any($5) and $6::tier[] is not null">>"#,
-            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, none, none, <<"pro">>, [<<"free">>, <<"pro">>], none]"#,
-            r#"'Potion.sql@':params('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
+            r#"'Potion.Sql':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2::text is null or name = $3)\nand tier = $4 and tier = any($5) and $6::tier[] is not null">>"#,
+            r#"PARAMS('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, none, none, <<"pro">>, [<<"free">>, <<"pro">>], none]"#,
+            r#"PARAMS('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
             // Merged parts bring their text and parameters, in order.
             r#"'Potion.Q':text('Potion.Q':ordered(true, {ok, 5})) =:= <<"select id from users where id >= $1 order by id desc limit $2">>"#,
-            r#"'Potion.sql@':params('Potion.Q':ordered(true, {ok, 5})) =:= [5, 10]"#,
+            r#"PARAMS('Potion.Q':ordered(true, {ok, 5})) =:= [5, 10]"#,
             r#"'Potion.Q':text('Potion.Q':ordered(false, none)) =:= <<"select id from users  order by name limit $1">>"#,
-            r#"'Potion.sql@':params('Potion.Q':ordered(false, none)) =:= [10]"#,
+            r#"PARAMS('Potion.Q':ordered(false, none)) =:= [10]"#,
             // Other kinds go as they are, for the driver.
-            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1::float8, $2::bytea, $3::bool, $4::date, $5::jsonb, $6::text">> end"#,
+            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), PARAMS(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.Sql':text(Kinds) =:= <<"select $1::float8, $2::bytea, $3::bool, $4::date, $5::jsonb, $6::text">> end"#,
             r#"'Potion.Q':quoted() =:= <<"select \"order\", 'a\\_%', '${x}' from t">>"#,
             "'Potion.Q':same()",
             // `unchecked` changes nothing in the value.
-            r#"'Potion.Q':text('Potion.Q':raw(2.5)) =:= <<"select id from users tablesample system ($1)">> andalso 'Potion.sql@':params('Potion.Q':raw(2.5)) =:= [2.5]"#,
+            r#"'Potion.Q':text('Potion.Q':raw(2.5)) =:= <<"select id from users tablesample system ($1)">> andalso PARAMS('Potion.Q':raw(2.5)) =:= [2.5]"#,
         ],
     );
 
@@ -4121,14 +4122,14 @@ struct Tags(items: list<string>): SqlValue<list<string>> {
         &[
             // A struct goes in as its `to_sql` gives it, then as that kind
             // goes (an enum's atom as its text); NULL is `none`.
-            r#"'Potion.sql@':params('Potion.Q':find('Potion.Email':'$potion_new'(<<"A@B.c">>), {ok, 'Potion.Email':'$potion_new'(<<"X@Y.z">>)}, 'Potion.Level':'$potion_new'(2), ['Potion.Email':'$potion_new'(<<"Q@W.e">>)])) =:= [<<"a@b.c">>, <<"x@y.z">>, <<"pro">>, [<<"q@w.e">>]]"#,
-            r#"'Potion.sql@':params('Potion.Q':find('Potion.Email':'$potion_new'(<<"a@b">>), none, 'Potion.Level':'$potion_new'(0), [])) =:= [<<"a@b">>, none, <<"free">>, []]"#,
-            r#"'Potion.sql@':params('Potion.Q':tagged('Potion.Tags':'$potion_new'([<<"x">>, <<"y">>]))) =:= [[<<"x">>, <<"y">>]]"#,
+            r#"PARAMS('Potion.Q':find('Potion.Email':'$potion_new'(<<"A@B.c">>), {ok, 'Potion.Email':'$potion_new'(<<"X@Y.z">>)}, 'Potion.Level':'$potion_new'(2), ['Potion.Email':'$potion_new'(<<"Q@W.e">>)])) =:= [<<"a@b.c">>, <<"x@y.z">>, <<"pro">>, [<<"q@w.e">>]]"#,
+            r#"PARAMS('Potion.Q':find('Potion.Email':'$potion_new'(<<"a@b">>), none, 'Potion.Level':'$potion_new'(0), [])) =:= [<<"a@b">>, none, <<"free">>, []]"#,
+            r#"PARAMS('Potion.Q':tagged('Potion.Tags':'$potion_new'([<<"x">>, <<"y">>]))) =:= [[<<"x">>, <<"y">>]]"#,
             // A `SqlValue<string>` value: its struct's `to_sql`, found when it runs.
-            r#"'Potion.sql@':params('Potion.Q':named('Potion.Email':'$potion_new'(<<"N@M.o">>))) =:= [<<"n@m.o">>]"#,
-            r#"'Potion.sql@':params('Potion.Q':insert('Potion.Email':'$potion_new'(<<"A">>), none)) =:= [<<"a">>, none]"#,
-            r#"'Potion.sql@':params('Potion.Q':leveled({ok, ['Potion.Level':'$potion_new'(5), 'Potion.Level':'$potion_new'(1)]})) =:= [[<<"pro">>, <<"free">>], [<<"pro">>, <<"free">>]]"#,
-            r#"'Potion.sql@':params('Potion.Q':leveled(none)) =:= [none, none]"#,
+            r#"PARAMS('Potion.Q':named('Potion.Email':'$potion_new'(<<"N@M.o">>))) =:= [<<"n@m.o">>]"#,
+            r#"PARAMS('Potion.Q':insert('Potion.Email':'$potion_new'(<<"A">>), none)) =:= [<<"a">>, none]"#,
+            r#"PARAMS('Potion.Q':leveled({ok, ['Potion.Level':'$potion_new'(5), 'Potion.Level':'$potion_new'(1)]})) =:= [[<<"pro">>, <<"free">>], [<<"pro">>, <<"free">>]]"#,
+            r#"PARAMS('Potion.Q':leveled(none)) =:= [none, none]"#,
         ],
     );
 
@@ -4875,10 +4876,10 @@ module Places {
         &dir,
         &[
             // Each goes in as its `to_sql` gives it.
-            r#"'Potion.sql@':params('Potion.Shop.Places':add(1, 'Potion.Geo.Point':'$potion_new'(1.5, 2.5), none, 'Potion.Shop.Email':'$potion_new'(<<"A@B">>))) =:= [1, <<"POINT(1.5 2.5)">>, none, <<"POINT(1.5 2.5)">>, <<"a@b">>]"#,
-            r#"'Potion.sql@':params('Potion.Shop.Places':add(2, 'Potion.Geo.Point':'$potion_new'(0.0, 0.0), {ok, 'Potion.Geo.Polygon':'$potion_new'([])}, 'Potion.Shop.Email':'$potion_new'(<<"x">>))) =:= [2, <<"POINT(0.0 0.0)">>, <<"POLYGON">>, <<"POINT(0.0 0.0)">>, <<"x">>]"#,
+            r#"PARAMS('Potion.Shop.Places':add(1, 'Potion.Geo.Point':'$potion_new'(1.5, 2.5), none, 'Potion.Shop.Email':'$potion_new'(<<"A@B">>))) =:= [1, <<"POINT(1.5 2.5)">>, none, <<"POINT(1.5 2.5)">>, <<"a@b">>]"#,
+            r#"PARAMS('Potion.Shop.Places':add(2, 'Potion.Geo.Point':'$potion_new'(0.0, 0.0), {ok, 'Potion.Geo.Polygon':'$potion_new'([])}, 'Potion.Shop.Email':'$potion_new'(<<"x">>))) =:= [2, <<"POINT(0.0 0.0)">>, <<"POLYGON">>, <<"POINT(0.0 0.0)">>, <<"x">>]"#,
             // The stored forms fit too.
-            r#"'Potion.sql@':params('Potion.Shop.Places':owned(<<"o">>, <<1>>)) =:= [<<"o">>, <<1>>]"#,
+            r#"PARAMS('Potion.Shop.Places':owned(<<"o">>, <<1>>)) =:= [<<"o">>, <<1>>]"#,
         ],
     );
 

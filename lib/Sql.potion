@@ -1,8 +1,3 @@
-extern module "Potion.sql@" as SqlParts {
-    unchecked function text(query: unknown): string;
-    unchecked function params(query: unknown): list<unknown>;
-}
-
 extern module erlang {
     unchecked function iolist_to_binary(pieces: list<string>): string;
     // A database package's functions, called by the module the server is.
@@ -47,7 +42,24 @@ module Sql {
     /// `"select name from users where id = $1"`. The values never go into
     /// the text.
     export function text(query: Sql): string {
-        return SqlParts.text(query);
+        const value: unknown = query;
+        return match (value) {
+            (#"$potion_sql", parts: list<unknown>) -> erlang.iolist_to_binary(pieces(parts, 1)),
+            _ -> raise "not a query",
+        };
+    }
+
+    // A `Sql` is `{'$potion_sql', Parts}`: Parts is a list of binaries (text)
+    // and `{param, Value}` tuples, in order, with merged queries spliced in. A
+    // NULL parameter is the atom `none` (a driver turns it into its client's
+    // NULL, as it turns `Date`, `DateTime` and `Json` into what the client takes).
+    function pieces(parts: list<unknown>, n: int): list<string> {
+        return match (parts) {
+            [] -> [],
+            [(#param, _), ...rest] -> ["$${n}", ...pieces(rest, n + 1)],
+            [(text: string), ...rest] -> [text, ...pieces(rest, n)],
+            _ -> raise "not a query",
+        };
     }
 
     /// The SQL types the `extern sql` blocks of the program and its
@@ -63,47 +75,6 @@ module Sql {
         return match (try SqlTypes.types()) {
             Ok(types) -> types,
             Error(_) -> [],
-        };
-    }
-}
-
-// The run-time part of queries, which drivers call. A `Sql` is
-// `{'$potion_sql', Parts}`: Parts is a list of binaries (text) and
-// `{param, Value}` tuples, in order, with merged queries spliced in. A NULL
-// parameter is the atom `none` (a driver turns it into its client's NULL,
-// as it turns `Date`, `DateTime` and `Json` into what the client takes).
-module "Potion.sql@" {
-    // The text as Postgres takes it: the parameters are `$1`, `$2`, ... in
-    // order.
-    export function text(query: unknown): string {
-        return match (query) {
-            (#"$potion_sql", parts: list<unknown>) -> erlang.iolist_to_binary(pieces(parts, 1)),
-            _ -> raise "not a query",
-        };
-    }
-
-    // The parameters' values, in the order of their numbers.
-    export function params(query: unknown): list<unknown> {
-        return match (query) {
-            (#"$potion_sql", parts: list<unknown>) -> values(parts),
-            _ -> raise "not a query",
-        };
-    }
-
-    function pieces(parts: list<unknown>, n: int): list<string> {
-        return match (parts) {
-            [] -> [],
-            [(#param, _), ...rest] -> ["$${n}", ...pieces(rest, n + 1)],
-            [(text: string), ...rest] -> [text, ...pieces(rest, n)],
-            _ -> raise "not a query",
-        };
-    }
-
-    function values(parts: list<unknown>): list<unknown> {
-        return match (parts) {
-            [] -> [],
-            [(#param, value), ...rest] -> [value, ...values(rest)],
-            [_, ...rest] -> values(rest),
         };
     }
 }
@@ -130,14 +101,14 @@ module "Potion.sql@" {
 // under `{'$potion_tx', Name}`: every query on that name in the process
 // goes through it.
 module "Potion.db@" {
-    export function all(db: atom, name: unknown, query: unknown, spec: unknown): Result<list<unknown>, SqlError> {
-        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+    export function all(db: atom, name: unknown, query: Sql, spec: unknown): Result<list<unknown>, SqlError> {
+        const result = erlang.call_query(package(db, name), #query, [connection(name), Sql.text(query), params(query)])?;
         const read = reader(spec, result.columns)?;
         return read_rows(read, result.rows, []);
     }
 
-    export function one(db: atom, name: unknown, query: unknown, spec: unknown): Result<Option<unknown>, SqlError> {
-        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+    export function one(db: atom, name: unknown, query: Sql, spec: unknown): Result<Option<unknown>, SqlError> {
+        const result = erlang.call_query(package(db, name), #query, [connection(name), Sql.text(query), params(query)])?;
         const read = reader(spec, result.columns)?;
         return match (result.rows) {
             [] -> Ok(#none),
@@ -149,13 +120,29 @@ module "Potion.db@" {
         };
     }
 
-    export function run(db: atom, name: unknown, query: unknown): Result<int, SqlError> {
-        const result = erlang.call_query(package(db, name), #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+    export function run(db: atom, name: unknown, query: Sql): Result<int, SqlError> {
+        const result = erlang.call_query(package(db, name), #query, [connection(name), Sql.text(query), params(query)])?;
         return Ok(result.count);
     }
 
     export function transaction(db: atom, name: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         return erlang.call_transaction(package(db, name), #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> -> inside(name, conn, work)]);
+    }
+
+    // The parameters' values, in the order of their numbers in `Sql.text`.
+    function params(query: unknown): list<unknown> {
+        return match (query) {
+            (#"$potion_sql", parts: list<unknown>) -> values(parts),
+            _ -> raise "not a query",
+        };
+    }
+
+    function values(parts: list<unknown>): list<unknown> {
+        return match (parts) {
+            [] -> [],
+            [(#param, value), ...rest] -> [value, ...values(rest)],
+            [_, ...rest] -> values(rest),
+        };
     }
 
     function package(db: atom, name: unknown): atom {

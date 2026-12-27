@@ -6041,7 +6041,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
-        // (`extern module "Potion.sql@" as SqlParts`: a module named by a string)
+        // (`extern module "Potion.task@" as Run`: a module named by a string)
         let quoted_extern = name.kind == potion_fmt::Kind::Str
             && i >= 1
             && toks[i - 1].text == "extern"

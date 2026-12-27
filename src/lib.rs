@@ -606,7 +606,7 @@ fn compile_units(
         i += 1;
     }
     // The lib modules, unless the program has a module of the same name. A
-    // file's run-time modules (`module "Potion.sql@"`) are units of their
+    // file's run-time modules (`module "Potion.db@"`) are units of their
     // own.
     let lib_units = |file: &str, text: &str, mut m: ast::Module, group: usize| {
         let (hidden, structs): (Vec<ast::Module>, Vec<ast::Module>) = std::mem::take(&mut m.structs).into_iter().partition(|s| s.is_hidden());

@@ -7,7 +7,7 @@
 //! each a binary (already escaped), a `Html`, a list of them or `none`. The
 //! texts are a constant of the module, so two values made by one literal can
 //! be compared value by value. `Potion.html@` (in lib/Html.potion) escapes
-//! the values and joins it all into a string.
+//! the values, and `Html.to_string` joins it all into a string.
 
 use crate::ast::{HtmlLit, HtmlPiece, Type};
 use crate::error::{CompileError, Result, Span};

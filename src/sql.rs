@@ -5,8 +5,8 @@
 //! or a `Sql` whose text and parameters go in there. On the BEAM it is
 //! `{'$potion_sql', Parts}`: `Parts` a list of binaries (text) and
 //! `{param, Value}` tuples, in order, with merged `Sql`s spliced in.
-//! `Potion.sql@` (in lib/Sql.potion) numbers the parameters (`$1`, `$2`,
-//! ... for Postgres).
+//! `Sql.text` (lib/Sql.potion) numbers the parameters (`$1`, `$2`, ... for
+//! Postgres).
 //!
 //! A parameter's value is converted where the literal is, from its type:
 //! an `Option` is unwrapped (`#none` is SQL NULL, and stays the atom `none`:
