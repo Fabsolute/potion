@@ -49,6 +49,9 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         // ask on their own while a word is being typed.
         completion_provider: Some(CompletionOptions { trigger_characters: Some(vec![".".into(), "#".into()]), ..Default::default() }),
         definition_provider: Some(OneOf::Left(true)),
+        // Potion has no declarations apart from definitions: "Go to
+        // Declaration" goes to the same place.
+        declaration_provider: Some(DeclarationCapability::Simple(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Left(true)),
@@ -333,7 +336,10 @@ fn plain_names(value: &mut serde_json::Value) {
 
 /// [`handle_request`], over a merged view of a `partial` declaration's
 /// files for the requests that resolve names.
-fn handle_with_parts(docs: &Docs, req: Request) -> Response {
+fn handle_with_parts(docs: &Docs, mut req: Request) -> Response {
+    if req.method == "textDocument/declaration" {
+        req.method = GotoDefinition::METHOD.into();
+    }
     let merges = matches!(
         req.method.as_str(),
         Completion::METHOD | HoverRequest::METHOD | GotoDefinition::METHOD | References::METHOD | DocumentHighlightRequest::METHOD | Rename::METHOD
@@ -1395,6 +1401,12 @@ fn remote_target_by_name(
             return Some((path, target_text, tr, sym));
         }
     }
+    // `Template`, `Param`: lib structs of namespace `Core`, found by their
+    // short names when nothing else has them.
+    let module = match module_file(&module) {
+        None if !module.contains('.') && lib_file(&format!("Core.{module}")).is_some() => format!("Core.{module}"),
+        _ => module,
+    };
     let (path, target_text, tr) = open(module_file(&module)?)?;
     // A struct: the struct itself, or one of its fields or functions.
     let short = module.rsplit('.').next().unwrap_or(&module);
@@ -6687,6 +6699,16 @@ mod tests {
         let k = r.tokens.iter().position(|t| t.text == "pair" && t.line == 3 && t.col > 30).unwrap();
         assert_eq!(r.tokens[r.symbols[r.refs[&k]].def].line, 2);
         assert_eq!(detail_params("export (f: (int) -> int, n: int): int"), Some(2));
+    }
+
+    #[test]
+    fn core_template_and_param() {
+        let src = "module M {\n    export function f(t: Template, p: Param): int -> 1;\n}\n";
+        for (word, file) in [("Template", "Template.potion"), ("Param", "Param.potion")] {
+            let col = src.lines().nth(1).unwrap().find(word).unwrap();
+            let (target, _, _, _) = remote_target(&Docs::new(), None, src, 1, col).unwrap();
+            assert!(target.ends_with(file), "{target:?}");
+        }
     }
 
     #[test]
