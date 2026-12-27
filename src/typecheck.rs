@@ -597,7 +597,7 @@ pub fn interface(module: &Module) -> Interface {
                 // (Once checked, the compiler keeps the defaults in `natives` too.)
                 required: module.natives.iter().filter(|f| f.body.is_empty()).map(|f| f.name.clone()).collect(),
                 defaults: module.functions.iter().chain(&module.natives).filter(|f| !f.body.is_empty()).cloned().collect(),
-                implements: Vec::new(),
+                implements: module.implements.clone(),
                 server: decl.server,
             }),
             bounds: Vec::new(),
@@ -1304,6 +1304,7 @@ fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
 /// each interface with the right signature, and copies in the default
 /// bodies it does not write. Returns the names of the copies.
 fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, String, Span)>> {
+    module.implements = with_parents(&module.implements, others);
     let mut copied = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for (t, span) in &module.implements {
@@ -1560,6 +1561,16 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
 /// in its interface (as [`implement`] copies them in). Editors may call it
 /// on the interfaces they gathered.
 pub fn default_sigs(all: &mut Interfaces) {
+    // A struct of `interface Live for T: HtmlRenderer` implements both.
+    let more: Vec<(String, Vec<(Type, Span)>)> = all
+        .iter()
+        .filter_map(|(n, i)| Some((n.clone(), with_parents(&i.get(STRUCT)?.iface.as_ref()?.implements, all))))
+        .collect();
+    for (n, implements) in more {
+        if let Some(info) = all.get_mut(&n).and_then(|i| i.get_mut(STRUCT)).and_then(|s| s.iface.as_mut()) {
+            info.implements = implements;
+        }
+    }
     let mut add: Vec<(String, String, Sig)> = Vec::new();
     for (sname, iface) in all.iter() {
         let Some(info) = iface.get(STRUCT).and_then(|s| s.iface.as_ref().map(|i| (s, i))) else { continue };
@@ -5346,6 +5357,39 @@ impl FnCtx<'_> {
                         }
                         let place = place.as_ref().expect("checked");
                         let t = self.expr(value, scopes)?;
+                        // A struct that is a `HtmlRenderer`, also in a list or a
+                        // union: its `to_html` when the page is made.
+                        let t = {
+                            let shown = |m: &Type| match m {
+                                Type::Struct(s, args) => implemented(s, args, "HtmlRenderer").is_some(),
+                                Type::Interface(n, _) => n == "HtmlRenderer",
+                                _ => false,
+                            };
+                            let html = crate::html::html_type();
+                            let members: Vec<Type> = t
+                                .members()
+                                .iter()
+                                .map(|m| match m {
+                                    m if shown(m) => html.clone(),
+                                    Type::List(e) if e.members().iter().any(shown) => Type::list(html.clone()),
+                                    m => m.clone(),
+                                })
+                                .collect();
+                            if members.iter().ne(t.members().iter()) {
+                                let at = value.span;
+                                let function = if *place == crate::html::Place::Text { "rendered" } else { "rendered_text" };
+                                let args = vec![std::mem::replace(value, Expr::new(ExprKind::Bool(true), at))];
+                                value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None });
+                                value.ty = Some(Type::unknown());
+                                if *place == crate::html::Place::Text {
+                                    crate::html::writable(&Type::union(members).unwrap_or(html), place, at)?;
+                                    continue;
+                                }
+                                Type::String
+                            } else {
+                                t
+                            }
+                        };
                         crate::html::writable(&t, place, value.span)?;
                         let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
                         if *place == crate::html::Place::Text && t.members().iter().all(content) {
@@ -13590,4 +13634,25 @@ mod tests {
 /// The type of `sql"..."` literals.
 fn sql_type() -> Type {
     Type::Native("Sql".into(), Vec::new())
+}
+
+/// The interfaces, and after each the ones it is made from.
+fn with_parents(list: &[(Type, Span)], others: &Interfaces) -> Vec<(Type, Span)> {
+    let mut out: Vec<(Type, Span)> = list.to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        let (t, span) = out[i].clone();
+        if let Type::Interface(n, args) = &t {
+            if let Some(head) = others.get(n.as_str()).and_then(|x| x.get(INTERFACE)) {
+                for (p, _) in head.iface.iter().flat_map(|x| &x.implements) {
+                    let p = p.subst(&|v| head.type_params.iter().position(|q| q == v).and_then(|k| args.get(k).cloned())).unwrap_or_else(|_| p.clone());
+                    if !out.iter().any(|(q, _)| *q == p) {
+                        out.push((p, span));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }

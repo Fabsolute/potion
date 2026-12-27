@@ -1701,6 +1701,7 @@ impl Parser {
             }
             t
         };
+        let implements = if server { Vec::new() } else { self.implements()? };
         self.expect(Tok::LBrace)?;
         let mut functions: Vec<Function> = Vec::new();
         let mut natives: Vec<Function> = Vec::new();
@@ -1758,6 +1759,7 @@ impl Parser {
         m.functions = functions;
         m.natives = natives;
         m.type_defaults = type_defaults;
+        m.implements = implements;
         m.interface = Some(InterfaceDecl { target, server });
         Ok(m)
     }

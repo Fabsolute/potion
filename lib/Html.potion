@@ -3,7 +3,12 @@ extern module erlang as Made {
     unchecked function element(n: int, made: (unknown,)): Html;
 }
 
+extern module "Potion.iface@" as Renderers {
+    unchecked function call(value: unknown, name: atom, args: list<unknown>): unknown;
+}
+
 extern module erlang {
+    unchecked function is_record(value: unknown): bool;
     unchecked function iolist_to_binary(pieces: unknown): string;
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
@@ -49,6 +54,23 @@ module Html {
 // The run-time part of `html"..."`: the compiler calls these with each
 // `${...}`'s value, by the place it is in.
 module "Potion.html@" {
+    // A value with `HtmlRenderer`s in it.
+    export function rendered(value: unknown): unknown {
+        if (erlang.is_record(value)) {
+            return Renderers.call(value, #to_html, []);
+        }
+        return match (value) {
+            (_, _, _) -> value,
+            values: list<unknown> -> [v in values -> rendered(v)],
+            _ -> text(value),
+        };
+    }
+
+    // The same in an attribute: only text.
+    export function rendered_text(value: unknown): unknown {
+        return erlang.is_record(value) ? Html.to_string(Made.element(1, (rendered(value),))) : value;
+    }
+
     // Between tags: a `Html` and a list of them stay as they are.
     export function text(value: unknown): unknown {
         return match (value) {
