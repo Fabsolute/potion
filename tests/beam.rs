@@ -13132,6 +13132,12 @@ module K {
 
 #[test]
 fn validated_annotation_errors() {
+    // In a debug build the compiler needs more here than the 2 MB of a test's
+    // thread (the program gives itself 256 MB).
+    std::thread::Builder::new().stack_size(64 << 20).spawn(validated_annotation_errors_in).unwrap().join().unwrap();
+}
+
+fn validated_annotation_errors_in() {
     // On the annotations: after what is wrong with their types.
     let decl = r#"@annotation<Field> export function from(n: int): string -> "";
         @annotation<Field>(unique: true) export function to(n: int, m: int = 9): string -> "";
