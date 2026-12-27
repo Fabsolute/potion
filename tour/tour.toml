@@ -203,6 +203,7 @@ lessons = [
     "migrations",
     "web",
     "routes",
+    "router-list",
     "middleware",
     "html",
     "html-attributes",
@@ -220,6 +221,7 @@ title = "Annotations"
 folder = "annotations"
 lessons = [
     "your-own",
+    "by-type",
     "on-functions",
     "parameters-from-text",
 ]

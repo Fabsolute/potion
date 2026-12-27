@@ -1,0 +1,28 @@
+struct User(
+    id: int,
+    @Table.column("full_name") name: string,
+    @Table.column("created_at") created: string,
+);
+
+struct Tea(@Table.column("tea_name") name: string, grams: int);
+
+module Main {
+    export function main() {
+        for (const (field, column) in Table.columns<User>()) {
+            IO.println("User.${field} is in the column ${column}");
+        }
+        for (const (field, column) in Table.columns<Tea>()) {
+            IO.println("Tea.${field} is in the column ${column}");
+        }
+    }
+}
+
+// file: Table.potion
+module Table {
+    /// The name that a field has in the database.
+    @annotation<Field>
+    export function column(name: string): string -> name;
+
+    export inline function columns<T>(): list<(string, string)> ->
+        [c in annotations<string, Field, T>() -> (c.name, c.value)];
+}

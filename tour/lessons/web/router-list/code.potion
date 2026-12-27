@@ -1,0 +1,35 @@
+use Web;
+
+struct Teas(names: list<string>) {
+    @Http.get("/teas")
+    export function index(t: Teas, req: Request): Http.Reply -> Http.json(t.names);
+}
+
+struct Health(text: string) {
+    @Http.get("/health")
+    export function show(h: Health, req: Request): Http.Reply -> Http.text(h.text);
+}
+
+struct Debug(version: string) {
+    @Http.get("/debug/${topic}")
+    export function show(d: Debug, topic: string, req: Request): Http.Reply -> Http.text("${topic} of ${d.version}");
+}
+
+module Main {
+    function handler(debug: bool): Http.Handler {
+        const shop = Router.list([Teas(["Sencha"]), Health("fine")]);
+        return Router.handler(debug ? [...shop, ...Router.list([Debug("0.2")])] : shop);
+    }
+
+    function get(site: Http.Handler, path: list<string>) {
+        const response = Http.response(site(Request("GET", path, {}, {}, "")));
+        IO.println("/${String.join(path, "/")}: ${response.status} ${response.body}");
+    }
+
+    export function main() {
+        get(handler(false), ["teas"]);
+        get(handler(false), ["health"]);
+        get(handler(false), ["debug", "memory"]);
+        get(handler(true), ["debug", "memory"]);
+    }
+}

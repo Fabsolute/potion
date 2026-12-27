@@ -1,0 +1,3 @@
+User.name is in the column full_name
+User.created is in the column created_at
+Tea.name is in the column tea_name

@@ -1,0 +1,4 @@
+/teas: 200 ["Sencha"]
+/health: 200 fine
+/debug/memory: 404 {"error":"not found"}
+/debug/memory: 200 memory of 0.2
