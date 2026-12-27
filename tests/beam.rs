@@ -11913,15 +11913,117 @@ fn dates_and_times() {
     let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 46"]);
-    // A program's own `Date` replaces the lib's; the lib's `DateTime` needs that.
+    // A program's own `Date` replaces the lib's, but not for the lib's `DateTime`.
     let own = "struct Date(text: string) { export function shout(d: Date): string { return \"${d.text}!\"; } }";
     let user = "module U { export function demo(): string { return Date(\"x\").shout(); } }";
     let dir3 = out_dir("dates_own");
     build_bodies(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default(), &dir3);
     assert_erlang(&dir3, &["'Potion.U':demo() =:= <<\"x!\">>"]);
-    let user = "module U { export function demo(): string { return DateTime(0).to_string(); } }";
+    let user = "module U { export function demo(): (string, int, string) { const d = DateTime(0).date(); return (DateTime(0).to_string(), d.year, Date(d.to_string()).shout()); } }";
+    let dir4 = out_dir("dates_both");
+    build_bodies(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default(), &dir4);
+    assert_erlang(&dir4, &["'Potion.U':demo() =:= {<<\"1970-01-01T00:00:00.000Z\">>, 1970, <<\"1970-01-01!\">>}"]);
+    let user = "module U { export function demo(): Date { return DateTime(0).date(); } }";
     let message = compile_error(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default());
-    assert!(message.contains("the lib's `DateTime` uses the lib's `Date`, which your `Date`"), "{message}");
+    assert!(message.contains("expected `Date`, found the lib's `Date`"), "{message}");
+}
+
+/// A program's own modules named like lib modules are its own only: its
+/// packages and the lib keep the lib's.
+#[test]
+fn own_modules_named_like_lib_modules() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("own_names");
+    let write = |name: &str, text: &str| {
+        let path = base.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("shapes/potion.toml", "[project]\nname = \"shapes\"\nversion = \"0.1.0\"\n[package]\ndescription = \"x\"\nlicenses = [\"MIT\"]\n");
+    write(
+        "shapes/src/All.potion",
+        r#"namespace Shapes;
+struct Event(@Json.name("day") on: Date, at: DateTime, tags: list<string>, more: map<string, Json>);
+module All {
+    export function page(h: Html): string -> Html.to_string(h);
+    export function hello(): string -> page(html"<b>x</b>");
+    export function event(): Result<Event, string> ->
+        Json.decode<Event>("{\"day\": \"2026-01-02\", \"at\": \"2026-01-02T03:04:05Z\", \"tags\": [\"b\", \"a\"], \"more\": {\"x\": [1, null]}}");
+    export function text(e: Event): string -> Json.encode({...e, tags: List.sort(e.tags)});
+    export function read(x: unknown): Result<Date, string> -> Unknown.to<Date>(x);
+    export pure function count(xs: list<int>): int -> List.length(xs);
+    export function day(): Date -> Date(2026, 1, 2);
+}
+"#,
+    );
+    write("app/potion.toml", "[project]\nname = \"app\"\n[dependencies]\nshapes = { path = \"../shapes\" }\n");
+    write(
+        "app/src/Json.potion",
+        "module Json {\n    export type Json = #leaf | (Json, Json);\n    export function encode(x: Json): string -> match (x) { #leaf -> \".\", (a, b) -> \"(${encode(a)}${encode(b)})\" };\n}\n",
+    );
+    write(
+        "app/src/List.potion",
+        "module List {\n    struct Item(n: int);\n    export function length(xs: list<int>): string -> \"mine\";\n    export function item(): int -> Item(4).n;\n    export pure function twice(n: int): int -> n * 2;\n}\n",
+    );
+    write("app/src/Ext.potion", "extern module erlang as Erl { export unchecked function hd(xs: list<Date>): Date; }\n");
+    let main = r#"use Shapes;
+struct Html(n: int);
+struct Date(text: string) {
+    export function shout(d: Date): string -> "${d.text}!";
+}
+module Main {
+    export function own(): boolean ->
+        Date("x").shout() == "x!" && Erl.hd([Date("q")]) == Date("q") && Html(1).n == 1 && List.length([1]) == "mine" && List.item() == 4 && List.twice(4) == 8
+        && Json.encode((#leaf, (#leaf, #leaf))) == "(.(..))";
+    export function theirs(): boolean {
+        const Ok(e) = All.event() else { return false; };
+        const Ok(d) = All.read(All.day()) else { return false; };
+        return All.hello() == "<b>x</b>" && All.count([1, 2]) == 2 && d.year == 2026 && e.on == d && All.read(Date("x")) != All.read(d)
+            && All.text(e) == "{\"day\":\"2026-01-02\",\"at\":\"2026-01-02T03:04:05.000Z\",\"tags\":[\"a\",\"b\"],\"more\":{\"x\":[1,null]}}";
+    }
+}
+"#
+    .replace("boolean", "bool");
+    write("app/src/Main.potion", &main);
+    let app = base.join("app");
+    let potion = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for f in ["own", "theirs"] {
+        let (code, stdout, stderr) = potion(&app, &["run", "Main", f]);
+        assert_eq!((code, stdout.trim()), (Some(0), "true"), "{f}: {stderr}");
+    }
+    // Both are in the output, and the name the compiler tells them apart by is not.
+    for name in ["Html", "Core.Html", "Date", "Core.Date", "List", "Core.List", "List.Item"] {
+        assert!(app.join(format!("_build/Potion.{name}.beam")).exists(), "{name}");
+    }
+    let marks = [potion::own::MARK.to_string(), potion::own::LIB_MARK.to_string()];
+    for f in std::fs::read_dir(app.join("_build")).unwrap() {
+        let path = f.unwrap().path();
+        if path.is_file() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            for m in &marks {
+                assert!(!name.contains(m.as_str()) && !bytes.windows(m.len()).any(|w| w == m.as_bytes()), "{name}");
+            }
+        }
+    }
+    // An editor checks each file on its own, by the same rule.
+    for f in ["Main", "List", "Json", "Ext"] {
+        let path = app.join(format!("src/{f}.potion"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        potion::check_file(&path, &text, &[]).unwrap_or_else(|e| panic!("{}", e.render(f, &text)));
+    }
+    let mixed = "module Mixed { export function day(): Date -> Shapes.All.day(); }\n";
+    write("app/src/Mixed.potion", mixed);
+    let e = potion::check_file(&app.join("src/Mixed.potion"), mixed, &[]).unwrap_err();
+    assert!(e.message.contains("expected `Date`, found the lib's `Date`"), "{}", e.message);
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert!(code == Some(1) && stderr.contains("expected `Date`, found the lib's `Date`"), "{stderr}");
 }
 
 #[test]
@@ -14103,7 +14205,7 @@ fn file_and_path() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     let root = format!("lists:all(fun(X) -> X end, 'Potion.C':all(<<\"{}\">>))", dir2.join("root").display());
     assert_erlang(&dir2, &[&root, "lists:all(fun(X) -> X end, 'Potion.C':paths())"]);
-    // A program's own `File` and `Path` replace the lib's.
+    // A program's own `File` replaces the lib's.
     let own = "module File { export function read(path: string): string { return \"mine ${path}\"; } }";
     let user = "module U { export function demo(): (string, string) { return (File.read(\"x\"), Path.name(\"a/b.txt\")); } }";
     let dir3 = out_dir("files_own");

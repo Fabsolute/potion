@@ -23,7 +23,7 @@ pub struct CompileError {
 
 impl CompileError {
     pub fn new(message: impl Into<String>, span: Span) -> Self {
-        CompileError { message: crate::arity::shown(&message.into()), span }
+        CompileError { message: crate::arity::shown(&crate::own::told_apart(message.into())), span }
     }
 
     /// Formats the error with the offending source line and a caret.
@@ -58,7 +58,7 @@ pub struct Warning {
 
 impl Warning {
     pub fn new(message: impl Into<String>, span: Span) -> Self {
-        Warning { message: crate::arity::shown(&message.into()), span }
+        Warning { message: crate::arity::shown(&crate::own::told_apart(message.into())), span }
     }
 
     /// Formats the warning like [`CompileError::render`].

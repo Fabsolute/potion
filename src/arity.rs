@@ -30,9 +30,9 @@ pub fn is_named(name: &str) -> bool {
     name.contains(MARK)
 }
 
-/// For messages: `factorial/2`.
+/// For messages: `factorial/2` (and no marks of [`crate::own`]).
 pub fn shown(text: &str) -> String {
-    text.replace(MARK, "/")
+    crate::own::shown(text).replace(MARK, "/")
 }
 
 /// The name on the BEAM, where the number of arguments is no part of it. The

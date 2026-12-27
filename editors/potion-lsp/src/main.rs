@@ -94,7 +94,11 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                 if connection.handle_shutdown(&req)? {
                     break;
                 }
-                let resp = handle_with_parts(&docs, req);
+                let mut resp = handle_with_parts(&docs, req);
+                // A type of the lib that the program has a module named like.
+                if let Some(result) = &mut resp.result {
+                    plain_names(result);
+                }
                 connection.sender.send(Message::Response(resp))?;
             }
             Message::Notification(note)
@@ -312,6 +316,17 @@ fn remap_parts(v: &mut serde_json::Value, segs: &[(usize, String)], main: &str) 
             // Locations: the main file's first.
             a.sort_by_key(|x| x.get("uri").and_then(Value::as_str) != Some(main));
         }
+        _ => {}
+    }
+}
+
+/// The text of an answer without the marks the compiler tells a lib module and
+/// the program's own of the same name apart by.
+fn plain_names(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) if s.contains(potion::own::LIB_MARK) => *s = potion::own::shown(s),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(plain_names),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(plain_names),
         _ => {}
     }
 }

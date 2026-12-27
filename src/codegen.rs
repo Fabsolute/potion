@@ -1170,6 +1170,7 @@ fn list_checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> String {
 
 /// An Erlang binary literal holding `s` as UTF-8: `<<"s"/utf8>>`.
 fn binary_lit(l: usize, s: &str) -> String {
+    let s = &crate::own::shown(s);
     let codes: Vec<String> = s.chars().map(|c| (c as u32).to_string()).collect();
     let utf8 = if s.is_ascii() { "default" } else { "[utf8]" };
     format!("{{bin,{l},[{{bin_element,{l},{{string,{l},[{}]}},default,{utf8}}}]}}", codes.join(","))
@@ -1416,7 +1417,7 @@ fn nif_module_forms(module: &Module, nif: &str, beam_fallback: bool, plan: &crat
 /// The Elixir bridge module of Potion module `name`: `Potion.Geometry` in
 /// Elixir (`'Elixir.Potion.Geometry'`), delegating to `'Potion.Geometry'`.
 pub fn bridge_module(name: &str) -> String {
-    format!("Elixir.Potion.{name}")
+    format!("Elixir.Potion.{}", crate::own::beam_name(name))
 }
 
 /// Abstract format of the Elixir bridge module: every exported function, with
@@ -2461,7 +2462,7 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
 /// Elixir's `Geometry` is `Elixir.Geometry`. Erlang calls it as
 /// `'Potion.Geometry':area(...)`, Elixir as `:"Potion.Geometry".area(...)`.
 pub fn beam_module(name: &str) -> String {
-    format!("Potion.{name}")
+    format!("Potion.{}", crate::own::beam_name(name))
 }
 
 fn not_loaded(l: usize, module: &str) -> String {

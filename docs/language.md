@@ -4509,9 +4509,10 @@ module Billing {
   the whole length in milliseconds; `a.diff_ms(b)` is positive when `a` is
   later.
 - They are structs of the lib: `==` compares them, and a program's own
-  `Date` (or `DateTime`, `Duration`) replaces the lib's. The lib's
-  `DateTime` uses its `Date`, so a program with its own `Date` cannot use
-  `DateTime`. Pure functions cannot use them, as with any struct.
+  `Date` (or `DateTime`, `Duration`) replaces the lib's in the program. The
+  lib's `DateTime` keeps using the lib's `Date`: with a `Date` of its own, a
+  program gets the lib's from `t.date()`, but cannot name that type. Pure
+  functions cannot use them, as with any struct.
 
 ### JSON
 
@@ -4869,6 +4870,11 @@ one of its functions. A module of the program with the same name as a lib
 module replaces it (and a module's own `type Result` replaces the built-in
 `Result` in that module), and so does an extern module of the same name:
 `extern elixir module String` keeps meaning Elixir's `String` in that file.
+The program's module replaces it only in the program: with a `struct Html` of
+your own, `Html` is yours in every file of the program, while the lib and the
+packages the program uses keep the lib's `Html`. Both are in the output then,
+yours as `'Potion.Html'` and the lib's as `'Potion.Core.Html'`. A message
+that is about both says "the lib's `Html`" for the other one.
 Lib modules only see their own extern declarations, never the program's. The lib files are built into the `potion` binary,
 so it needs no files next to it.
 
@@ -4933,7 +4939,8 @@ module App {
   with `use System;`, `Math.square` above means `System.Math.square`,
   although the lib has a `Math` too. The lib's module is then out of reach
   in that file, as a program's own module `Math` (without a namespace) puts
-  it out of reach in the whole program. The same holds for structs (`Date`
+  it out of reach in the whole program (its packages still see the lib's).
+  The same holds for structs (`Date`
   with a `System.Date`) and for the module in a type or pattern name.
 - Extern module names (see [interop](interop.md)) are global and are not
   affected by namespaces. An extern name that could also mean a module is an

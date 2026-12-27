@@ -776,6 +776,9 @@ pub struct Module {
     /// or a module of the program (`Math` with `use System;` and a
     /// `System.Math`), the program's wins.
     pub lib: bool,
+    /// In a program with modules named like lib modules: those names, each
+    /// with the one the program's module has (see [`crate::own`]).
+    pub replaced: Vec<(String, String)>,
 }
 
 /// `///` lines: the documentation of the declaration right below them.

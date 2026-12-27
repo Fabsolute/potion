@@ -5,7 +5,7 @@
 //! functions are called with the module's name (`List.first(xs)`), without
 //! `use` or declarations. A lib module is compiled into a program's output only
 //! if the program calls one of its functions. A program's own module of the
-//! same name replaces the lib module.
+//! same name replaces the lib module, in the program only (see [`crate::own`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -89,15 +89,12 @@ pub fn core_unresolved() -> &'static Module {
     })
 }
 
-/// The parsed lib modules (types resolved), in [`FILES`] order.
-pub fn modules() -> &'static [Module] {
-    /// The modules, and the recursive types they define (`Json.Json`).
-    type Lib = (Vec<Module>, Vec<(String, (Vec<String>, crate::ast::Type))>);
-    static MODULES: OnceLock<Lib> = OnceLock::new();
-    thread_local! {
-        static DEFINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    let (modules, recursive) = MODULES.get_or_init(|| {
+/// The lib's modules, and the recursive types they define (`Json.Json`).
+type Lib = (Vec<Module>, Vec<(String, (Vec<String>, crate::ast::Type))>);
+
+fn lib() -> &'static Lib {
+    static LIB: OnceLock<Lib> = OnceLock::new();
+    LIB.get_or_init(|| {
         let before = crate::ast::recursive_names();
         let modules = FILES
             .iter()
@@ -113,7 +110,15 @@ pub fn modules() -> &'static [Module] {
             .filter_map(|(n, args)| crate::ast::recursive_definition(&n, args).map(|d| (n, d)))
             .collect();
         (modules, recursive)
-    });
+    })
+}
+
+/// The parsed lib modules (types resolved), in [`FILES`] order.
+pub fn modules() -> &'static [Module] {
+    thread_local! {
+        static DEFINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let (modules, recursive) = lib();
     // Recursive types are known per thread: the lib's, in every thread that
     // uses the lib.
     if !DEFINED.with(|d| d.replace(true)) {
@@ -124,6 +129,14 @@ pub fn modules() -> &'static [Module] {
         }
     }
     modules
+}
+
+/// Makes the lib's recursive types known again, after a program defined one
+/// of the same name (a module `Json` with a recursive `type Json`).
+pub fn define_recursive_types() {
+    for (name, (params, body)) in &lib().1 {
+        crate::ast::define_recursive(name, params.clone(), body.clone());
+    }
 }
 
 /// The built-in function `name` as `lib/Core.potion` declares it (`native

@@ -24,6 +24,19 @@ pub fn candidates(module: &Module, reference: &str) -> Vec<String> {
 /// [`candidates`] for a name written in file `file` of a `partial`
 /// declaration's parts: only that file's `use` lines count.
 pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec<String> {
+    let mut out = written_candidates(module, reference, file);
+    // The program's own `Date`, not the lib's.
+    if !module.replaced.is_empty() {
+        for c in out.iter_mut() {
+            if let Some((_, own)) = module.replaced.iter().find(|(lib, _)| lib == c) {
+                *c = own.clone();
+            }
+        }
+    }
+    out
+}
+
+fn written_candidates(module: &Module, reference: &str, file: Option<u32>) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |c: String| {
         if !out.contains(&c) {

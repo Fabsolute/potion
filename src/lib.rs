@@ -33,6 +33,7 @@ pub mod version;
 pub mod watch;
 pub mod migrate;
 pub mod nesting;
+pub mod own;
 pub mod package;
 pub mod repl;
 
@@ -407,6 +408,9 @@ fn compile_units(
             }
         }
     }
+    // The lib's recursive types are defined before the program's: a program
+    // may have a `module Json` with a `type Json` of its own.
+    builtin::modules();
     let mut groups = 0usize;
     // One unit for each declaration of a group of files (see `partial`).
     let in_test_dir = |p: &Path| project.is_some_and(|pr| pr.in_test_dir(p));
@@ -636,6 +640,11 @@ fn compile_units(
     // The lib's module names, also those the program replaces (`module
     // List` of its own): the lib calls them by these names.
     let lib_origin: Vec<String> = lib.iter().map(|u| u.module.name.clone()).collect();
+    // A module of the program with such a name: only the program sees it
+    // instead of the lib's.
+    let mut own: Vec<&mut ast::Module> = units.iter_mut().filter(|u| u.package == 0).map(|u| &mut u.module).collect();
+    let marked = own::mark(&mut own, &lib_origin);
+    let _names = own::names(&marked);
     for u in lib {
         if !units.iter().any(|v| v.module.name == u.module.name) {
             units.push(u);
@@ -753,7 +762,7 @@ fn compile_units(
     // Leaving the test files out: the functions they call, for the warnings.
     if options.tests == Tests::Leave {
         for u in units.iter_mut().filter(|u| !u.lib && !u.module.tests.dir) {
-            u.module.tests.used = partial::test_file_calls(&u.path, &u.module.name);
+            u.module.tests.used = partial::test_file_calls(&u.path, &own::shown(&u.module.name));
         }
     }
     // Other modules' types by their definitions.
@@ -1295,7 +1304,11 @@ fn compile_units(
     }
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), options);
-    Ok(outputs.into_iter().chain(runtimes).collect())
+    let mut outputs: Vec<CompileOutput> = outputs.into_iter().chain(runtimes).collect();
+    if !marked.is_empty() {
+        own::finish(&mut outputs);
+    }
+    Ok(outputs)
 }
 
 /// The module `potion migrate` runs ([`codegen::migrations_forms`]): the
@@ -1515,6 +1528,8 @@ pub fn check_file_open(
     search: &[PathBuf],
     index: &externs::ExternIndex,
 ) -> Result<ast::Module, CompileError> {
+    // The lib's recursive types are defined before the program's.
+    builtin::modules();
     // The other files of its group, for `partial` declarations.
     let group: Vec<(PathBuf, String)> = {
         let mut g: Vec<(PathBuf, String)> = partial::group_on_disk(path)
@@ -1725,6 +1740,22 @@ fn check_declaration(
             return Err(CompileError::new(message, module.span));
         }
     }
+    // The lib modules that a module of the program replaces, in the program:
+    // the lib and the packages mean the lib's, by a name of its own.
+    let root = |p: &Path| project::Project::find(p).and_then(|r| r.ok()).map(|p| p.root);
+    let my_root = root(path);
+    let replaced: Vec<(String, String)> = builtin::modules()
+        .iter()
+        .filter(|m| {
+            file.iter().any(|d| d.name == m.name && !d.is_extern_only())
+                || if index.by_content {
+                    index.module_files(&m.name).iter().any(|p| root(p) == my_root)
+                } else {
+                    find_declared(path, &module, &m.name, search).is_some()
+                }
+        })
+        .map(|m| (m.name.clone(), format!("{}{}", m.name, own::LIB_MARK)))
+        .collect();
     // Which full names the calls may mean, and where those modules are.
     let mut found: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
     for (name, _) in &named {
@@ -1745,6 +1776,9 @@ fn check_declaration(
     // The lib modules that no file replaces.
     let me = module.clone();
     let lib_module = |c: &str| -> Option<&'static ast::Module> {
+        if let Some(c) = c.strip_suffix(own::LIB_MARK) {
+            return builtin::modules().iter().find(|m| m.name == c);
+        }
         builtin::modules().iter().find(|m| {
             m.name == c
                 && !found.contains_key(c)
@@ -1788,7 +1822,10 @@ fn check_declaration(
         });
         let m = match file {
             Some(f) => {
-                let decls: Vec<ast::Module> = partial::read_group(&f, builtin::prelude()).unwrap_or_default().into_iter().map(given).collect();
+                let mut decls: Vec<ast::Module> = partial::read_group(&f, builtin::prelude()).unwrap_or_default().into_iter().map(given).collect();
+                if !replaced.is_empty() && root(&f) != my_root {
+                    decls.iter_mut().for_each(|d| d.replaced = replaced.clone());
+                }
                 // The file's other declarations are found from here on too
                 // (`supervisor Payments` next to `supervisor App`), as a
                 // whole-folder build finds them.
@@ -1798,7 +1835,11 @@ fn check_declaration(
                 decls.into_iter().find(|d| d.name == name)
             }
             // For its types, also a lib module an extern module hides.
-            None => builtin::modules().iter().find(|m| m.name == name && name != me.name).cloned(),
+            None => match name.strip_suffix(own::LIB_MARK) {
+                Some(plain) => builtin::modules().iter().find(|m| m.name == plain).cloned().map(|m| ast::Module { name: name.to_string(), ..m }),
+                None => builtin::modules().iter().find(|m| m.name == name && name != me.name).cloned(),
+            }
+            .map(|m| ast::Module { replaced: replaced.clone(), ..m }),
         };
         cache.borrow_mut().insert(name.to_string(), m.clone());
         m
