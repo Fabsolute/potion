@@ -1627,6 +1627,14 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
             })
     };
     let mut items = struct_members(&other, name, dot, ctor)?;
+    // `native` members are not in a value (lib/Field.potion): only the `f` of
+    // `fields<T>()` has them.
+    items.retain(|it| {
+        !otr.member(name, &it.label).is_some_and(|sym| {
+            let def = otr.symbols[sym].def;
+            def >= 2 && (otr.tokens[def - 1].text == "native" || otr.tokens[def - 2].text == "native")
+        })
+    });
     // (an interface's functions have no `export`: all are public)
     let interface = otr.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface);
     items.retain(|i| interface || !matches!(i.kind, Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION)) || exported(&i.label));
@@ -8708,6 +8716,10 @@ mod tests {
         };
         let labels: Vec<String> = dot_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["name", "type", "of"]);
+        // a `Field` value has its name only
+        let r = resolve::resolve("module A {}\n").unwrap();
+        let labels: Vec<String> = members_anywhere("module A {}\n", None, &r, "Field", true, false).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["name"]);
     }
 
     #[test]
