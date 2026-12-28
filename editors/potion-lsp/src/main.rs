@@ -1650,14 +1650,6 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
             })
     };
     let mut items = struct_members(&other, name, dot, ctor)?;
-    // `native` members are not in a value (lib/Field.potion): only the `f` of
-    // `fields<T>()` has them.
-    items.retain(|it| {
-        !otr.member(name, &it.label).is_some_and(|sym| {
-            let def = otr.symbols[sym].def;
-            def >= 2 && (otr.tokens[def - 1].text == "native" || otr.tokens[def - 2].text == "native")
-        })
-    });
     // (an interface's functions have no `export`: all are public)
     let interface = otr.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface);
     items.retain(|i| interface || !matches!(i.kind, Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION)) || exported(&i.label));
@@ -2214,7 +2206,7 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             label: label.to_string(),
             kind: Some(if *label == "of" { CompletionItemKind::METHOD } else { CompletionItemKind::FIELD }),
             detail: Some(field_part(label, &target)),
-            documentation: Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: field_part_doc(label).trim_start().to_string() })),
+            documentation: Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: field_part_doc(label) })),
             insert_text: (*label == "of").then(|| "of($1)".to_string()),
             insert_text_format: (*label == "of").then_some(InsertTextFormat::SNIPPET),
             ..Default::default()
@@ -4358,13 +4350,18 @@ fn field_part_target(part: &str) -> Option<(PathBuf, String, resolve::Resolved, 
     Some((path, text, r, sym))
 }
 
-/// The documentation of `part` there, after an empty line (or nothing).
+/// The documentation of `part` there: above `of`, and for a field its item in
+/// the struct's own, "- `f.type` is ...".
 fn field_part_doc(part: &str) -> String {
-    match field_part_target(part) {
-        // (`name` is on the line of `struct Field(`: that doc is the struct's)
-        Some((_, text, r, sym)) if part != "name" => doc_comment(&text, &r, sym),
-        _ => String::new(),
+    let Some((_, text, r, sym)) = field_part_target(part) else { return String::new() };
+    if part == "of" {
+        return doc_comment(&text, &r, sym).trim().to_string();
     }
+    let start = format!("- `f.{part}`");
+    let mut lines = text.lines().filter_map(|l| l.strip_prefix("///")).map(str::trim).skip_while(|l| !l.starts_with(&start));
+    let first = lines.next().unwrap_or_default().trim_start_matches("- ");
+    let item: Vec<&str> = std::iter::once(first).chain(lines.take_while(|l| !l.is_empty() && !l.starts_with("- "))).collect();
+    item.join(" ").trim_end_matches([',', '.']).to_string()
 }
 
 /// `f.name`, `f.type`, `f.of`: the part at token `k`, and the `T` of
@@ -4406,7 +4403,7 @@ fn field_hover(r: &resolve::Resolved, k: usize) -> Option<(String, String)> {
         return Some((format!("{}: Field<{target}>", r.tokens[k].text), format!("A field of `{target}`, the struct that implements the interface: `f.name`, `f.type` and `f.of(value)`.")));
     }
     let (part, target) = field_part_at(r, k)?;
-    Some((field_part(part, &target), field_part_doc(part).trim_start().to_string()))
+    Some((field_part(part, &target), field_part_doc(part)))
 }
 
 const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). A project has one at the top of a file; a package's is for its own code, and for programs that provide nothing. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
@@ -4576,10 +4573,12 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
         if let Some(args) = given.as_ref().filter(|a| a.len() == 2 || a.len() == 3) {
             let doc = remote_target(docs, path, text, line0, col).map(|(_, tt, tr, sym)| doc_comment(&tt, &tr, sym)).unwrap_or_default();
             let (v, w) = (&args[0], &args[1]);
+            // (An annotation of a field has nothing to call.)
+            let c = if w == "Field" { "void" } else { w };
             let code = if args.len() == 3 {
-                format!("annotations<{v}, {w}, {}>(): list<Annotated<{v}, {w}>>", args[2])
+                format!("annotations<{v}, {w}, {}>(): list<Annotated<{v}, {c}>>", args[2])
             } else {
-                format!("annotations<{v}, {w}>(value: unknown): list<Annotated<{v}, {w}>>")
+                format!("annotations<{v}, {w}>(value: unknown): list<Annotated<{v}, {c}>>")
             };
             let value = format!("```potion\n{code}\n```{doc}");
             return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
@@ -5846,7 +5845,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";")
                 || (t == "server" && toks[i - 1].text == "extern")
                 // `export struct Day(...);` in an extern block
-                || (t == "struct" && toks[i - 1].text == "export" && (i == 1 || matches!(toks[i - 2].text.as_str(), "{" | "}" | ";"))));
+                || (t == "struct" && matches!(toks[i - 1].text.as_str(), "export" | "native") && (i == 1 || matches!(toks[i - 2].text.as_str(), "{" | "}" | ";"))));
         let next = |k: usize| toks.get(k).map(|t| t.text.as_str()).unwrap_or("");
         let top_kind = stack.last().map(|(s, _)| s.kind);
         let in_kind = |k: SymbolKind| top_kind == Some(k);
@@ -7179,7 +7178,7 @@ mod tests {
         let src = std::fs::read_to_string("../../examples/Annotations.potion").unwrap();
         let (l, line) = src.lines().enumerate().find(|(_, t)| t.contains("annotations<string, Field, T>()")).unwrap();
         let c = line.find("annotations<").unwrap();
-        assert_eq!(hover_text(&src, l, c).as_deref(), Some("annotations<string, Field, T>(): list<Annotated<string, Field>>"));
+        assert_eq!(hover_text(&src, l, c).as_deref(), Some("annotations<string, Field, T>(): list<Annotated<string, void>>"));
     }
 
     #[test]
@@ -8751,9 +8750,9 @@ mod tests {
         assert_eq!(at("f.of", 2).as_deref(), Some("of(value: T): the field's type"));
         assert_eq!(at("fields", 1).as_deref(), Some("fields<T>(): list<Field<T>>"));
         // their documentation and definition are in lib/Field.potion
-        assert!(hover_text_full(src, 1, line.find("f.type,").unwrap() + 2).contains("The type of the field."));
+        assert!(hover_text_full(src, 1, line.find("f.type,").unwrap() + 2).contains("`f.type` is its type: in `<...>` the type itself"));
         assert!(hover_text_full(src, 1, line.find("f.of").unwrap() + 2).contains("The field's value in `value`"));
-        for (needle, declared) in [("f.name", "struct Field(name: string)"), ("f.type,", "native type: unknown;"), ("f.of", "native function of(value: unknown): unknown;")] {
+        for (needle, declared) in [("f.name", "native struct Field(name: string"), ("f.type,", "type: unknown)"), ("f.of", "export function of(value: unknown): unknown;")] {
             let (path, text, r, sym) = remote_target(&Docs::new(), None, src, 1, line.find(needle).unwrap() + 2).unwrap();
             assert!(path.ends_with("Field.potion"));
             let at = text.lines().nth(r.tokens[r.symbols[sym].def].line - 1).unwrap();
@@ -8768,10 +8767,6 @@ mod tests {
         };
         let labels: Vec<String> = dot_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["name", "type", "of"]);
-        // a `Field` value has its name only
-        let r = resolve::resolve("module A {}\n").unwrap();
-        let labels: Vec<String> = members_anywhere("module A {}\n", None, &r, "Field", true, false).unwrap().into_iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["name"]);
     }
 
     #[test]

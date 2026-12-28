@@ -1489,11 +1489,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             DeclKind::Interface => matches!(txt(i + 2), "<" | "for"),
         };
         // (`extern server Rooms(...)`: a server whose process a library starts)
-        // (`export struct Day(...);` in an `extern elixir module` block)
+        // (`export struct Day(...);` in an `extern elixir module` block,
+        // `native struct Field(...)` in the lib)
         let starts = |k: usize| k == 0 || matches!(txt(k - 1), "{" | "}" | ";");
         let head = starts(i)
             || (kind == DeclKind::Server && txt(i - 1) == "extern")
-            || (kind == DeclKind::Struct && i > 0 && txt(i - 1) == "export" && starts(i - 1));
+            || (kind == DeclKind::Struct && i > 0 && matches!(txt(i - 1), "export" | "native") && starts(i - 1));
         if !(opens && tokens.get(i + 1).is_some_and(is_ident) && head) {
             continue;
         }
@@ -1669,15 +1670,6 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 fields.push((tokens[k].text.clone(), id));
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
-        }
-        // `native type: unknown;` in the body (lib/Field.potion).
-        for k in close + 1..end {
-            if txt(k - 1) == "native" && txt(k + 1) == ":" && tokens.get(k).is_some_and(is_ident) {
-                let id = symbols.len();
-                symbols.push(Symbol { name: tokens[k].text.clone(), kind: SymKind::Field, def: k });
-                refs.insert(k, id);
-                fields.push((tokens[k].text.clone(), id));
-            }
         }
         match structs.get_mut(&tokens[i + 1].text) {
             // Another part of a `partial` declaration.

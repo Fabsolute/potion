@@ -107,7 +107,7 @@ module Core {
     /// `V` and is marked `@annotation<Where>`, each an `Annotated<V, C>`
     /// (see `Annotated`): for `Where` a function type with `...`, `C` is
     /// `Where` with a `map<string, string>` in place of the `...` and its
-    /// result an `Option`; for `Field`, `Field`. Both type arguments are
+    /// result an `Option`; for `Field`, `void`. Both type arguments are
     /// written. Only the annotations of a struct's functions and fields are
     /// there, not those of a module's functions.
     ///

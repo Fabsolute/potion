@@ -7759,7 +7759,7 @@ module Http {
 
     export function param(name: string): Param -> Param(name);
 
-    export inline function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
+    export inline function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.name)];
 }
 "#;
     let orders = r#"struct Orders(prefix: string, @Http.column("created_at") created: string = "now") {
@@ -14661,10 +14661,10 @@ fn fields_of_structs() {
         ("interface I for T { function a(): list<int> -> [f in fields<U>() -> 1]; }\nstruct U(x: int);", "write `fields<T>()`"),
         ("struct U(x: int) { export function a(): list<string> -> [f in fields<U>() -> f.name]; }", "works in a default body of an interface"),
         ("struct U(x: f.type);", "unknown module `f`"),
-        ("struct U(x: Field) { export function a(u: U): unknown -> u.x.type; }", "a `Field` has `type` only as the `f` of"),
-        ("struct U(x: Field) { export function a(u: U): unknown -> u.x.of(1); }", "a `Field` has `of` only as the `f` of"),
-        ("struct U(x: int) { native type: unknown; }", "are only for the lib"),
-        ("struct U(x: int) { export native function of(value: unknown): unknown; }", "are only for the lib"),
+        ("struct U(x: int) { export function a(): unknown -> Field(\"a\", #int); }", "`Field` is a `native struct`, which has no values"),
+        ("native struct U(x: int);", "`native struct` is only for the lib"),
+        ("struct U(x: int) { export native function of(value: unknown): unknown; }", "the compiler has no built-in function `of`"),
+        ("struct U(@Json.name(\"y\") x: int) { export function a(): list<unknown> -> [a in annotations<Json.Key, Field, U>() -> a.call]; }", "an annotation of a field has no `call`"),
         ("interface I for T { function a(): list<unknown> -> [f in fields<T>() -> f.type]; }\nstruct P<A>(x: list<A>): I;", "field `x` of `P` does not fit `I.a`: `A` is a type parameter of the struct"),
         ("interface I for T { function a(v: T): list<string> -> [f in fields<T>() -> f.of(v)]; }\nstruct U(x: string, y: int): I;", "field `y` of `U` does not fit `I.a`: type mismatch: expected `string`, found `int`"),
     ];

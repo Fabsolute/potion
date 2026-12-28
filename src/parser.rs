@@ -15,7 +15,6 @@
 //! function := "export"? ("pure" | "inline")? "function" IDENT tparams? "(" params? ")" (":" type)? block
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
 //! typedecl := "export"? "type" IDENT tparams? "=" type ";"   (inside a module; `type` is contextual)
-//!           | "native" IDENT ":" type ";"   (in a struct, only in lib/Field.potion)
 //!           | "export"? "native" "type" IDENT tparams? ";"   (only in lib/Core.potion; `native` is contextual)
 //! function := ... | "export"? "native" "function" IDENT tparams? "(" params ")" (":" type)? ("receives" type)? ";"   (only in lib/Core.potion)
 //! params   := param ("," param)*
@@ -178,14 +177,8 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     for s in module.structs.iter_mut() {
         s.lib = lib;
     }
-    for s in std::iter::once(&module).chain(&module.structs).filter(|_| !lib) {
-        let native = s.native_fields.first().map(|f| f.span).or_else(|| s.natives.iter().find(|f| f.native && s.fields.is_some()).map(|f| f.span));
-        if let Some(at) = native {
-            return Err(CompileError::new("a struct's `native` fields and functions are only for the lib: the compiler gives them, as those of `Field` in `fields<T>()`", at));
-        }
-    }
     for f in module.natives.iter().filter(|f| f.native) {
-        if !lib || (module.name != "Core" && module.fields.is_none()) {
+        if !lib || (module.name != "Core" && !module.native) {
             return Err(CompileError::new(
                 "`native function` is only for the built-in functions of the `Core` module (lib/Core.potion)",
                 f.span,
@@ -366,6 +359,15 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
                 ));
             }
         }
+        // `native struct Field(...) { ... }`: only in the lib.
+        let native_span = p.span();
+        let native = !partial && p.word("native") && p.word_at(1, "struct") && matches!(p.tok_at(2), Some(Tok::Ident(_)));
+        if native {
+            if !lib {
+                return Err(CompileError::new("`native struct` is only for the lib: the compiler gives what the struct has, as for the `Field` of `fields<T>()`", native_span));
+            }
+            p.advance();
+        }
         let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
         let (at_struct, at_server, at_supervisor, at_interface) = (at("struct"), at("server"), at("supervisor"), at("interface"));
         // (What Potion had before `[application] config`.)
@@ -402,8 +404,10 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             p.extern_server()?
         } else if at_struct || at_server {
             p.partial_struct = partial;
+            p.in_native = native;
             let d = p.structure(at_server);
             p.partial_struct = false;
+            p.in_native = false;
             d?
         } else if at_supervisor {
             p.supervisor()?
@@ -411,6 +415,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             p.module()?
         };
         d.partial = partial;
+        d.native = native;
         d.provide.marked = marked;
         if let Some(ns) = &namespace {
             d.name = format!("{ns}.{}", d.name);
@@ -512,7 +517,7 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         migrations: Vec::new(),
         patterns: Vec::new(),
         sigils: Vec::new(),
-        native_fields: Vec::new(),
+        native: false,
         notes: Vec::new(),
         lints: Vec::new(),
         interface: None,
@@ -616,7 +621,6 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
                     .chain(d.patterns.iter().map(|p| (p.span, p.span.line)))
                     .chain(d.sigils.iter().map(|s| (s.span, s.span.line)))
                     .chain(d.consts.iter().map(|c| (c.span, c.span.line)))
-                    .chain(d.native_fields.iter().map(|f| (f.span, f.span.line)))
                     .find(|(_, l)| *l == line)
                     .map(|(s, _)| s)
             };
@@ -1243,9 +1247,8 @@ struct Parser {
     /// The names that stand for a field here (`[f in fields<T>() -> ...]`):
     /// `f.type` is a type.
     field_names: Vec<String>,
-    /// In the body of a struct: a `native function` there is one the
-    /// compiler gives in place of the struct's own (lib/Field.potion).
-    in_struct: bool,
+    /// In a `native struct`: its functions have no body.
+    in_native: bool,
     /// The `<T: number>` parameters of the function being read: `(T) x` casts.
     numbers: Vec<String>,
     required: bool,
@@ -1309,7 +1312,7 @@ impl Parser {
                 d
             })
             .collect();
-        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_struct: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_native: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -2243,7 +2246,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), native_fields: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
+            patterns: Vec::new(), sigils: Vec::new(), native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
         })
     }
 
@@ -2256,7 +2259,6 @@ impl Parser {
         let mut types = Vec::new();
         let mut patterns: Vec<PatternDecl> = Vec::new();
         let mut sigils: Vec<SigilDecl> = Vec::new();
-        let mut native_fields: Vec<StructField> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
         let mut annotations: Vec<Annotation> = Vec::new();
         let mut consts: Vec<ConstDecl> = Vec::new();
@@ -2380,7 +2382,7 @@ impl Parser {
             // `native type int;`: only in lib/Core.potion, checked by the caller.
             let at_type = |k: usize| {
                 (self.word_at(k, "type") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))))
-                    || (self.word_at(k, "native") && self.word_at(k + 1, "type") && self.tok_at(k + 2) != Some(&Tok::Colon))
+                    || (self.word_at(k, "native") && self.word_at(k + 1, "type"))
             };
             if at_type(0) || (*self.peek() == Tok::Export && at_type(1)) {
                 let export = self.eat(&Tok::Export);
@@ -2487,16 +2489,6 @@ impl Parser {
                 nested.push(s);
                 continue;
             }
-            // `native type: unknown;`: only in lib, checked by the caller.
-            if is_struct && self.word("native") && matches!(self.tok_at(1), Some(Tok::Ident(_))) && self.tok_at(2) == Some(&Tok::Colon) {
-                self.advance();
-                let (name, span) = self.ident()?;
-                self.advance();
-                let ty = self.ty()?;
-                self.expect(Tok::Semi)?;
-                native_fields.push(StructField { name, ty, default: None, span });
-                continue;
-            }
             if is_struct && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
                 return Err(CompileError::new("a struct's fields go in its parentheses: `struct User(name: string, age: int) { functions }`", self.span()));
             }
@@ -2511,10 +2503,7 @@ impl Parser {
                     ));
                 }
             }
-            let outer = std::mem::replace(&mut self.in_struct, is_struct);
-            let f = self.function();
-            self.in_struct = outer;
-            let mut f = f?;
+            let mut f = self.function()?;
             if f.native {
                 natives.push(f);
                 continue;
@@ -2551,7 +2540,7 @@ impl Parser {
             parts: Vec::new(),
             migrations,
             patterns, sigils,
-            native_fields, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false, replaced: Vec::new(),
+            native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false, replaced: Vec::new(),
         })
     }
 
@@ -3083,10 +3072,11 @@ impl Parser {
         }
         let visibility = if self.eat(&Tok::Export) { Visibility::Export } else { Visibility::Private };
         // `native function send<T>(...): void;`: only in lib/Core.potion.
-        let native = self.word("native") && self.tok_at(1) == Some(&Tok::Function);
-        if native {
+        let marked = self.word("native") && self.tok_at(1) == Some(&Tok::Function);
+        if marked {
             self.advance();
         }
+        let native = marked || self.in_native;
         // `portable function` (lib only), `portable inline function`.
         let portable = !native && self.word("portable") && (self.tok_at(1) == Some(&Tok::Function) || self.word_at(1, "inline"));
         if portable {
@@ -3201,7 +3191,7 @@ impl Parser {
         let mut clauses = Clauses::None;
         let mut body = if native {
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;`: a `native function` has no body"))?;
-            if !self.in_struct && !NATIVE_FUNCTIONS.contains(&name.as_str()) && !ANNOTATION_FUNCTIONS.contains(&name.as_str()) {
+            if !self.in_native && !NATIVE_FUNCTIONS.contains(&name.as_str()) && !ANNOTATION_FUNCTIONS.contains(&name.as_str()) {
                 return Err(CompileError::new(format!("the compiler has no built-in function `{name}`"), span));
             }
             Vec::new()
