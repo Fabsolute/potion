@@ -1474,7 +1474,7 @@ fn remote_target_by_name(
             }
         }
         // `Json.Tagged`: a struct or interface of namespace `Json` in a file
-        // of its own (lib/Tagged.potion).
+        // of its own (lib/Json/Tagged.potion).
         let (path, target_text, tr) = open(module_file(&format!("{module}.{ty}"))?)?;
         let sym = tr.local_struct(ty)?.sym;
         return Some((path, target_text, tr, sym));
@@ -1562,9 +1562,11 @@ fn remote_target_by_name(
 /// Whether `path` is a lib file: in the repository's `lib/` or the copy
 /// written by [`lib_file`].
 fn is_lib_file(path: &Path) -> bool {
-    let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| potion::builtin::FILES.iter().any(|(f, _)| *f == n));
-    let dir = path.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()).unwrap_or("");
-    named && (dir == "lib" || dir.starts_with("potion-lib-"))
+    potion::builtin::FILES.iter().any(|(file, _)| {
+        let folder = path.ends_with(file).then(|| path.ancestors().nth(Path::new(file).components().count())).flatten();
+        let name = folder.and_then(|d| d.file_name()).and_then(|d| d.to_str()).unwrap_or("");
+        name == "lib" || name.starts_with("potion-lib-")
+    })
 }
 
 /// The file of lib module `module` (`Core`), written out once so editors
@@ -6729,6 +6731,12 @@ fn completions(text: &str) -> Vec<CompletionItem> {
     // The lib modules: `String`, `Option`, `Env`, ...
     for (file, _) in potion::builtin::FILES {
         let name = file.trim_end_matches(".potion");
+        // `Json/Key.potion` is `Json.Key`, offered after `Json.`; what is in
+        // `Core` has a bare name.
+        let name = name.strip_prefix("Core/").unwrap_or(name);
+        if name.contains('/') {
+            continue;
+        }
         // (`Option` is already there as a type)
         if name != "Core" && !items.iter().any(|i| i.label == name) {
             items.push(CompletionItem {
@@ -6971,7 +6979,7 @@ mod tests {
 
     #[test]
     fn tagged_structs() {
-        // `Json.Tagged`: an interface of namespace Json in lib/Tagged.potion
+        // `Json.Tagged`: an interface of namespace Json in lib/Json/Tagged.potion
         let src = "struct Say(text: string): Json.Tagged<#say>;\n";
         let shown = hover_text_full(src, 0, src.find("Tagged").unwrap() + 1);
         assert!(shown.starts_with("```potion\ninterface Tagged<Tag, Key = #type> for T\n```"), "{shown}");
@@ -7130,7 +7138,7 @@ mod tests {
     #[test]
     fn core_template_and_param() {
         let src = "module M {\n    export function f(t: Template, p: Param): int -> 1;\n}\n";
-        for (word, file) in [("Template", "Template.potion"), ("Param", "Param.potion")] {
+        for (word, file) in [("Template", "Core/Template.potion"), ("Param", "Core/Param.potion")] {
             let col = src.lines().nth(1).unwrap().find(word).unwrap();
             let (target, _, _, _) = remote_target(&Docs::new(), None, src, 1, col).unwrap();
             assert!(target.ends_with(file), "{target:?}");

@@ -16,15 +16,15 @@ use crate::ast::{Module, TypeDecl};
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
     ("Field.potion", include_str!("../lib/Field.potion")),
-    ("Param.potion", include_str!("../lib/Param.potion")),
-    ("Template.potion", include_str!("../lib/Template.potion")),
+    ("Core/Param.potion", include_str!("../lib/Core/Param.potion")),
+    ("Core/Template.potion", include_str!("../lib/Core/Template.potion")),
     ("Annotated.potion", include_str!("../lib/Annotated.potion")),
     ("Date.potion", include_str!("../lib/Date.potion")),
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
     ("Bytes.potion", include_str!("../lib/Bytes.potion")),
     ("Command.potion", include_str!("../lib/Command.potion")),
-    ("Done.potion", include_str!("../lib/Done.potion")),
+    ("Command/Done.potion", include_str!("../lib/Command/Done.potion")),
     ("Duration.potion", include_str!("../lib/Duration.potion")),
     ("Application.potion", include_str!("../lib/Application.potion")),
     ("Env.potion", include_str!("../lib/Env.potion")),
@@ -36,7 +36,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("IO.potion", include_str!("../lib/IO.potion")),
     ("Iterable.potion", include_str!("../lib/Iterable.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
-    ("Key.potion", include_str!("../lib/Key.potion")),
+    ("Json/Key.potion", include_str!("../lib/Json/Key.potion")),
     ("Keyword.potion", include_str!("../lib/Keyword.potion")),
     ("Node.potion", include_str!("../lib/Node.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
@@ -46,7 +46,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Option.potion", include_str!("../lib/Option.potion")),
     ("Path.potion", include_str!("../lib/Path.potion")),
     ("Regex.potion", include_str!("../lib/Regex.potion")),
-    ("Renderable.potion", include_str!("../lib/Renderable.potion")),
+    ("Html/Renderable.potion", include_str!("../lib/Html/Renderable.potion")),
     ("Result.potion", include_str!("../lib/Result.potion")),
     ("Sql.potion", include_str!("../lib/Sql.potion")),
     ("SqlValue.potion", include_str!("../lib/SqlValue.potion")),
@@ -55,7 +55,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Unknown.potion", include_str!("../lib/Unknown.potion")),
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
-    ("Tagged.potion", include_str!("../lib/Tagged.potion")),
+    ("Json/Tagged.potion", include_str!("../lib/Json/Tagged.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),
 ];
 
@@ -204,6 +204,7 @@ pub fn write_to(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         .iter()
         .map(|(file, text)| {
             let p = dir.join(file);
+            std::fs::create_dir_all(p.parent().expect("in `dir`"))?;
             if std::fs::read_to_string(&p).ok().as_deref() != Some(*text) {
                 std::fs::write(&p, text)?;
             }
@@ -217,17 +218,26 @@ mod tests {
     #[test]
     fn every_lib_file_is_built_in() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lib");
-        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.ends_with(".potion"))
-            .collect();
+        let mut on_disk: Vec<String> = Vec::new();
+        let mut folders = vec![dir.clone()];
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "potion") {
+                    on_disk.push(path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
         on_disk.sort();
         let mut listed: Vec<String> = super::FILES.iter().map(|(n, _)| n.to_string()).collect();
         listed.sort();
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
+        // What is in a namespace is in the namespace's folder.
+        for (m, (file, _)) in super::modules().iter().zip(super::FILES) {
+            assert_eq!(m.name.replace('.', "/") + ".potion", *file);
+        }
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "Json", "SqlError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));

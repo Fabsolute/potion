@@ -159,9 +159,7 @@ fn pure_table_lists_the_portable_lib_functions() {
     use std::collections::BTreeMap;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut marked: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for entry in std::fs::read_dir(root.join("lib")).unwrap() {
-        let path = entry.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap();
+    for (_, text) in potion::builtin::FILES {
         let mut module = String::new();
         for line in text.lines().map(str::trim) {
             if let Some(rest) = line.strip_prefix("module ") {

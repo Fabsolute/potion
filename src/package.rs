@@ -309,7 +309,9 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
     std::fs::remove_dir_all(&work).map_err(io(&work))?;
     // The lib's own sources, next to the Erlang code made from them.
     for (file, text) in crate::builtin::FILES {
-        std::fs::write(src.join(file), text).map_err(io(&src))?;
+        let path = src.join(file);
+        std::fs::create_dir_all(path.parent().expect("in `src`")).map_err(io(&src))?;
+        std::fs::write(&path, text).map_err(io(&src))?;
     }
     for (module, text) in RUNTIME {
         // The run time's sources name their modules as the compiler does.

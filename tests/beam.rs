@@ -9162,13 +9162,9 @@ fn editor_check_accepts_every_example() {
         }
     }
     // The lib files, checked as the editor checks them.
-    for entry in std::fs::read_dir("lib").unwrap().flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "potion") {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).unwrap();
-        match potion::check_lib_file(&source) {
+    for (file, source) in potion::builtin::FILES {
+        let path = Path::new("lib").join(file);
+        match potion::check_lib_file(source) {
             Err(e) => failures.push(format!("{}: {}", path.display(), e.message)),
             // Its documentation is all above declarations.
             Ok(m) => failures.extend(
