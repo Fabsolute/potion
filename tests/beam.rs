@@ -14533,6 +14533,10 @@ fn fields_of_structs() {
     let source = "struct User(id: int,\n    height: Option<float>): Table;\nmodule Q { export function f(): int -> 0; }";
     let message = compile_error(&[("Q.potion", source), ("Table.potion", table)], &potion::Options::default());
     assert!(message.contains("field `height` of `User` does not fit `Table.schema`: type mismatch: expected `Kinds.Sql`, found `(#Option, #float)`"), "{message}");
+    // (Not as an entry of a keyword list, which `(#list, #string)` looks like.)
+    let source = "struct User(id: int, tags: list<string>): Table;\nmodule Q { export function f(): int -> 0; }";
+    let message = compile_error(&[("Q.potion", source), ("Table.potion", table)], &potion::Options::default());
+    assert!(message.contains("field `tags` of `User` does not fit `Table.schema`: type mismatch: expected `Kinds.Sql`, found `(#list, #string)`"), "{message}");
     let q = "\nmodule Q { export function f(): int -> 1; }";
     let errors = [
         ("interface I for T { function a(): list<string> -> [f in fields<T>(), x in [1] -> f.name]; }", "is the only source of its comprehension"),
