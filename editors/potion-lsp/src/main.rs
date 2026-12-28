@@ -8069,7 +8069,7 @@ mod tests {
     #[test]
     fn extern_structs() {
         // examples/elixir_structs: `export struct Day(...)` in elixir.potion,
-        // used bare in Schedule.potion and App.potion; `URI` kept to Links.potion.
+        // used bare in Schedule.potion and App.potion; `ExURI` kept to Links.potion.
         let dir = std::env::temp_dir().join(format!("potion-lsp-extern-structs-{}", std::process::id()));
         let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/elixir_structs/";
         for f in ["potion.toml", "src/elixir.potion", "src/Schedule.potion", "src/Links.potion", "src/App.potion"] {
@@ -8099,10 +8099,10 @@ mod tests {
         let (app, at) = file("App.potion");
         assert!(shown(&app, &at, "year,", 0).starts_with("```potion\nDay.year: int"));
         // a struct of another file, from its function's result
-        assert!(shown(&app, &at, "port,", 0).starts_with("```potion\nURI.port: int | #nil"));
+        assert!(shown(&app, &at, "port,", 0).starts_with("```potion\nExURI.port: int | #nil"));
         let (links, lt) = file("Links.potion");
-        assert!(shown(&links, &lt, "host)", 0).starts_with("```potion\nURI.host: string | #nil"));
-        assert!(shown(&links, &lt, "parse(text).host", 0).starts_with("```potion\nfunction parse(text: string): URI"));
+        assert!(shown(&links, &lt, "host)", 0).starts_with("```potion\nExURI.host: string | #nil"));
+        assert!(shown(&links, &lt, "parse(text).host", 0).starts_with("```potion\nfunction parse(text: string): ExURI"));
         // completion: fields only, the module's functions, the copy's fields, the names
         let complete = |path: &Path, text: &str, old: &str, new: &str| -> Vec<String> {
             let edited = text.replacen(old, new, 1);
@@ -8128,7 +8128,7 @@ mod tests {
         assert_eq!(complete(&links, &lt, "return URI.text(uri);", "return URI.@;"), ["parse", "text"]);
         assert_eq!(complete(&links, &lt, "uri = {...uri, port: 8443};", "uri = {...uri, port: 8443, @};"), ["host", "path", "scheme"]);
         let names = complete(&links, &lt, "return URI.text(uri);", "return @;");
-        assert!(names.contains(&"URI".to_string()) && names.contains(&"Day".to_string()), "{names:?}");
+        assert!(names.contains(&"ExURI".to_string()) && names.contains(&"Day".to_string()), "{names:?}");
         let names = complete(&elixir, &et, "export function add(", "export function add(date: D@, x: Day): Day;\n    export function add2(");
         assert!(names.contains(&"Day".to_string()) && names.contains(&"DateRange".to_string()), "{names:?}");
         std::fs::remove_dir_all(&dir).ok();

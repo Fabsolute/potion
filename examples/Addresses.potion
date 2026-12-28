@@ -1,0 +1,16 @@
+// Web addresses: `URI.encode` for a text that is a part of the path, and
+// `URI.encode_query` for names and values after the `?`.
+module Addresses {
+    export function link(text: string, page: int): string ->
+        "/search/${URI.encode(text)}?${URI.encode_query([("q", text), ("page", "${page}")])}";
+
+    /// The page a query asks for, the last one when it is given twice, or 1.
+    export function page(query: string): int {
+        const pairs = URI.decode_query(query) ?? [];
+        const pages = [(name, value) in pairs if (name == "page") -> value];
+        return Int.parse(List.last(pages) ?? "") ?? 1;
+    }
+
+    /// `("image/png", "text/html")`
+    export function types(): (string, string) -> (MIME.from_path("img/logo.png"), MIME.from_path("index.html"));
+}
