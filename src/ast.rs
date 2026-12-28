@@ -713,14 +713,23 @@ impl Type {
     }
 }
 
+impl Type {
+    /// The type written out, the same in every module: for what is compared
+    /// or kept, where the text of messages may name a tagged type.
+    pub fn text(&self) -> String {
+        let before = TAG_NAMES.with(|n| std::mem::replace(&mut n.borrow_mut().off, true));
+        let text = self.to_string();
+        TAG_NAMES.with(|n| n.borrow_mut().off = before);
+        text
+    }
+}
+
 /// The order of a union's members: by how they are written, with atoms
 /// after tuples as when they were written `:ok`, so that `Option<T>` reads
 /// `(#ok, T) | #none`. (The text itself settles any tie.) The names of
 /// tagged types do not count: which are known changes while compiling.
 fn union_order(t: &Type) -> (String, String) {
-    let before = TAG_NAMES.with(|n| std::mem::replace(&mut n.borrow_mut().off, true));
-    let text = t.to_string();
-    TAG_NAMES.with(|n| n.borrow_mut().off = before);
+    let text = t.text();
     (text.replace('#', ":"), text)
 }
 

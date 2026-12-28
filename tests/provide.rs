@@ -735,3 +735,18 @@ fn one_file_in_an_editor() {
     p.write("app/src/Other.potion", "use Kargo;\nprovide { Rates: Flat(1) }\n");
     assert!(potion::check_file(&file, text, &[]).is_err_and(|e| e.message.contains("a project has one `provide` block")));
 }
+
+/// A tagged type is shown by a name that depends on the module; what a value
+/// is provided by does not.
+#[test]
+fn provided_by_a_tagged_type() {
+    let files = [
+        ("src/Names.potion", "module Names { export type Table = atom<#table>; }\n"),
+        ("src/Box.potion", "struct Box<T>(n: int);\n"),
+        ("src/Use.potion", "module Use { export inline function f(b: Box<Names.Table> = provided): int -> b.n; }\n"),
+        ("src/Main.potion", "module Main {\n    type T = atom<#table>;\n    export function main(): int -> Use.f();\n}\n\nprovide {\n    Box<T>: Box<T>(7)\n}\n"),
+    ];
+    let p = Project::new("tagged", &files);
+    let (ok, _, err) = p.potion_in(".", &["check"]);
+    assert!(ok, "{err}");
+}

@@ -1765,7 +1765,7 @@ fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
                 Some(d) => tuple(&[format!("{{atom,{l},default}}"), FnGen::default().expr(d, &Env::new())]),
                 None => format!("{{atom,{l},none}}"),
             };
-            tuple(&[format!("{{atom,{l},{}}}", atom(&f.name)), default, binary_lit(l, &f.ty.to_string())])
+            tuple(&[format!("{{atom,{l},{}}}", atom(&f.name)), default, binary_lit(l, &f.ty.text())])
         })
         .collect();
     let state = tuple(&[vsn, list(fields)]);

@@ -2227,7 +2227,7 @@ pub fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
                         Type::Struct(n, _) => format!("s{n}"),
                         Type::Var(_) => "var".into(),
                         Type::List(_) => "list".into(),
-                        t => format!("{t}"),
+                        t => t.text(),
                     };
                     if shape(w) == shape(&g) {
                         unify(w, &g, out);

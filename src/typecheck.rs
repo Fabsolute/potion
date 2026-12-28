@@ -231,7 +231,7 @@ fn annotated_call(place: &Type) -> Option<Type> {
 /// How an entry of a struct's annotation table is found: the annotation
 /// function's result type and what it goes on, in full.
 fn annotation_tag(value: &Type, place: &Type) -> String {
-    format!("{value} @ {place}")
+    format!("{} @ {}", value.text(), place.text())
 }
 
 /// Two fields of a struct with one JSON key are an error, and so is a field
@@ -10423,7 +10423,7 @@ impl FnCtx<'_> {
                 if name == "Json.Json" && self.others.get("Json").is_some_and(|i| i.values().any(|s| s.lib)) {
                     return Ok(atom("json"));
                 }
-                let id = t.to_string();
+                let id = t.text();
                 if stack.contains(&id) {
                     return Ok(tuple(vec![atom("ref"), text(&id)]));
                 }
@@ -10445,7 +10445,7 @@ impl FnCtx<'_> {
                 if sig.lib && name == "Duration" {
                     return none("write its milliseconds, `d.to_ms()`, instead");
                 }
-                let id = t.to_string();
+                let id = t.text();
                 if stack.contains(&id) {
                     return Ok(tuple(vec![atom("ref"), text(&id)]));
                 }

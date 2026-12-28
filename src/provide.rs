@@ -230,8 +230,8 @@ struct Entry {
 /// its functions are named.
 fn key(ty: &Type, name: Option<&str>) -> String {
     match name {
-        Some(n) => format!("{ty} as {n}"),
-        None => ty.to_string(),
+        Some(n) => format!("{} as {n}", ty.text()),
+        None => ty.text(),
     }
 }
 
@@ -600,7 +600,7 @@ fn marked_entries(parts: &mut [Part], block: usize, asked: &BTreeMap<String, Typ
     let span = parts[block].module.span;
     let name = parts[block].module.name.clone();
     for (id, ty) in asked {
-        if to.entries.contains_key(id) || *id != ty.to_string() {
+        if to.entries.contains_key(id) || *id != ty.text() {
             continue;
         }
         let of = |t: &Type| marks.iter().filter(|m| m.ty == *t).collect::<Vec<_>>();
