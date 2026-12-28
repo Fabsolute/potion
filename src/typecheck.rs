@@ -12819,7 +12819,9 @@ fn literal_to_int64(e: &mut Expr) -> Result<bool> {
 fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     let span = e.span;
     // A keyword entry, `[port: 1]`: a tuple that starts where its key does.
-    let entry = matches!(&e.kind, ExprKind::Tuple(items) if items.first().is_some_and(|k| k.span == span));
+    // (With its value there too, it was copied in, as by `fields<T>()`: any
+    // tuple.)
+    let entry = matches!(&e.kind, ExprKind::Tuple(items) if matches!(items.as_slice(), [k, v] if k.span == span && v.span != span));
     coerce_value(expected, e, found).map_err(|err| if entry && err.span == span { keyword_error(expected, found, span).unwrap_or(err) } else { err })
 }
 

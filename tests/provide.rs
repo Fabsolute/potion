@@ -741,10 +741,9 @@ fn one_file_in_an_editor() {
 #[test]
 fn provided_by_a_tagged_type() {
     let files = [
-        ("src/Names.potion", "module Names { export type Table = atom<#table>; }\n"),
+        ("src/Names.potion", "module Names {\n    export type Table = atom<#table>;\n    export inline function f(b: Box<Table> = provided): int -> b.n;\n}\n"),
         ("src/Box.potion", "struct Box<T>(n: int);\n"),
-        ("src/Use.potion", "module Use { export inline function f(b: Box<Names.Table> = provided): int -> b.n; }\n"),
-        ("src/Main.potion", "module Main {\n    type T = atom<#table>;\n    export function main(): int -> Use.f();\n}\n\nprovide {\n    Box<T>: Box<T>(7)\n}\n"),
+        ("src/Main.potion", "module Main {\n    export function main(): int -> Names.f();\n}\n\nprovide {\n    Box<Names.Table>: Box<Names.Table>(7)\n}\n"),
     ];
     let p = Project::new("tagged", &files);
     let (ok, _, err) = p.potion_in(".", &["check"]);
