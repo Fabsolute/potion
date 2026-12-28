@@ -2174,6 +2174,19 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         })?;
         return members_anywhere(text, path, &r, &name, true, false);
     }
+    // `f.` in `[f in fields<T>() -> ...]`.
+    if let Some(target) = field_of(&r, k) {
+        let items = FIELD_PARTS.iter().map(|(label, doc)| CompletionItem {
+            label: label.to_string(),
+            kind: Some(if *label == "of" { CompletionItemKind::METHOD } else { CompletionItemKind::FIELD }),
+            detail: Some(field_part(label, &target)),
+            documentation: Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: doc.to_string() })),
+            insert_text: (*label == "of").then(|| "of($1)".to_string()),
+            insert_text_format: (*label == "of").then_some(InsertTextFormat::SNIPPET),
+            ..Default::default()
+        });
+        return Some(items.collect());
+    }
     // `App.PaymentsEu.Ledger.` (a supervisor's child), `user.address.`: the member's type.
     if let Some((st, Some(f))) = r.remote.get(&k) {
         // `App.Cart.` with `Cart(user_id: _)`: the entry's own functions.
@@ -4299,6 +4312,49 @@ fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Opt
     }
 }
 
+/// What a field of `fields<T>()` has, with its documentation.
+const FIELD_PARTS: [(&str, &str); 3] = [
+    ("name", "The field's name."),
+    ("type", "The type of this field of `T`. In `<...>` it is the type itself; elsewhere a value that says it: `#int`, `#string`, `(#Option, #string)`, `#Address`.\n\nEach struct that implements the interface is checked with its own fields."),
+    ("of", "The field's value in `value`, with the field's own type."),
+];
+
+/// `type: FieldType<T>`, as a declaration would say it.
+fn field_part(part: &str, target: &str) -> String {
+    match part {
+        "name" => "name: string".to_string(),
+        "type" => format!("type: FieldType<{target}>"),
+        _ => format!("of(value: {target}): the field's type"),
+    }
+}
+
+/// The `T` of `fields<T>()` when token `k` is a name that stands for one of
+/// its fields: `f` in `[f in fields<T>() -> f.name]`.
+fn field_of(r: &resolve::Resolved, k: usize) -> Option<String> {
+    let def = r.symbols[*r.refs.get(&k)?].def;
+    let text = |i: usize| r.tokens.get(i).map_or("", |t| t.text.as_str());
+    if (text(def + 1), text(def + 2), text(def + 3)) != ("in", "fields", "<") {
+        return None;
+    }
+    let rest = &r.tokens[def + 4..];
+    let close = rest.iter().position(|t| t.text == ">")?;
+    Some(rest[..close].iter().map(|t| t.text.as_str()).collect())
+}
+
+/// Hover on `f`, `f.name`, `f.type` or `f.of` of `[f in fields<T>() -> ...]`:
+/// the declaration to show, and its documentation.
+fn field_hover(r: &resolve::Resolved, k: usize) -> Option<(String, String)> {
+    if let Some(target) = field_of(r, k) {
+        return Some((format!("{}: Field<{target}>", r.tokens[k].text), format!("A field of `{target}`, the struct that implements the interface: `f.name`, `f.type` and `f.of(value)`.")));
+    }
+    if k < 2 || r.tokens[k - 1].text != "." {
+        return None;
+    }
+    let target = field_of(r, k - 2)?;
+    let (part, doc) = FIELD_PARTS.iter().find(|(p, _)| *p == r.tokens[k].text)?;
+    Some((field_part(part, &target), doc.to_string()))
+}
+
 const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). A project has one at the top of a file; a package's is for its own code, and for programs that provide nothing. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
 const PROVIDE_STRUCT_DOC: &str = "Marked `provide`: the value for its own type and for the interfaces it implements, where the program's `provide` block has no entry. All the marked ones together are a `list<I>`.";
 const PROVIDE_CHILD_DOC: &str = "Marked `provide`: this server is the value for its interfaces and for `server<...>`, where the program's `provide` block has no entry.";
@@ -4455,6 +4511,11 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
     if annotation_unique(&r.tokens, tok) {
         return Some(markdown(format!("unique: bool = false\n\n{UNIQUE_DOC}")));
     }
+    // `f`, `f.name`, `f.type` in `[f in fields<T>() -> ...]`.
+    if let Some(shown) = field_hover(&r, tok) {
+        let value = format!("```potion\n{}\n```\n\n{}", shown.0, shown.1);
+        return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
+    }
     // `annotations<Route, Fn<..., Request, Reply>>(c)` and
     // `annotations<string, Field, T>()`: the list the compiler gives.
     if r.tokens[tok].text == "annotations" && r.lib_calls.get(&tok).is_some_and(|(m, _)| m == "Core") {
@@ -4467,6 +4528,14 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
                 format!("annotations<{v}, {w}>(value: unknown): list<Annotated<{v}, {w}>>")
             };
             let value = format!("```potion\n{code}\n```{doc}");
+            return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
+        }
+    }
+    // `fields<T>()`: its fields are those of `T`.
+    if r.tokens[tok].text == "fields" && r.lib_calls.get(&tok).is_some_and(|(m, _)| m == "Core") {
+        if let Some([t]) = given.as_deref() {
+            let doc = remote_target(docs, path, text, line0, col).map(|(_, tt, tr, sym)| doc_comment(&tt, &tr, sym)).unwrap_or_default();
+            let value = format!("```potion\nfields<{t}>(): list<Field<{t}>>\n```{doc}");
             return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
         }
     }
@@ -8582,6 +8651,30 @@ mod tests {
         let (l, a) = (2, |n: usize| at(2, "args", n));
         assert!(r.symbol_at(l, a(0)).is_some());
         assert_eq!(r.symbol_at(l, a(0)), r.symbol_at(l, a(1)));
+    }
+
+    #[test]
+    fn fields_of_structs() {
+        let src = "interface Table for T {\n    function a(v: T): list<string> -> [f in fields<T>() -> Show.it<f.type>(f.name, f.type, f.of(v))];\n}\n";
+        assert!(diagnostics(src).is_empty(), "{:?}", diagnostics(src));
+        let line = src.lines().nth(1).unwrap();
+        let at = |needle: &str, off: usize| hover_text(src, 1, line.find(needle).unwrap() + off);
+        assert_eq!(at("[f in", 1).as_deref(), Some("f: Field<T>"));
+        assert_eq!(at("f.name", 0).as_deref(), Some("f: Field<T>"));
+        assert_eq!(at("f.name", 2).as_deref(), Some("name: string"));
+        assert_eq!(at("f.type>", 2).as_deref(), Some("type: FieldType<T>"));
+        assert_eq!(at("f.type,", 2).as_deref(), Some("type: FieldType<T>"));
+        assert_eq!(at("f.of", 2).as_deref(), Some("of(value: T): the field's type"));
+        assert_eq!(at("fields", 1).as_deref(), Some("fields<T>(): list<Field<T>>"));
+        // while typing `f.`
+        let src = "interface Table for T {\n    function a(): list<string> -> [f in fields<T>() -> f.];\n}\n";
+        let col = src.lines().nth(1).unwrap().find("f.]").unwrap() + 2;
+        let tdp = TextDocumentPositionParams {
+            text_document: lsp_types::TextDocumentIdentifier { uri: "file:///x/Table.potion".parse().unwrap() },
+            position: Position::new(1, col as u32),
+        };
+        let labels: Vec<String> = dot_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["name", "type", "of"]);
     }
 
     #[test]

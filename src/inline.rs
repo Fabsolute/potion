@@ -302,7 +302,7 @@ fn qualify(body: &mut [Stmt], module: &str) {
 /// Gives a copied body the position `at` of its call. The `after` arm of a
 /// `receive` finds its time by its position, so each copy gets one of its own
 /// (a column no source has).
-fn respan(body: &mut [Stmt], at: Span, receives: &mut usize) {
+pub(crate) fn respan(body: &mut [Stmt], at: Span, receives: &mut usize) {
     fn pattern(p: &mut Pattern, at: Span, after: Span) {
         match p {
             Pattern::After(s) => *s = after,

@@ -1301,8 +1301,22 @@ fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
             return Err(CompileError::new(format!("`{}`: a function of an interface has no constraints yet (`<{}: ...>`)", f.name, b.param), b.span));
         }
     }
+    for f in module.functions.iter().chain(&module.natives) {
+        crate::fields::check(&f.body, &decl.target)?;
+    }
     module.lints.clear();
     Ok(())
+}
+
+/// An error in the default body of `iface.name`, copied into the struct
+/// `module`: told at the struct's `: Money` (`span`), or at the field it is
+/// about.
+fn default_body_error(module: &str, fields: &Option<Vec<StructField>>, iface: &str, name: &str, e: &CompileError, span: Span) -> CompileError {
+    let me = module.rsplit('.').next().unwrap_or(module);
+    match crate::fields::field_at(fields, e.span) {
+        Some(f) => CompileError::new(format!("field `{}` of `{me}` does not fit `{iface}.{name}`: {}", f.name, e.message), f.span),
+        None => CompileError::new(format!("the default body of `{iface}.{name}` does not fit `{me}`: {}", e.message), span),
+    }
 }
 
 /// A struct's `: Money, Node`: checks that it writes each function of
@@ -1310,6 +1324,7 @@ fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
 /// bodies it does not write. Returns the names of the copies.
 fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, String, Span)>> {
     let mut copied = Vec::new();
+    let mut receives = 0;
     let mut seen: Vec<String> = Vec::new();
     for (t, span) in &module.implements {
         if let Type::Interface(n, _) = t {
@@ -1540,6 +1555,9 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                         }
                     }
                     in_stmts(&mut copy.body, &hidden_param(&info.target));
+                    // `fields<T>()`: the struct's fields, one by one.
+                    crate::fields::write(&mut copy.body, module, &info.target, &mut receives)
+                        .map_err(|e| default_body_error(&module.name, &module.fields, short, crate::arity::plain(name), &e, span))?;
                     // The struct's type parameters it uses come first, as a
                     // struct's own functions name them.
                     let mut used = Vec::new();
@@ -2049,8 +2067,8 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         LETS.with(|l| l.borrow_mut().clear());
         DB_READS.with(|r| r.borrow_mut().clear());
         let returns = ctx.stmts(&mut f.body, &mut scopes).map_err(|e| match copied.iter().find(|(n, _, _)| *n == f.name) {
-            // A default body copied in: told at the struct's `: Money`.
-            Some((n, iface, span)) => CompileError::new(format!("the default body of `{iface}.{n}` does not fit `{}`: {}", module.name.rsplit('.').next().unwrap_or(&module.name), e.message), *span),
+            // A default body copied in.
+            Some((n, iface, span)) => default_body_error(&module.name, &module.fields, iface, n, &e, *span),
             None => e,
         });
         // A test is told by its name.
@@ -2080,6 +2098,9 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
         ctx.lambda_reads_ok()?;
         drop(ctx);
+        if copied.iter().any(|(n, _, _)| *n == f.name) {
+            crate::fields::settle(&mut f.body);
+        }
         // Its whole `sql"..."` queries, against the schema.
         if let crate::sql::Schema::Given(known) = crate::sql::schema() {
             let params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
@@ -5557,6 +5578,9 @@ impl FnCtx<'_> {
             // The built-in functions (`native function` in lib/Core.potion), unless
             // the module has its own function of that name.
             ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && scopes.lookup(name).is_none() && crate::builtin::native_function(name).is_some() => {
+                if name == "fields" {
+                    return Err(CompileError::new("`fields<T>()` works in a default body of an interface, where `T` is the struct that implements it: `interface Table for T { function columns(): list<string> -> [f in fields<T>() -> f.name]; }`", span));
+                }
                 if self.pure {
                     return Err(CompileError::new(format!("`{name}` can never be used in a pure function: it has side effects"), span));
                 }

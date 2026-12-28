@@ -107,7 +107,7 @@ pub const NATIVE_TYPES: [(&str, usize); 21] = [
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 10] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink", "annotations"];
+pub const NATIVE_FUNCTIONS: [&str; 11] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink", "annotations", "fields"];
 
 /// A module constant's name: `READ`, `MAX_SIZE`, `HTTP2`.
 pub fn const_name(name: &str) -> bool {
@@ -1005,22 +1005,70 @@ fn has_qualified_name(t: &Type) -> bool {
     found.get()
 }
 
+/// The types written in a statement itself, not in its expressions.
+pub(crate) fn statement_types(s: &mut Stmt, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
+    let span = s.span();
+    match s {
+        Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
+        Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } | Stmt::While { pattern: Some(pattern), .. } | Stmt::Assert { pattern: Some(pattern), .. } => {
+            for t in pattern.types_mut() {
+                fix(t, span)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The types written in an expression itself, not in the parts of it.
+pub(crate) fn own_types(e: &mut Expr, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
+    let span = e.span;
+    match &mut e.kind {
+        ExprKind::Cast(t, _) | ExprKind::Typed(_, t) => fix(t, span)?,
+        ExprKind::TypeArgs(_, ts) => {
+            for t in ts.iter_mut() {
+                fix(t, span)?;
+            }
+        }
+        ExprKind::SpawnBlock(Some(t), _, _) => fix(t, span)?,
+        ExprKind::Lambda(l) => {
+            for (_, t, pspan) in l.params.iter_mut() {
+                if let Some(t) = t {
+                    fix(t, *pspan)?;
+                }
+            }
+            if let Some(t) = &mut l.ret {
+                fix(t, span)?;
+            }
+        }
+        ExprKind::Match(_, arms) => {
+            for arm in arms.iter_mut() {
+                let span = arm.span;
+                for t in arm.pattern.types_mut() {
+                    fix(t, span)?;
+                }
+            }
+        }
+        ExprKind::For(f) => {
+            for s in f.sources.iter_mut() {
+                let span = s.span;
+                for t in s.pattern.types_mut() {
+                    fix(t, span)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Calls `f` on every type written in the module's functions and extern
 /// declarations (not its `type` declarations), with the type parameters in
 /// scope.
 pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[String]) -> Result<()>) -> Result<()> {
     fn stmts(body: &mut [Stmt], fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
         for s in body.iter_mut() {
-            let span = s.span();
-            match s {
-                Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
-                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } | Stmt::While { pattern: Some(pattern), .. } | Stmt::Assert { pattern: Some(pattern), .. } => {
-                    for t in pattern.types_mut() {
-                        fix(t, span)?;
-                    }
-                }
-                _ => {}
-            }
+            statement_types(s, fix)?;
             for e in s.exprs_mut() {
                 expr(e, fix)?;
             }
@@ -1031,43 +1079,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         Ok(())
     }
     fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
-        let span = e.span;
-        match &mut e.kind {
-            ExprKind::Cast(t, _) | ExprKind::Typed(_, t) => fix(t, span)?,
-            ExprKind::TypeArgs(_, ts) => {
-                for t in ts.iter_mut() {
-                    fix(t, span)?;
-                }
-            }
-            ExprKind::SpawnBlock(Some(t), _, _) => fix(t, span)?,
-            ExprKind::Lambda(l) => {
-                for (_, t, pspan) in l.params.iter_mut() {
-                    if let Some(t) = t {
-                        fix(t, *pspan)?;
-                    }
-                }
-                if let Some(t) = &mut l.ret {
-                    fix(t, span)?;
-                }
-            }
-            ExprKind::Match(_, arms) => {
-                for arm in arms.iter_mut() {
-                    let span = arm.span;
-                    for t in arm.pattern.types_mut() {
-                        fix(t, span)?;
-                    }
-                }
-            }
-            ExprKind::For(f) => {
-                for s in f.sources.iter_mut() {
-                    let span = s.span;
-                    for t in s.pattern.types_mut() {
-                        fix(t, span)?;
-                    }
-                }
-            }
-            _ => {}
-        }
+        own_types(e, fix)?;
         for c in e.children_mut() {
             expr(c, fix)?;
         }
@@ -1209,6 +1221,9 @@ struct Parser {
     allow_bounds: bool,
     /// Whether a type parameter may stand for any number of types (`...A`).
     allow_many: bool,
+    /// The names that stand for a field here (`[f in fields<T>() -> ...]`):
+    /// `f.type` is a type.
+    field_names: Vec<String>,
     /// The `<T: number>` parameters of the function being read: `(T) x` casts.
     numbers: Vec<String>,
     required: bool,
@@ -1272,7 +1287,7 @@ impl Parser {
                 d
             })
             .collect();
-        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -3917,6 +3932,11 @@ impl Parser {
         // Another module's type: `Shop.Price`, `System.Money.Amount`.
         while *self.peek() == Tok::Dot {
             self.advance();
+            // `f.type` in `[f in fields<T>() -> ...]`.
+            if self.field_names.contains(&name) && self.word("type") {
+                self.advance();
+                return Ok(crate::fields::hole(&name));
+            }
             name.push('.');
             name.push_str(&self.ident().map_err(|_| self.unexpected("a type name after `.`"))?.0);
         }
@@ -5522,6 +5542,9 @@ impl Parser {
             let from = if head { self.expr()? } else { self.expr_before_arrow()? };
             let to = if self.eat(&Tok::DotDot) { Some(if head { self.expr()? } else { self.expr_before_arrow()? }) } else { None };
             sources.push(ForSource { pattern, from, to, span: sspan });
+            if !head {
+                self.field_names.extend(crate::fields::names(&sources[sources.len() - 1..]));
+            }
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -5557,6 +5580,7 @@ impl Parser {
     fn comprehension(&mut self) -> Result<Expr> {
         let span = self.span();
         let list = self.advance().tok == Tok::LBracket;
+        let outer = self.field_names.len();
         let (sources, filter) = self.for_sources(false)?;
         let example = if list { "`[x in xs -> x * 2]`" } else { "`{(k, v) in m -> [k]: v * 2}`" };
         self.expect(Tok::Arrow).map_err(|_| self.unexpected(&format!("`->` and what the comprehension makes: {example}")))?;
@@ -5571,6 +5595,7 @@ impl Parser {
             self.expect(Tok::RBrace).map_err(|_| self.unexpected("`}` after what the comprehension makes"))?;
             ForBody::Map(k, value)
         };
+        self.field_names.truncate(outer);
         Ok(Expr::new(ExprKind::For(Box::new(For { label: None, binding: Binding::Pattern, sources, filter, body })), span))
     }
 

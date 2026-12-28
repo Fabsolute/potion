@@ -13,6 +13,7 @@ pub mod doc;
 pub mod dotenv;
 pub mod error;
 pub mod externs;
+pub mod fields;
 pub mod foreign;
 pub mod html;
 pub mod inline;
