@@ -4487,7 +4487,7 @@ fn in_written_order(e: &Expr) -> Option<Expr> {
     let mut taken: Vec<(String, Expr)> = Vec::new();
     let mut take = |v: &mut Expr| {
         if !effect_free(v) {
-            let tmp = format!("arg@{}@{}", v.span.line, v.span.col);
+            let tmp = crate::ast::taken_argument(v.span, taken.len());
             let value = std::mem::replace(v, Expr::new(ExprKind::Var(tmp.clone()), v.span));
             taken.push((tmp, value));
         }
@@ -9159,6 +9159,7 @@ impl FnCtx<'_> {
                 }
             }
             let mut goes_on = true;
+            let always = arm.takes_argument().is_some();
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {
                     let test = compares_atom(g).then(|| g.clone());
@@ -9179,7 +9180,7 @@ impl FnCtx<'_> {
                         goes_on = false;
                     }
                     ArmBody::Expr(body) => {
-                        let before = self.try_ok.replace(false);
+                        let before = self.try_ok.replace(always && self.try_ok.get());
                         let t = self.expr(body, scopes);
                         self.try_ok.set(before);
                         arm_types.push((i, t?));
