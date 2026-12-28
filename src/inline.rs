@@ -134,9 +134,10 @@ impl Expander<'_> {
         if let Some(at) = self.stack.iter().position(|k| k == key) {
             let through: Vec<String> = self.stack[at + 1..].iter().map(|k| format!("`{}`", k.1)).collect();
             let how = if through.is_empty() { String::new() } else { format!(" (through {})", through.join(", ")) };
+            let instead = if f.params.iter().any(Param::takes_rest) { "take a list in place of the `...`" } else { "remove `inline`" };
             return Err(CompileError::new(
                 format!(
-                    "inline function `{}` calls itself{how}: its body is copied into every call, so it cannot be recursive; remove `inline`",
+                    "inline function `{}` calls itself{how}: its body is copied into every call, so it cannot be recursive; {instead}",
                     f.name
                 ),
                 f.span,
@@ -190,6 +191,18 @@ impl Expander<'_> {
             return Ok(());
         }
         let mut body = self.body(&key)?;
+        // `...args: A`: the body for the number of arguments this call has.
+        // In the body of another such function that number may not be known
+        // yet: its calls are expanded in each copy of it.
+        // (Not always the last: hidden parameters of constraints follow it.)
+        let rest = self.inline[&key].1.params.iter().position(Param::takes_rest);
+        if let Some(at) = rest {
+            if let Some(Expr { kind: ExprKind::Tuple(given), .. }) = e.children().get(at) {
+                if given.iter().any(is_spread) {
+                    return Ok(());
+                }
+            }
+        }
         if key.0 != module {
             qualify(&mut body, &key.0);
         }
@@ -215,10 +228,25 @@ impl Expander<'_> {
             f.params.iter_mut().zip(params).for_each(|(p, t)| p.ty = t);
             f.ret = ret;
         }
-        let args = match &mut e.kind {
+        let mut args = match &mut e.kind {
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => std::mem::take(args),
             _ => unreachable!(),
         };
+        if let Some(at) = rest {
+            let ExprKind::Tuple(given) = args.remove(at).kind else { unreachable!("made by the type checker") };
+            let all = f.params.remove(at);
+            let mut own = Vec::new();
+            for (i, a) in given.iter().enumerate() {
+                let name = format!("{}@{}", all.name, i + 1);
+                let mut value = Expr::new(ExprKind::Var(name.clone()), e.span);
+                value.ty = a.ty.clone();
+                own.push(value);
+                f.params.insert(at + i, Param { name, ty: a.ty.clone().unwrap_or_else(Type::unknown), ..all.clone() });
+            }
+            args.splice(at..at, given);
+            pass_on(&mut body, &own);
+            self.stmts(&mut body, module)?;
+        }
         let lambda = Lambda {
             params: f.params.iter().map(|p| (p.name.clone(), Some(p.ty.clone()), p.span)).collect(),
             ret: Some(f.ret.clone()),
@@ -230,6 +258,29 @@ impl Expander<'_> {
         fun.ty = Some(fn_type);
         e.kind = ExprKind::Apply(Box::new(fun), args);
         Ok(())
+    }
+}
+
+/// `...args` as an argument.
+fn is_spread(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::NamedArg(n, _) if n == SPREAD)
+}
+
+/// Puts `values` in place of every `...args` in the body of a function with
+/// that parameter (it has one, and is used only so).
+fn pass_on(body: &mut [Stmt], values: &[Expr]) {
+    fn expr(e: &mut Expr, values: &[Expr]) {
+        if let ExprKind::Apply(_, args) | ExprKind::Tuple(args) = &mut e.kind {
+            if args.iter().any(is_spread) {
+                *args = std::mem::take(args).into_iter().flat_map(|a| if is_spread(&a) { values.to_vec() } else { vec![a] }).collect();
+            }
+        }
+        e.children_mut().into_iter().for_each(|c| expr(c, values));
+        e.blocks_mut().into_iter().for_each(|b| pass_on(b, values));
+    }
+    for s in body.iter_mut() {
+        s.exprs_mut().into_iter().for_each(|e| expr(e, values));
+        s.blocks_mut().into_iter().for_each(|b| pass_on(b, values));
     }
 }
 

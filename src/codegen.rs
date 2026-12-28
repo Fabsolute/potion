@@ -416,6 +416,11 @@ pub fn native_entries(module: &Module) -> HashSet<String> {
     entries
 }
 
+/// Whether a function type of parameters `ps` has any number of them.
+fn any_number(ps: &[Type]) -> bool {
+    ps.iter().any(|p| *p == Type::Rest || matches!(p, Type::Var(n) if many(n)))
+}
+
 fn stmt_calls(s: &Stmt, out: &mut Vec<String>) {
     s.exprs().into_iter().for_each(|e| expr_calls(e, out));
     s.blocks().into_iter().flatten().for_each(|s| stmt_calls(s, out));
@@ -507,7 +512,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
         // `Fn<..., Request, Reply>`: any number of parameters.
-        Type::Fn(ps, ret) if ps.contains(&Type::Rest) => format!("{{type,{l},'fun',[{{type,{l},any}},{}]}}", type_spec(l, ret)),
+        Type::Fn(ps, ret) if any_number(ps) => format!("{{type,{l},'fun',[{{type,{l},any}},{}]}}", type_spec(l, ret)),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
@@ -946,7 +951,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
-        Type::Fn(ps, _) if ps.contains(&Type::Rest) => bif("is_function"),
+        Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         Type::Rest => format!("{{atom,{l},true}}"),
         // Types are erased: a type parameter's values are not checked.
@@ -1029,7 +1034,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),
-        Type::Fn(ps, _) if ps.contains(&Type::Rest) => bif("is_function"),
+        Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Rest => format!("{{atom,{l},true}}"),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),

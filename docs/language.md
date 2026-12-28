@@ -2503,11 +2503,10 @@ module Lambdas {
   parameters, return types, `let`, lists, maps, tuples, unions
   (`Fn<int, int> | #none`) and generics (`function map<T, U>(xs: list<T>,
   f: Fn<T, U>): list<U>`).
-- `Fn` takes at most three parameters. A longer function type is written
-  with an arrow, and is best given a name of its own:
-  `type Handler = (int, string, bool, float) -> int;`. The arrow form is
-  the same type as `Fn` (`(int) -> int` is `Fn<int, int>`) and always has its
-  parentheses. As a member of a union it is grouped, `((int) -> int) |
+- `Fn` takes any number of parameters. A long function type is best given a
+  name of its own: `type Handler = Fn<int, string, bool, float, int>;`. A
+  function type can also be written with an arrow, `(int, string) -> bool`:
+  the same type as `Fn<int, string, bool>`, always with parentheses. As a member of a union it is grouped, `((int) -> int) |
   #none`, and so it is after the `:` of a function's or a lambda's result
   and of a pattern (`g: ((int) -> int) -> g(1)`), where an `->` starts the
   body.
@@ -2588,7 +2587,7 @@ module With {
   function with the struct given is `counter.add`, see
   [structs](#structs).)
 - `f` is a named function, of this module or another one, or any value that
-  is a function. `with` gives one, two or three parameters, and all of them:
+  is a function. `with` gives all the parameters after the first, any number:
   to leave out another one than the first, write a lambda. They have no
   names there (`with(by: 15)` is an error).
 - The values are computed once, where `with` stands.
@@ -2599,6 +2598,54 @@ module With {
   where the result is used, as in `List.map(xss, List.take.with(2))`.
 - A struct that has a function of its own called `with` keeps it.
 - Not in pure functions yet.
+
+### Any number of arguments
+
+```potion
+module Calls {
+    export inline function logged<...A, R>(name: string, f: Fn<...A, R>, ...args: A): R {
+        IO.println("calling ${name}");
+        return f(...args);
+    }
+
+    // Work for later: what it needs is given now.
+    inline function job<...A>(f: Fn<...A, void>, ...args: A): Fn<void> -> () -> f(...args);
+
+    function mail(to: string, copies: int): void { IO.println("${to}: ${copies}"); }
+    function clean(): void { IO.println("clean"); }
+    function area(w: float, h: float): float -> w * h;
+
+    export function demo(): float {
+        const jobs = [job(mail, "ada", 3), job(clean)];    // list<Fn<void>>
+        for (const run in jobs) {
+            run();
+        }
+        return logged("area", area, 2.0, 3.5);    // 7.0
+    }
+}
+```
+
+- `...A` is a type parameter that stands for any number of types, also none.
+  A function or a `type` has at most one. It is used among the parameters of
+  a function type, `Fn<...A, R>` or `(int, ...A) -> R`, and nowhere else.
+- `...args: A`, the last parameter, takes the arguments of a call from there
+  on. In the body it can only be passed on, as `...args`: to a function value
+  that takes `...A`, or to another function with such a parameter, also after
+  other arguments (`f(1, ...args)`).
+- Each argument is checked against the parameter it is for: `logged("area", area, 2.0)`
+  is an error, and so is `logged("area", area, 2.0, "a")`.
+- A function with `...args` must be `inline`, with
+  [its rules](#inline-functions): each call becomes the body with that many
+  arguments, so nothing is packed into a list and it is as fast as writing
+  the call by hand. It cannot call itself (take a list for that), Erlang and
+  Elixir cannot call it, and an interface's function cannot be one.
+- It is the only function of its name, has one body (no clauses) and no
+  parameters with a default; its type arguments always come from the call.
+- A function without `...args` may use `...A` in its types and need not be
+  `inline`: `function same<...A, R>(f: Fn<...A, R>): Fn<...A, R> -> f;`.
+- A `type` may have one too: `type Task<...In> = Fn<...In, void>;` makes
+  `Task<string, int>` a `Fn<string, int, void>`. That is how `Fn` itself is
+  declared: `type Fn<...In, Out> = (...In) -> Out;`.
 
 ### Function types with `...`
 
@@ -2628,8 +2675,7 @@ extern module erlang {
 
 - `...` among a function type's parameters stands for any number of
   parameters of any type, also none: `Fn<..., string, int>`,
-  `Fn<Request, ..., Reply>`, `Fn<..., unknown>`. A type has at most one, and
-  it counts as one of the three parameters of `Fn`.
+  `Fn<Request, ..., Reply>`, `Fn<..., unknown>`. A type has at most one.
 - A function whose other parameters take those types and whose result fits
   converts to it: `Fn<string, int>` and `Fn<int, string, int>` are both
   `Fn<..., string, int>`. Where the result is `unknown`, any result fits,

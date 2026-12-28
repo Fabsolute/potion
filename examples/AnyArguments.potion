@@ -1,0 +1,49 @@
+// `...A`: any number of types. `...args: A`: any number of arguments, each
+// checked against the function they are for.
+module AnyArguments {
+    // Such a function is `inline`: each call is compiled for the number of
+    // arguments it has. `logged(area, 2.0, 3.5)` calls `area(2.0, 3.5)`.
+    export inline function logged<...A, R>(name: string, f: Fn<...A, R>, ...args: A): R {
+        IO.println("calling ${name}");
+        return f(...args);
+    }
+
+    // Work for later: what it needs is given now.
+    export inline function job<...A>(f: Fn<...A, void>, ...args: A): Fn<void> -> () -> f(...args);
+
+    // It can pass its arguments on, with others before them.
+    inline function first_two<...A, R>(f: Fn<int, int, ...A, R>, ...args: A): R -> logged("f", f, 1, 2, ...args);
+
+    // A `type` with any number of types.
+    type Task<...In> = Fn<...In, void>;
+
+    function area(w: float, h: float): float -> w * h;
+    function text(a: int, b: int, c: string, d: bool, e: int): string -> "${a} ${b} ${c} ${d} ${e}";
+    function mail(to: string, copies: int): void {
+        IO.println("${to}: ${copies}");
+    }
+    function clean(): void {
+        IO.println("clean");
+    }
+    function send_one(task: Task<string, int>): void {
+        task("grace", 1);
+    }
+
+    export function areas(): float -> logged("area", area, 2.0, 3.5);        // 7.0
+
+    export function texts(): string -> first_two(text, "x", true, 5);        // "1 2 x true 5"
+
+    export function given(): string {
+        const f = text.with(2, "y", false, 9);    // `with` takes any number too
+        return f(1);                              // "1 2 y false 9"
+    }
+
+    export function jobs(): int {
+        const jobs = [job(mail, "ada", 3), job(clean)];    // a `list<Fn<void>>`
+        for (const run in jobs) {
+            run();
+        }
+        send_one(mail);
+        return List.length(jobs);
+    }
+}

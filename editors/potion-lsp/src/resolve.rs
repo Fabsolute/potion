@@ -854,7 +854,7 @@ fn define_type_params(
             ">" => depth -= 1,
             _ => {}
         }
-        if depth == 0 && is_ident(&tokens[k]) && matches!(tokens[k - 1].text.as_str(), "<" | ",") {
+        if depth == 0 && is_ident(&tokens[k]) && matches!(tokens[if tokens[k - 1].text == "..." { k - 2 } else { k - 1 }].text.as_str(), "<" | ",") {
             let id = symbols.len();
             symbols.push(Symbol { name: tokens[k].text.clone(), kind: SymKind::Type, def: k });
             refs.insert(k, id);
@@ -887,13 +887,14 @@ pub fn matching_close(tokens: &[Token], open: usize) -> usize {
 }
 
 /// How many type arguments a declaration whose `<` (if any) is at `at`
-/// takes: (fewest, most); a default makes an argument optional.
+/// takes: (fewest, most); a default makes an argument optional, and `...A`
+/// is any number of them.
 fn declared_arity(tokens: &[Token], at: usize) -> (usize, usize) {
     let txt = |k: usize| tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
     if txt(at) != "<" {
         return (0, 0);
     }
-    let (mut most, mut defaults) = (1usize, 0usize);
+    let (mut most, mut defaults, mut many) = (1usize, 0usize, false);
     let mut d = 0i32;
     let mut k = at + 1;
     while k < tokens.len() {
@@ -905,10 +906,15 @@ fn declared_arity(tokens: &[Token], at: usize) -> (usize, usize) {
             ">>" => d -= 2,
             "," if d == 0 => most += 1,
             "=" if d == 0 => defaults += 1,
+            "..." if d == 0 => many = true,
             ";" | "{" => break,
             _ => {}
         }
         k += 1;
+    }
+    // `<...In, Out>`: one or more.
+    if many {
+        return (most - 1, usize::MAX);
     }
     (most - defaults.min(most), most)
 }
