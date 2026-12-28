@@ -3,4 +3,9 @@
 ///
 ///     @annotation<Field>
 ///     export function name(text: string): string -> text;
+///
+/// In `[f in fields<T>() -> ...]` (see `fields`), `f` stands for a field
+/// while the program is compiled, and also has `f.type`, its type, and
+/// `f.of(value)`, its value. They are not fields of this struct: they have
+/// another type for each field, and nothing of `f` is left in the program.
 struct Field(name: string);
