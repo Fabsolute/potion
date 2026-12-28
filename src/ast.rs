@@ -902,6 +902,9 @@ pub struct TestBlock {
 /// Say(text: string): Json.Tagged<#say>;`).
 pub const JSON_TAGGED: &str = "Json.Tagged";
 
+/// The interface of the structs that `html"..."` writes with their `render`.
+pub const HTML_RENDERABLE: &str = "Html.Renderable";
+
 /// What an `interface` declares besides its functions.
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {

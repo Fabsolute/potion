@@ -4791,7 +4791,7 @@ module LibTour {
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
-| `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped (see [HTML](html.md)) |
+| `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped; the interface `Html.Renderable` (see [HTML](html.md)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
 | `Option` | `unwrap_or(o, default)` (as a function value; otherwise `o ?? default`), `map(o, f)` |
@@ -5301,7 +5301,8 @@ string, b: string): float;`, `type geometry;`.
 `html` is a sigil as well. Its tags are checked when the program is built,
 and each `${...}` is escaped for the place it is in (text, an attribute, a
 URL). `html"""..."""` may have `"` in it. `Html.to_string(page)` gives the
-text. See [HTML](html.md).
+text. A struct that is a `Html.Renderable` is written by its `render`. See
+[HTML](html.md).
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

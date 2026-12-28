@@ -56,12 +56,12 @@ sends pages (`Http.html(page)`) and reads forms.
 | `string`, a number, `bool`, an atom | its text, with `<`, `>`, `&`, `"` and `'` escaped |
 | `Html` | its HTML |
 | `list<Html>` | its parts, one after the other (a `#none` among them writes nothing) |
+| a struct that is a [`Html.Renderable`](#structs-that-render-themselves), or a list of them | what its `render` gives |
 | `#none` | nothing |
 
 A union of these works too, so `c ? html"..." : #none` and a `match` with a
 `#none` arm leave a part out. An `Option` is taken apart first (`${name ??
-""}`), and a struct has a function that gives its `Html`. Another type is an
-error:
+""}`). Another type is an error:
 
 ```potion
 // error: write each element as `Html`
@@ -74,6 +74,36 @@ module Tags {
 
 In a `<title>` or a `<textarea>` there is only text, so a `Html` cannot go
 there.
+
+## Structs that render themselves
+
+```potion
+struct Euro(cents: int): Html.Renderable {
+    export function render(e: Euro): Html -> html"<b>${e.cents}</b> cents";
+}
+
+struct Offer(name: string, price: Euro): Html.Renderable {
+    export function render(o: Offer): Html -> html"<li>${o.name}: ${o.price}</li>";
+}
+
+module Offers {
+    export function list(offers: list<Offer>): Html -> html"<ul>${offers}</ul>";
+    export function price(cents: int): Html -> html"<p>${cents == 0 ? "free" : Euro(cents)}</p>";
+    export function row(parts: list<Html.Renderable>): Html -> html"<div>${parts}</div>";
+}
+```
+
+- `Html.Renderable` is an [interface](language.md#interfaces) with one
+  function, `render(value: T): Html`. Between tags, `${euro}` is
+  `${euro.render()}`.
+- So it is in a list and in a union: `${offers}` writes each offer, and
+  `cents == 0 ? "free" : Euro(cents)` writes the text or the `Euro`.
+- `render` runs when the `html"..."` around it is made.
+- Different structs go in one list as a `list<Html.Renderable>`. A function
+  for any of them takes a `<T: Html.Renderable>`.
+- An attribute, a `<title>` and a `<textarea>` hold only text, so there a
+  struct's fields are put in (`title="${euro.cents}"`).
+- To send one alone, call it: `Html.to_string(euro.render())`.
 
 ## Values in attributes
 

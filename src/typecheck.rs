@@ -3403,6 +3403,71 @@ fn number_var(t: &Type) -> Option<String> {
     }
 }
 
+/// Whether `html"..."` writes a `t` by calling its `render`: a struct (or a
+/// server) that is a `Html.Renderable`, that interface, or a `T` of it.
+fn renderable(t: &Type) -> bool {
+    let wanted = crate::ast::HTML_RENDERABLE;
+    match t {
+        Type::Struct(s, args) => implemented(s, args, wanted).is_some(),
+        Type::Server(st) => renderable(st),
+        Type::Interface(i, _) => i == wanted,
+        Type::Var(v) => bound_of(v).is_some_and(|b| b.interfaces.iter().any(renderable)),
+        _ => false,
+    }
+}
+
+/// [`renderable`], or a list or a union with one in it.
+fn has_renderable(t: &Type) -> bool {
+    renderable(t) || match t {
+        Type::List(elem) => has_renderable(elem),
+        Type::Union(ms) => ms.iter().any(has_renderable),
+        _ => false,
+    }
+}
+
+/// Variable `name`, a `t`, with `render()` called on what is [`renderable`]:
+/// `x.render()`, `[y in x -> y.render()]`, `match (x) { #none -> #none, y -> y.render() }`.
+fn render_expr(name: &str, t: &Type, span: Span) -> Expr {
+    let var = |n: &str| Expr::new(ExprKind::Var(n.to_string()), span);
+    if renderable(t) {
+        return Expr::new(ExprKind::MethodCall(Box::new(var(name)), "render".into(), Vec::new()), span);
+    }
+    match t {
+        Type::List(elem) if has_renderable(elem) => {
+            let item = fresh("item");
+            Expr::new(
+                ExprKind::For(Box::new(For {
+                    label: None,
+                    binding: Binding::Pattern,
+                    sources: vec![ForSource { pattern: Pattern::Name(item.clone(), span), from: var(name), to: None, span }],
+                    filter: None,
+                    body: ForBody::List(render_expr(&item, elem, span)),
+                })),
+                span,
+            )
+        }
+        Type::Union(ms) if has_renderable(t) => {
+            // The one that no pattern can name goes last: the rest.
+            let mut ms = ms.clone();
+            ms.sort_by_key(|m| matches!(m, Type::Interface(..) | Type::Var(_) | Type::Server(_)) || *m == crate::html::html_type());
+            let last = ms.len() - 1;
+            let arms = ms
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let case = fresh("case");
+                    let body = ArmBody::Expr(render_expr(&case, m, span));
+                    let bound = Pattern::Name(case, span);
+                    let pattern = if i == last { bound } else { Pattern::Typed(Box::new(bound), m.clone(), span) };
+                    MatchArm { pattern, assignable: false, guard: None, body, span }
+                })
+                .collect();
+            Expr::new(ExprKind::Match(Box::new(var(name)), arms), span)
+        }
+        _ => var(name),
+    }
+}
+
 /// The functions of interface `i` (not its [`INTERFACE`] entry).
 fn iface_functions<'a>(i: &str, others: &'a Interfaces) -> Vec<(&'a String, &'a Sig)> {
     let mut out: Vec<(&String, &Sig)> = others.get(i).into_iter().flatten().filter(|(k, s)| !k.starts_with(' ') && s.arities.is_empty()).collect();
@@ -5345,7 +5410,10 @@ impl FnCtx<'_> {
                             continue;
                         }
                         let place = place.as_ref().expect("checked");
-                        let t = self.expr(value, scopes)?;
+                        let mut t = self.expr(value, scopes)?;
+                        if *place == crate::html::Place::Text && has_renderable(&t) {
+                            t = self.render(value, &t, scopes)?;
+                        }
                         crate::html::writable(&t, place, value.span)?;
                         let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
                         if *place == crate::html::Place::Text && t.members().iter().all(content) {
@@ -7713,6 +7781,30 @@ impl FnCtx<'_> {
         // function's name).
         e.kind = if *s == self.module { ExprKind::Call(f, all) } else { ExprKind::RemoteCall(s.clone(), f, all) };
         e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
+    /// `${euro}` in `html"..."`, where `value` (checked, a `t`) is or holds a
+    /// `Html.Renderable`: the same with `euro.render()` for it.
+    fn render(&self, value: &mut Expr, t: &Type, scopes: &Scopes) -> Result<Type> {
+        // The checked value stands in as a variable while the rest is checked.
+        let tmp = fresh("shown");
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(tmp.clone(), t.clone())]));
+        let mut rendered = render_expr(&tmp, t, value.span);
+        let ty = self.expr(&mut rendered, &inner)?;
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        let mut checked = Some(std::mem::replace(value, Expr::new(ExprKind::Bool(true), value.span)));
+        put(&mut rendered, &tmp, &mut checked);
+        *value = rendered;
         Ok(ty)
     }
 

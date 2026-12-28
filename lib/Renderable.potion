@@ -1,0 +1,16 @@
+namespace Html;
+
+/// A struct that can stand in a page: `html"..."` calls its `render`.
+///
+///     struct Euro(cents: int): Html.Renderable {
+///         export function render(e: Euro): Html -> html"<b>${e.cents}</b> cents";
+///     }
+///
+///     html"<p>${Euro(5)}</p>"     // <p><b>5</b> cents</p>
+///
+/// Also in a list (`${[Euro(5), Euro(7)]}`), and as one case of several
+/// (`${sold_out ? #none : Euro(5)}`).
+interface Renderable for T {
+    /// The value as HTML.
+    function render(value: T): Html;
+}

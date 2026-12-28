@@ -1,0 +1,36 @@
+// `Html.Renderable`: a struct that stands in a page by itself. `html"..."`
+// calls its `render`.
+struct Euro(cents: int): Html.Renderable {
+    export function render(e: Euro): Html -> html"<b>${e.cents / 100}.${e.cents % 100}</b> EUR";
+}
+
+struct Badge(text: string, kind: #new | #sale = #new): Html.Renderable {
+    export function render(b: Badge): Html -> html"""<i class="badge ${b.kind}">${b.text}</i>""";
+}
+
+// One may have others in it.
+struct Offer(name: string, price: Euro, badges: list<Badge> = []): Html.Renderable {
+    export function render(o: Offer): Html -> html"<li>${o.name} ${o.price}${o.badges}</li>";
+}
+
+module Offers {
+    export function list(offers: list<Offer>): Html -> html"<ul>${offers}</ul>";
+
+    // One case of several.
+    export function price(cents: int): Html -> html"<p>${cents == 0 ? "free" : Euro(cents)}</p>";
+
+    // Different structs, in one list.
+    export function row(parts: list<Html.Renderable>): Html -> html"<div>${parts}</div>";
+
+    // Any struct that is one.
+    export function boxed<T: Html.Renderable>(content: T): Html -> html"<section>${content}</section>";
+
+    export function main(): void {
+        const offers = [Offer("Earl Grey", Euro(450)), Offer("Green", Euro(325), [Badge("New"), Badge("-20%", #sale)])];
+        IO.println(Html.to_string(list(offers)));
+        IO.println(Html.to_string(price(0)));
+        IO.println(Html.to_string(price(1250)));
+        IO.println(Html.to_string(row([Euro(450), Badge("<new>")])));
+        IO.println(Html.to_string(boxed(Euro(450))));
+    }
+}

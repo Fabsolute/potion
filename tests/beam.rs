@@ -18104,6 +18104,69 @@ module M {
     );
 }
 
+/// `Html.Renderable`: structs that `html"..."` writes with their `render`.
+#[test]
+fn html_renderable() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("html_renderable");
+    let all = r#"struct E(n: int): Html.Renderable { export function render(e: E): Html -> html"<b>${e.n}</b>"; }
+struct Box<A>(value: A): Html.Renderable { export function render<A>(b: Box<A>): Html -> html"[${b.count()}]"; export function count<A>(b: Box<A>): int -> 1; }
+server S(n: int): Html.Renderable { export call render(s: S): Html -> html"<i>${s.n}</i>"; }
+module All {
+    function any(e: list<E> | E | string | int): Html -> html"<p>${e}</p>";
+    function running(e: server<S>, xs: list<Html.Renderable>): Html -> html"${e} ${xs}";
+    function maybe(e: Html.Renderable | #none): Html -> html"<p>${e}</p>";
+    function some(e: list<E | #none>): Html -> html"<p>${e}</p>";
+    function either(e: E | Html): Html -> html"<p>${e}</p>";
+    function of<T: Html.Renderable>(xs: list<T>): Html -> html"<p>${xs}</p>";
+    function generic(): Html -> html"${Box("a")}";
+    export function texts(): list<string> {
+        const s = S.start(4);
+        const pages = [
+            any([E(1), E(2)]), any(E(3)), any("<x>"), any(7), running(s, [s, E(5)]), maybe(#none), maybe(E(6)), some([E(1), #none]),
+            either(E(8)), either(html"<u>9</u>"), of([E(1), E(2)]), generic(), html"${html"<i>${E(1)}</i>"}", html"${List.map([1, 2], n -> E(n))}",
+        ];
+        return List.map(pages, Html.to_string);
+    }
+}
+"#;
+    build_bodies(&[("Renderable.potion", &read_example("Renderable.potion")), ("All.potion", all)], &potion::Options::default(), &dir);
+    let to = |call: &str, want: &str| format!("'Potion.Html':to_string('Potion.Offers':{call}) =:= <<\"{want}\">>");
+    assert_erlang(
+        &dir,
+        &[
+            &to("price(0)", "<p>free</p>"),
+            &to("price(1250)", "<p><b>12.50</b> EUR</p>"),
+            &to(
+                "list(['Potion.Offer':'$potion_new'(<<\"T\">>, 'Potion.Euro':'$potion_new'(450), ['Potion.Badge':'$potion_new'(<<\"<\">>, sale)])])",
+                "<ul><li>T <b>4.50</b> EUR<i class=\\\"badge sale\\\">&lt;</i></li></ul>",
+            ),
+            "'Potion.All':texts() =:= [<<\"<p><b>1</b><b>2</b></p>\">>, <<\"<p><b>3</b></p>\">>, <<\"<p>&lt;x&gt;</p>\">>, <<\"<p>7</p>\">>, \
+             <<\"<i>4</i> <i>4</i><b>5</b>\">>, <<\"<p></p>\">>, <<\"<p><b>6</b></p>\">>, <<\"<p><b>1</b></p>\">>, <<\"<p><b>8</b></p>\">>, \
+             <<\"<p><u>9</u></p>\">>, <<\"<p><b>1</b><b>2</b></p>\">>, <<\"[1]\">>, <<\"<i><b>1</b></i>\">>, <<\"<b>1</b><b>2</b>\">>]",
+        ],
+    );
+    for (value, want) in [
+        ("<p title=${e}></p>", "cannot write a `E` here: only text goes in an attribute"),
+        ("<p title=\"${e}\"></p>", "cannot write a `E` here: only text goes in an attribute"),
+        ("<title>${e}</title>", "cannot write a `E` here: only text goes in an attribute, a `title`"),
+        ("${p}", "cannot write a `P` here: put in its fields (`${value.field}`), or make it a `Html.Renderable`"),
+        ("${[p]}", "cannot write a `list<P>` here: write each element as `Html`"),
+        ("${o}", "take the value out first"),
+        ("${t}", "cannot write a `T` here"),
+    ] {
+        let src = format!(
+            "struct E(n: int): Html.Renderable {{ export function render(e: E): Html -> html\"${{e.n}}\"; }}\nstruct P(n: int);\n\
+             module Q {{ export function f<T>(e: E, p: P, o: Option<E>, t: T): Html -> html\"\"\"{value}\"\"\"; }}"
+        );
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{value}: {message}");
+    }
+}
+
 #[test]
 fn html_errors() {
     let mut wrong = Vec::new();

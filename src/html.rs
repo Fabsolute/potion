@@ -473,8 +473,9 @@ pub fn writable(t: &Type, place: &Place, span: Span) -> Result<()> {
         _ if option => "take the value out first, as in `${name ?? \"\"}`, or use `match`".to_string(),
         m if content(m) && matches!(place, Place::Plain) => "only text goes in an attribute, a `title` or a `textarea`".to_string(),
         m if content(m) => "only text goes in an attribute".to_string(),
+        Type::Struct(..) if *place != Place::Text => "only text goes in an attribute, a `title` or a `textarea`: put in its fields (`${value.field}`)".to_string(),
         Type::List(_) => "write each element as `Html`, as in `${[x in xs -> html\"<li>${x}</li>\"]}`".to_string(),
-        Type::Struct(..) => "put in its fields (`${value.field}`), or call a function that gives its `Html`".to_string(),
+        Type::Struct(..) => "put in its fields (`${value.field}`), or make it a `Html.Renderable`, whose `render` gives its `Html`".to_string(),
         _ if *place == Place::Text => "it takes `string`, numbers, `bool`, atoms, `Html`, `list<Html>` and `#none`".to_string(),
         _ => "it takes `string`, numbers, `bool`, atoms and `#none`".to_string(),
     };
