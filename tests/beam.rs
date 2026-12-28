@@ -18569,6 +18569,98 @@ module All {
     }
 }
 
+/// `interface Card for T: Html.Renderable, Named`.
+#[test]
+fn interfaces_made_from_others() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interfaces_made_from_others");
+    let named = "interface Named for T { function name(t: T): string; function shout(t: T): string -> String.upper(t.name()); }";
+    let bag = "interface Bag<A> for T: Named { function items(t: T): list<A>; function first(t: T): Option<A> -> List.first(t.items()); }";
+    let card = "interface Card<A> for T: Html.Renderable, Bag<A> {\n\
+                function title(t: T): string -> \"${t.shout()}:${List.length(t.items())}\";\n\
+                }";
+    let all = r#"struct Tea(label: string): Card<int> {
+    export function name(t: Tea): string -> t.label;
+    export function items(t: Tea): list<int> -> [1, 2];
+    export function render(t: Tea): Html -> html"<b>${t.title()}</b>";
+}
+struct Plain(): Named { export function name(t: Plain): string -> "plain"; }
+module All {
+    function named(n: Named): string -> n.shout();
+    function names(ns: list<Named>): list<string> -> List.map(ns, Named.name);
+    function bagged(b: Bag<int>): Option<int> -> b.first();
+    function bounded<T: Card<int>>(t: T): string -> "${named(t)} ${only(t)} ${t.title()} ${Html.to_string(t.render())}";
+    function only<T: Named>(t: T): string -> t.name();
+    function card(c: Card<int>): list<string> {
+        const shout = c.shout;
+        return [c.name(), shout(), only(c), named(c), c.title(), Html.to_string(html"<i>${c}</i>"), Html.to_string(c.render())];
+    }
+    export function run(): (list<string>, list<string>, Option<int>, string) {
+        const tea = Tea("tea");
+        const c: Card<int> = tea;
+        return (card(c), names([c, Plain()]), bagged(c), bounded(tea));
+    }
+}
+"#;
+    build_bodies(&[("Named.potion", named), ("Bag.potion", bag), ("Card.potion", &card), ("All.potion", all)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.All':run() =:= {[<<\"tea\">>, <<\"TEA\">>, <<\"tea\">>, <<\"TEA\">>, <<\"TEA:2\">>, <<\"<i><b>TEA:2</b></i>\">>, <<\"<b>TEA:2</b>\">>], \
+          [<<\"tea\">>, <<\"plain\">>], {ok, 1}, <<\"TEA tea TEA:2 <b>TEA:2</b>\">>}"],
+    );
+    for (src, want) in [
+        ("interface A for T: B { function a(t: T): int; }\ninterface B for T: A { function b(t: T): int; }", "is made from itself"),
+        ("interface A for T: A { function a(t: T): int; }", "interface `A` is made from itself"),
+        ("struct S(x: int);\ninterface A for T: S { function a(t: T): int; }", "is not an interface"),
+        ("interface B for T { function b(t: T): int; }\ninterface A for T: B, B { function a(t: T): int; }", "`B` is listed twice"),
+        ("interface B for T { function b(t: T): int; }\ninterface A for T: B { function b(t: T): int; }", "`b` is a function of `B`, which `A` is made from"),
+        ("interface B for server { call b(): int; }\ninterface A for T: B { function a(t: T): int; }", "is an interface `for server`"),
+        ("interface A for T: Json.Tagged<#a> { function a(t: T): int; }", "each declaration lists it itself"),
+        (
+            "interface B for T { function b(t: T): int; }\ninterface A for T: B { function a(t: T): int; }\nstruct S(x: int): A { export function a(s: S): int -> 1; }",
+            "`S` implements `B`, so it writes `export function b(t: S): int`",
+        ),
+        (
+            "interface B for T { function b(t: T): int; }\ninterface A for T: B { function a(t: T): int; }\nmodule M { export function f(a: A): int -> A.b(a); }",
+            "it is declared in `B`, so write `B.b`",
+        ),
+    ] {
+        let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+/// A struct in a page stays there until the page is written.
+#[test]
+fn html_keeps_renderables() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("html_keeps_renderables");
+    let src = r#"struct Loud(n: int): Html.Renderable {
+    export function render(l: Loud): Html -> l.n < 0 ? raise_it() : html"<b>${l.n}</b>";
+    function raise_it(): Html { raise "negative"; }
+}
+module Q {
+    export function same(): bool -> html"<p>${Loud(1)}</p>" == html"<p>${Loud(1)}</p>";
+    export function made(n: int): Html -> html"<p>${[Loud(n)]}</p>";
+    export function text(n: int): string -> Html.to_string(made(n));
+}"#;
+    build_bodies(&[("Q.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "length(element(3, 'Potion.Q':made(-1))) =:= 1",
+            "'Potion.Q':text(2) =:= <<\"<p><b>2</b></p>\">>",
+            "element(1, (catch 'Potion.Q':text(-1))) =:= 'EXIT'",
+        ],
+    );
+}
+
 #[test]
 fn html_errors() {
     let mut wrong = Vec::new();

@@ -983,6 +983,22 @@ fn lambda_return_type_end(tokens: &[Token], start: usize) -> Option<usize> {
     None
 }
 
+/// The interfaces (last segments) listed from the `:` at `colon` to `end`:
+/// `: Money, Shop.Named`.
+fn listed_interfaces(tokens: &[Token], colon: usize, end: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for k in colon + 1..end.min(tokens.len()) {
+        if is_ident(&tokens[k]) && matches!(tokens[k - 1].text.as_str(), ":" | ",") {
+            let mut last = k;
+            while text_at(tokens, last + 1) == "." && tokens.get(last + 2).is_some_and(is_ident) {
+                last += 2;
+            }
+            out.push(tokens[last].text.clone());
+        }
+    }
+    out
+}
+
 fn scan_to(tokens: &[Token], start: usize, stops: &[&str]) -> usize {
     let mut depth = 0usize;
     let mut k = start;
@@ -1485,10 +1501,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         if kind == DeclKind::Interface {
             // `interface Bag<Item> for T {`: `T` stands for the struct, in
             // scope in the body like a type parameter.
-            if txt(paren) != "for" || txt(paren + 2) != "{" {
+            // `interface Live for T: Html.Renderable {`: made from others.
+            let body = if txt(paren + 2) == ":" { scan_to(&tokens, paren + 3, &["{", ";"]) } else { paren + 2 };
+            if txt(paren) != "for" || txt(body) != "{" {
                 continue;
             }
-            let end = matching_close(&tokens, paren + 2);
+            let implements = listed_interfaces(&tokens, paren + 2, body);
+            let end = matching_close(&tokens, body);
             let sym = symbols.len();
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
             refs.insert(i + 1, sym);
@@ -1501,7 +1520,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields: Vec::new(), functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements: Vec::new(), external: false },
+                StructDecl { kind, sym, fields: Vec::new(), functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements, external: false },
             );
             continue;
         }
@@ -1627,18 +1646,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 let mut body = close + 1;
                 if txt(body) == ":" {
                     body = scan_to(&tokens, close + 2, &["{", ";"]);
-                    let mut k = close + 2;
-                    while k < body {
-                        if is_ident(&tokens[k]) && matches!(txt(k - 1), ":" | ",") {
-                            // `Shop.Money`: the last segment
-                            let mut last = k;
-                            while txt(last + 1) == "." && tokens.get(last + 2).is_some_and(is_ident) {
-                                last += 2;
-                            }
-                            implements.push(txt(last).to_string());
-                        }
-                        k += 1;
-                    }
+                    implements = listed_interfaces(&tokens, close + 1, body);
                 }
                 // (a body may hold signatures ending in `;`)
                 (close, if txt(body) == "{" { matching_close(&tokens, body) } else { body })
@@ -2796,6 +2804,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     refs.remove(&(j + 1));
                 }
             }
+        }
+    }
+    // What implements an interface implements the ones it is made from (those
+    // of this file; the others: `main::all_interfaces`).
+    let made: HashMap<String, Vec<String>> = structs.iter().filter(|(_, d)| d.kind == DeclKind::Interface).map(|(n, d)| (n.clone(), d.implements.clone())).collect();
+    for d in structs.values_mut() {
+        let mut k = 0;
+        while k < d.implements.len() {
+            for p in made.get(&d.implements[k]).into_iter().flatten() {
+                if !d.implements.contains(p) {
+                    d.implements.push(p.clone());
+                }
+            }
+            k += 1;
         }
     }
     let mut resolved = Resolved {

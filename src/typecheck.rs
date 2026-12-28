@@ -602,7 +602,7 @@ pub fn interface(module: &Module) -> Interface {
                 // (Once checked, the compiler keeps the defaults in `natives` too.)
                 required: module.natives.iter().filter(|f| f.body.is_empty()).map(|f| f.name.clone()).collect(),
                 defaults: module.functions.iter().chain(&module.natives).filter(|f| !f.body.is_empty()).cloned().collect(),
-                implements: Vec::new(),
+                implements: module.implements.clone(),
                 server: decl.server,
             }),
             bounds: Vec::new(),
@@ -1210,7 +1210,10 @@ fn iterable_of(t: &Type) -> Option<(Type, String)> {
     };
     match t {
         Type::Struct(s, args) => implemented(s, args, ITERABLE).and_then(|zs| zs.into_iter().next()).map(|z| (z, crate::codegen::beam_module(s))),
-        Type::Interface(..) => item(std::slice::from_ref(t)).map(|z| (z, crate::codegen::IFACE_MODULE.to_string())),
+        Type::Interface(i, args) => {
+            let made = implemented(i, args, ITERABLE).and_then(|zs| zs.into_iter().next());
+            item(std::slice::from_ref(t)).or(made).map(|z| (z, crate::codegen::IFACE_MODULE.to_string()))
+        }
         Type::Var(v) => {
             let bound = bound_of(v)?;
             bound.interfaces.iter().find_map(|w| item(std::slice::from_ref(w))).map(|z| (z, crate::codegen::IFACE_MODULE.to_string()))
@@ -1276,8 +1279,9 @@ fn shown_signature(name: &str, type_params: &[String], params: &[(String, Type)]
 
 /// An interface on its own: its functions' signatures (the default bodies
 /// are checked in each struct that takes them).
-fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
+fn check_interface(module: &mut Module, others: &Interfaces) -> Result<()> {
     let decl = module.interface.clone().expect("an interface");
+    check_parents(module, others)?;
     let n = module.type_params.len() + 1;
     for f in module.functions.iter().chain(&module.natives) {
         let own = &f.type_params[n..];
@@ -1323,6 +1327,7 @@ fn default_body_error(module: &str, fields: &Option<Vec<StructField>>, iface: &s
 /// each interface with the right signature, and copies in the default
 /// bodies it does not write. Returns the names of the copies.
 fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, String, Span)>> {
+    module.implements = with_parents(&module.implements, others);
     let mut copied = Vec::new();
     let mut receives = 0;
     let mut seen: Vec<String> = Vec::new();
@@ -1583,6 +1588,16 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
 /// in its interface (as [`implement`] copies them in). Editors may call it
 /// on the interfaces they gathered.
 pub fn default_sigs(all: &mut Interfaces) {
+    // A struct of `interface Live for T: Html.Renderable` implements both.
+    let more: Vec<(String, Vec<(Type, Span)>)> = all
+        .iter()
+        .filter_map(|(n, i)| Some((n.clone(), with_parents(&i.get(STRUCT)?.iface.as_ref()?.implements, all))))
+        .collect();
+    for (n, implements) in more {
+        if let Some(info) = all.get_mut(&n).and_then(|i| i.get_mut(STRUCT)).and_then(|s| s.iface.as_mut()) {
+            info.implements = implements;
+        }
+    }
     let mut add: Vec<(String, String, Sig)> = Vec::new();
     for (sname, iface) in all.iter() {
         let Some(info) = iface.get(STRUCT).and_then(|s| s.iface.as_ref().map(|i| (s, i))) else { continue };
@@ -1875,6 +1890,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 s.insert(name, (sig.type_params.clone(), info.implements.iter().map(|(t, _)| t.clone()).collect()));
             }
         }
+        // `interface Live for T: Html.Renderable`: a `Live` is one too.
+        for (name, head) in others.iter().filter_map(|(n, i)| i.get(INTERFACE).map(|h| (n.clone(), h))) {
+            if let Some(info) = head.iface.as_ref().filter(|i| !i.implements.is_empty()) {
+                s.insert(name, (head.type_params.clone(), with_parents(&info.implements, others).into_iter().map(|(t, _)| t).collect()));
+            }
+        }
     });
     buildable(module)?;
     untestable_results(module)?;
@@ -2004,7 +2025,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 b.span,
             ));
         }
-        BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
+        BOUNDS.with(|b| *b.borrow_mut() = bounds_with_parents(&f.bounds, others));
         let mut scopes = Scopes::new();
         for p in &f.params {
             if scopes.stack[0].contains_key(&p.name) {
@@ -3430,14 +3451,14 @@ fn number_var(t: &Type) -> Option<String> {
     }
 }
 
-/// Whether `html"..."` writes a `t` by calling its `render`: a struct (or a
+/// Whether a page writes a `t` by calling its `render`: a struct (or a
 /// server) that is a `Html.Renderable`, that interface, or a `T` of it.
 fn renderable(t: &Type) -> bool {
     let wanted = crate::ast::HTML_RENDERABLE;
     match t {
         Type::Struct(s, args) => implemented(s, args, wanted).is_some(),
         Type::Server(st) => renderable(st),
-        Type::Interface(i, _) => i == wanted,
+        Type::Interface(i, args) => i == wanted || implemented(i, args, wanted).is_some(),
         Type::Var(v) => bound_of(v).is_some_and(|b| b.interfaces.iter().any(renderable)),
         _ => false,
     }
@@ -3452,12 +3473,15 @@ fn has_renderable(t: &Type) -> bool {
     }
 }
 
-/// Variable `name`, a `t`, with `render()` called on what is [`renderable`]:
-/// `x.render()`, `[y in x -> y.render()]`, `match (x) { #none -> #none, y -> y.render() }`.
+/// Variable `name`, a `t`, with what is [`renderable`] as a `Html`:
+/// `kept(x)`, `[y in x -> kept(y)]`, `match (x) { #none -> #none, y -> kept(y) }`.
+/// `Potion.html@.kept` (in lib/Html.potion) leaves a struct as it is: its
+/// `render` is called when the page is written.
 fn render_expr(name: &str, t: &Type, span: Span) -> Expr {
     let var = |n: &str| Expr::new(ExprKind::Var(n.to_string()), span);
     if renderable(t) {
-        return Expr::new(ExprKind::MethodCall(Box::new(var(name)), "render".into(), Vec::new()), span);
+        let kept = ExternCall { module: "Potion.html@".into(), function: "kept".into(), args: vec![var(name)], check: false, rust: None };
+        return Expr::new(ExprKind::ExternCall(kept), span);
     }
     match t {
         Type::List(elem) if has_renderable(elem) => {
@@ -4177,7 +4201,7 @@ struct Look {
 /// The type the `return`s in `f`'s body give, and the functions it has to
 /// wait for. `open`: an empty list alone is no error (another look comes).
 fn body_type(f: &Function, module: &Module, sigs: &Interface, others: &Interfaces, server_self: &Option<Type>, open: bool) -> Result<Look> {
-    let bounds = BOUNDS.with(|b| b.replace(f.bounds.clone()));
+    let bounds = BOUNDS.with(|b| b.replace(bounds_with_parents(&f.bounds, others)));
     let mut scopes = Scopes::new();
     for p in &f.params {
         scopes.stack[0].insert(p.name.clone(), p.ty.clone());
@@ -6481,6 +6505,11 @@ impl FnCtx<'_> {
                 }
                 ty
             }
+            // (Of [`render_expr`].)
+            ExprKind::ExternCall(c) if c.module == "Potion.html@" && c.function == "kept" => {
+                self.expr(&mut c.args[0], scopes)?;
+                crate::html::html_type()
+            }
             ExprKind::ExternCall(_) => unreachable!("only the type checker creates extern calls"),
             // A default that is left out here.
             ExprKind::Provided(p) => {
@@ -6779,6 +6808,23 @@ impl FnCtx<'_> {
                 _ => None,
             }),
             _ => None,
+        }
+    }
+
+    /// The interface that declares `f`, for a call on a value of one that is
+    /// made from it: a `Live` is a `Html.Renderable` where `render` is called.
+    fn declaring(&self, t: Type, f: &str) -> Type {
+        let has = |i: &str| self.others.get(i).is_some_and(|m| function_names(m).any(|(n, _)| crate::arity::plain(n) == f));
+        match &t {
+            Type::Interface(i, args) if !has(i) => IMPLEMENTS
+                .with(|m| m.borrow().get(i).map(|(_, ps)| ps.clone()).unwrap_or_default())
+                .into_iter()
+                .find_map(|p| match p {
+                    Type::Interface(p, _) if has(&p) => implemented(i, args, &p).map(|zs| Type::Interface(p, zs)),
+                    _ => None,
+                })
+                .unwrap_or(t),
+            _ => t,
         }
     }
 
@@ -7248,7 +7294,9 @@ impl FnCtx<'_> {
         let info = head.iface.as_ref().expect("an interface entry");
         let short = i.rsplit('.').next().unwrap_or(i);
         let Some(sig) = iface.get(f).filter(|_| !f.starts_with(' ')) else {
-            return Err(CompileError::new(format!("interface `{short}` has no function `{f}`"), span));
+            let parent = with_parents(&info.implements, self.others).into_iter().find(|(p, _)| matches!(p, Type::Interface(p, _) if self.others.get(p.as_str()).is_some_and(|m| m.contains_key(f))));
+            let hint = parent.map(|(p, _)| format!(": it is declared in `{p}`, so write `{p}.{f}`")).unwrap_or_default();
+            return Err(CompileError::new(format!("interface `{short}` has no function `{f}`{hint}"), span));
         };
         let target = &info.target;
         let iparams = &head.type_params;
@@ -7689,7 +7737,7 @@ impl FnCtx<'_> {
         if f == "with" {
             self.want.borrow_mut().take();
         }
-        let rt = rt?;
+        let rt = self.declaring(rt?, &f);
         *self.explicit.borrow_mut() = explicit;
         if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
             recv.kind = ExprKind::Atom(name);
@@ -7822,7 +7870,7 @@ impl FnCtx<'_> {
     }
 
     /// `${euro}` in `html"..."`, where `value` (checked, a `t`) is or holds a
-    /// `Html.Renderable`: the same with `euro.render()` for it.
+    /// `Html.Renderable`: the same as a `Html` (see [`render_expr`]).
     fn render(&self, value: &mut Expr, t: &Type, scopes: &Scopes) -> Result<Type> {
         // The checked value stands in as a variable while the rest is checked.
         let tmp = fresh("shown");
@@ -7852,7 +7900,7 @@ impl FnCtx<'_> {
         let span = e.span;
         let ExprKind::Field(recv, f) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let recv = *recv;
-        let rt = recv.ty.clone().expect("typed");
+        let rt = self.declaring(recv.ty.clone().expect("typed"), &f);
         if let Type::Struct(s, _) = &rt {
             if let Some(sig) = self.struct_sig(s).filter(|sig| extern_tag(sig).is_some()) {
                 return Err(CompileError::new(no_field(s, &f, sig.fields.as_deref().unwrap_or_default()), span));
@@ -10795,12 +10843,14 @@ impl FnCtx<'_> {
                         }
                         Type::Interface(i, _) => {
                             let short = i.rsplit('.').next().unwrap_or(i);
-                            if wants.len() != 1 || wants[0] != *t {
+                            if wants.len() != 1 || !widens(&wants[0], t, &mut Vec::new()) {
                                 return Err(CompileError::new(
                                     format!("`{name}` needs `{p}` to implement {}, and a `{t}` value may be any struct that implements `{short}`", wants.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(" and ")),
                                     span,
                                 ));
                             }
+                            // (`t` or one that it is made from.)
+                            let Type::Interface(i, _) = &wants[0] else { unreachable!() };
                             if !on_values(i, self.others) {
                                 return Err(CompileError::new(
                                     format!(
@@ -13006,6 +13056,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Atom, Type::AtomLit(_)) => true,
         // The tag is only for the compiler: `atom<#node>` is an atom.
         (Type::Atom, Type::Native(n, _)) if n == "atom" => true,
+        // An interface made from the other.
+        (Type::Interface(i, args), Type::Interface(j, jargs)) if i != j && implemented(j, jargs, i).is_some_and(|zs| zs == *args) => true,
         // A server that implements the interface.
         (Type::Interface(i, args), Type::Server(st)) if matches!(&**st, Type::Struct(s, sargs) if implemented(s, sargs, i).is_some_and(|zs| zs == *args)) => true,
         // A `T` of `<T: Money>` is a `Money`.
@@ -13894,4 +13946,73 @@ mod tests {
 /// The type of `sql"..."` literals.
 fn sql_type() -> Type {
     Type::Native("Sql".into(), Vec::new())
+}
+
+/// The interfaces, and after them the ones they are made from (`interface
+/// Live for T: Html.Renderable`), each once.
+fn with_parents(list: &[(Type, Span)], others: &Interfaces) -> Vec<(Type, Span)> {
+    let mut out: Vec<(Type, Span)> = list.to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        let (t, span) = out[i].clone();
+        if let Type::Interface(n, args) = &t {
+            if let Some(head) = others.get(n.as_str()).and_then(|x| x.get(INTERFACE)) {
+                for (p, _) in head.iface.iter().flat_map(|x| &x.implements) {
+                    let p = p.subst(&|v| head.type_params.iter().position(|q| q == v).and_then(|k| args.get(k).cloned())).unwrap_or_else(|_| p.clone());
+                    if !out.iter().any(|(q, _)| *q == p) {
+                        out.push((p, span));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The constraints of a function, `<T: Live>` as `<T: Live & Html.Renderable>`.
+fn bounds_with_parents(bounds: &[Bound], others: &Interfaces) -> Vec<Bound> {
+    let mut out = bounds.to_vec();
+    for b in &mut out {
+        let list: Vec<(Type, Span)> = b.interfaces.iter().map(|t| (t.clone(), b.span)).collect();
+        b.interfaces = with_parents(&list, others).into_iter().map(|(t, _)| t).collect();
+    }
+    out
+}
+
+/// The interfaces that an interface is made from.
+fn check_parents(module: &Module, others: &Interfaces) -> Result<()> {
+    let short = |n: &str| n.rsplit('.').next().unwrap_or(n).to_string();
+    let me = short(&module.name);
+    for (k, (t, span)) in module.implements.iter().enumerate() {
+        let Type::Interface(n, _) = t else {
+            return Err(CompileError::new(format!("`{t}` is not an interface: after `:` come the interfaces that `{me}` is made from"), *span));
+        };
+        let Some(head) = others.get(n.as_str()).and_then(|i| i.get(INTERFACE)) else {
+            return Err(CompileError::new(format!("unknown interface `{}`", short(n)), *span));
+        };
+        if module.implements[..k].iter().any(|(q, _)| matches!(q, Type::Interface(q, _) if q == n)) {
+            return Err(CompileError::new(format!("`{}` is listed twice", short(n)), *span));
+        }
+        if head.iface.as_ref().is_some_and(|i| i.server) {
+            return Err(CompileError::new(format!("`{}` is an interface `for server`: `{me}`, which structs implement, cannot be made from it", short(n)), *span));
+        }
+        if n == crate::ast::JSON_TAGGED || n == crate::ast::SQL_DATABASE {
+            return Err(CompileError::new(format!("an interface cannot be made from `{t}`: each declaration lists it itself"), *span));
+        }
+        let above = with_parents(std::slice::from_ref(&module.implements[k]), others);
+        if above.iter().any(|(q, _)| matches!(q, Type::Interface(q, _) if *q == module.name)) {
+            return Err(CompileError::new(format!("interface `{me}` is made from itself"), *span));
+        }
+        for (q, _) in &above {
+            let Type::Interface(q, _) = q else { continue };
+            for f in module.functions.iter().chain(&module.natives) {
+                let name = crate::arity::plain(&f.name);
+                if iface_functions(q, others).iter().any(|(n, _)| crate::arity::plain(n) == name) {
+                    return Err(CompileError::new(format!("`{name}` is a function of `{}`, which `{me}` is made from: it is not declared again", short(q)), f.span));
+                }
+            }
+        }
+    }
+    Ok(())
 }

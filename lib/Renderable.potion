@@ -1,6 +1,7 @@
 namespace Html;
 
-/// A struct that can stand in a page: `html"..."` calls its `render`.
+/// A struct that can stand in a page: its `render` is called when the page is
+/// written.
 ///
 ///     struct Euro(cents: int): Html.Renderable {
 ///         export function render(e: Euro): Html -> html"<b>${e.cents}</b> cents";

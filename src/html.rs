@@ -4,10 +4,11 @@
 //!
 //! At run time a `Html` is `{'$potion_html', Texts, Values}`: the literal's
 //! fixed texts, one more than there are values, and between them the values,
-//! each a binary (already escaped), a `Html`, a list of them or `none`. The
-//! texts are a constant of the module, so two values made by one literal can
-//! be compared value by value. `Potion.html@` (in lib/Html.potion) escapes
-//! the values, and `Html.to_string` joins it all into a string.
+//! each a binary (already escaped), a `Html`, a `Html.Renderable` struct, a
+//! list of them or `none`. The texts are a constant of the module, so two
+//! values made by one literal can be compared value by value. `Potion.html@`
+//! (in lib/Html.potion) escapes the values, and `Html.to_string` joins it all
+//! into a string, where it calls the structs' `render`.
 
 use crate::ast::{HtmlLit, HtmlPiece, Type};
 use crate::error::{CompileError, Result, Span};

@@ -1594,6 +1594,13 @@ module Drawing {
   Type parameters may have defaults, the last ones, as in a `type`:
   `interface Tagged<Tag, Key = #type> for T {}` is written `Tagged<#say>`
   or `Tagged<#say, #kind>`.
+- An interface can be made from others: `interface Card for T: Shape, Named
+  { ... }`. A struct that lists `Card` implements all of them, so it writes
+  their functions too, and a `Card` is a `Shape` wherever one is needed.
+  `card.area()` works on a `Card` value; as a function it is `Shape.area`,
+  of the interface that declares it. `Card` does not declare a function of
+  theirs again, and is not made from an interface `for server`, from
+  `SqlDatabase` or from `Json.Tagged`.
 - Default bodies and implementations may be written as
   [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
   default body, `T.empty()` is the implementing struct's own function.

@@ -1,0 +1,37 @@
+// An interface made from others: what is a `Card` is a `Named` and a
+// `Html.Renderable` too.
+interface Named for T {
+    function name(t: T): string;
+}
+
+interface Card for T: Named, Html.Renderable {
+    function price(c: T): int;
+
+    // A default body may use the functions of the others.
+    function label(c: T): string -> "${c.name()} for ${c.price()}";
+}
+
+// `: Card` is all it lists, so it writes `name` and `render` as well.
+struct Tea(kind: string): Card {
+    export function name(t: Tea): string -> "${t.kind} tea";
+    export function price(t: Tea): int -> 4;
+    export function render(t: Tea): Html -> html"<li>${t.label()}</li>";
+}
+
+struct Guest(first: string): Named {
+    export function name(g: Guest): string -> g.first;
+}
+
+module Shop {
+    // A `Card` goes where a `Named` is needed.
+    export function names(all: list<Named>): string -> String.join(List.map(all, Named.name), ", ");
+
+    export function menu(cards: list<Card>): Html -> html"<ul>${cards}</ul>";
+
+    export function main(): void {
+        const tea: Card = Tea("green");
+        IO.println(names([tea, Guest("Ada")]));
+        IO.println(tea.name());
+        IO.println(Html.to_string(menu([tea])));
+    }
+}
