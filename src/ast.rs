@@ -910,6 +910,10 @@ pub struct Module {
     /// `native sigil r: regex;` (lib/Core.potion only): declarations of the
     /// compiler's own sigils, a place in the source for them.
     pub sigils: Vec<SigilDecl>,
+    /// `native type: unknown;` in the body of a struct (lib/Field.potion
+    /// only): what the compiler gives in place of a field. No value of the
+    /// struct has it. (Its `native function`s are in `natives`.)
+    pub native_fields: Vec<StructField>,
     /// `struct User { name: string, ... }`: the file declares a struct, a
     /// module whose name is also a type. `None` for a `module`.
     pub fields: Option<Vec<StructField>>,

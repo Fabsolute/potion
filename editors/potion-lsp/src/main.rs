@@ -1443,6 +1443,10 @@ fn remote_target_by_name(
 ) -> Option<(PathBuf, String, resolve::Resolved, usize)> {
     let r = analyze(here, text)?;
     let tok = r.token_at(line0, col)?;
+    // `f.type` in `[f in fields<T>() -> ...]`.
+    if let Some((part, _)) = field_part_at(&r, tok) {
+        return field_part_target(part);
+    }
     let open = |path: PathBuf| -> Option<(PathBuf, String, resolve::Resolved)> {
         let own = file_text(docs, &path)?;
         // A partial declaration: all its parts (see `locate`).
@@ -2176,11 +2180,11 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     }
     // `f.` in `[f in fields<T>() -> ...]`.
     if let Some(target) = field_of(&r, k) {
-        let items = FIELD_PARTS.iter().map(|(label, doc)| CompletionItem {
+        let items = FIELD_PARTS.iter().map(|label| CompletionItem {
             label: label.to_string(),
             kind: Some(if *label == "of" { CompletionItemKind::METHOD } else { CompletionItemKind::FIELD }),
             detail: Some(field_part(label, &target)),
-            documentation: Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: doc.to_string() })),
+            documentation: Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: field_part_doc(label).trim_start().to_string() })),
             insert_text: (*label == "of").then(|| "of($1)".to_string()),
             insert_text_format: (*label == "of").then_some(InsertTextFormat::SNIPPET),
             ..Default::default()
@@ -4312,12 +4316,36 @@ fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Opt
     }
 }
 
-/// What a field of `fields<T>()` has, with its documentation.
-const FIELD_PARTS: [(&str, &str); 3] = [
-    ("name", "The field's name."),
-    ("type", "The type of this field of `T`. In `<...>` it is the type itself; elsewhere a value that says it: `#int`, `#string`, `(#Option, #string)`, `#Address`.\n\nEach struct that implements the interface is checked with its own fields."),
-    ("of", "The field's value in `value`, with the field's own type."),
-];
+/// What a field of `fields<T>()` has: declared in lib/Field.potion.
+const FIELD_PARTS: [&str; 3] = ["name", "type", "of"];
+
+/// lib/Field.potion, and where it declares `part`.
+fn field_part_target(part: &str) -> Option<(PathBuf, String, resolve::Resolved, usize)> {
+    let path = lib_file("Field")?;
+    let text = file_text_plain(&path)?;
+    let r = resolve::resolve(&text)?;
+    let sym = r.member("Field", part)?;
+    Some((path, text, r, sym))
+}
+
+/// The documentation of `part` there, after an empty line (or nothing).
+fn field_part_doc(part: &str) -> String {
+    match field_part_target(part) {
+        // (`name` is on the line of `struct Field(`: that doc is the struct's)
+        Some((_, text, r, sym)) if part != "name" => doc_comment(&text, &r, sym),
+        _ => String::new(),
+    }
+}
+
+/// `f.name`, `f.type`, `f.of`: the part at token `k`, and the `T` of
+/// `fields<T>()`.
+fn field_part_at(r: &resolve::Resolved, k: usize) -> Option<(&'static str, String)> {
+    if k < 2 || r.tokens[k - 1].text != "." {
+        return None;
+    }
+    let part = FIELD_PARTS.into_iter().find(|p| *p == r.tokens[k].text)?;
+    Some((part, field_of(r, k - 2)?))
+}
 
 /// `type: FieldType<T>`, as a declaration would say it.
 fn field_part(part: &str, target: &str) -> String {
@@ -4347,12 +4375,8 @@ fn field_hover(r: &resolve::Resolved, k: usize) -> Option<(String, String)> {
     if let Some(target) = field_of(r, k) {
         return Some((format!("{}: Field<{target}>", r.tokens[k].text), format!("A field of `{target}`, the struct that implements the interface: `f.name`, `f.type` and `f.of(value)`.")));
     }
-    if k < 2 || r.tokens[k - 1].text != "." {
-        return None;
-    }
-    let target = field_of(r, k - 2)?;
-    let (part, doc) = FIELD_PARTS.iter().find(|(p, _)| *p == r.tokens[k].text)?;
-    Some((field_part(part, &target), doc.to_string()))
+    let (part, target) = field_part_at(r, k)?;
+    Some((field_part(part, &target), field_part_doc(part).trim_start().to_string()))
 }
 
 const PROVIDE_DOC: &str = "`provide { Type: value, ... }`: what `= provided` parameters and fields are filled with, by their type (`Type as Name:` for a second one). A project has one at the top of a file; a package's is for its own code, and for programs that provide nothing. As a statement it replaces `scoped` entries until its block ends (in a test, any entry).";
@@ -4513,7 +4537,7 @@ fn hover_declared(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, co
     }
     // `f`, `f.name`, `f.type` in `[f in fields<T>() -> ...]`.
     if let Some(shown) = field_hover(&r, tok) {
-        let value = format!("```potion\n{}\n```\n\n{}", shown.0, shown.1);
+        let value = format!("```potion\n{}\n```\n\n{}", shown.0, shown.1).trim_end().to_string();
         return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range });
     }
     // `annotations<Route, Fn<..., Request, Reply>>(c)` and
@@ -8666,6 +8690,15 @@ mod tests {
         assert_eq!(at("f.type,", 2).as_deref(), Some("type: FieldType<T>"));
         assert_eq!(at("f.of", 2).as_deref(), Some("of(value: T): the field's type"));
         assert_eq!(at("fields", 1).as_deref(), Some("fields<T>(): list<Field<T>>"));
+        // their documentation and definition are in lib/Field.potion
+        assert!(hover_text_full(src, 1, line.find("f.type,").unwrap() + 2).contains("The type of the field."));
+        assert!(hover_text_full(src, 1, line.find("f.of").unwrap() + 2).contains("The field's value in `value`"));
+        for (needle, declared) in [("f.name", "struct Field(name: string)"), ("f.type,", "native type: unknown;"), ("f.of", "native function of(value: unknown): unknown;")] {
+            let (path, text, r, sym) = remote_target(&Docs::new(), None, src, 1, line.find(needle).unwrap() + 2).unwrap();
+            assert!(path.ends_with("Field.potion"));
+            let at = text.lines().nth(r.tokens[r.symbols[sym].def].line - 1).unwrap();
+            assert!(at.contains(declared), "{at}");
+        }
         // while typing `f.`
         let src = "interface Table for T {\n    function a(): list<string> -> [f in fields<T>() -> f.];\n}\n";
         let col = src.lines().nth(1).unwrap().find("f.]").unwrap() + 2;

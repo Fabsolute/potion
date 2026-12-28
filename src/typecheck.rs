@@ -12526,6 +12526,10 @@ fn unknown_struct(s: &str, span: Span) -> CompileError {
 /// "struct `User` has no field `x`", with the fields it has.
 fn no_field(s: &str, f: &str, fields: &[StructField]) -> String {
     let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name)).collect();
+    // (A program's own `Field` has other fields.)
+    if crate::builtin::native_member(s, f) && names == ["`name`"] {
+        return format!("a `{s}` has `{f}` only as the `f` of `[f in fields<T>() -> ...]`, while the program is compiled: this one has its name and nothing else");
+    }
     if crate::codegen::extern_struct(s).is_some() {
         let listed = if names.is_empty() { "none".to_string() } else { names.join(", ") };
         return format!("extern struct `{s}` lists no field `{f}` (it lists: {listed}): add `{f}: <type>` to its declaration in the extern block to use it");
