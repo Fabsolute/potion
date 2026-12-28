@@ -56,7 +56,7 @@ pub enum Type {
     /// A type that lib/Core.potion declares `native` with a capitalised
     /// name, known by it, with its type arguments: `ref<#monitor>` (an Erlang
     /// reference), `atom<#node>` (an atom), `Topic<K, M>` (the atom it is registered under).
-    Native(String, Vec<Type>),
+    Native(NativeName, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
     /// On the BEAM a native record of the struct's module,
     /// `#'Potion.<Name>':'<Name>'{...}` (an extern struct: Elixir's map with
@@ -84,6 +84,52 @@ thread_local! {
 /// as `Type::Rec`).
 pub fn define_recursive(name: &str, params: Vec<String>, body: Type) {
     RECURSIVE.with(|r| r.borrow_mut().insert((name.to_string(), params.len()), (params, body)));
+}
+
+/// The name of a [`Type::Native`], and the `type` it was written as.
+#[derive(Debug, Clone, Eq)]
+pub struct NativeName {
+    name: String,
+    /// `node`, written in module `Shop` (its own `type` or Core's), for an
+    /// `atom<#node>` written so: only for messages, the types are the same.
+    written: Option<(String, String)>,
+}
+
+impl PartialEq for NativeName {
+    fn eq(&self, other: &NativeName) -> bool {
+        self.name == other.name
+    }
+}
+
+impl PartialEq<str> for NativeName {
+    fn eq(&self, other: &str) -> bool {
+        self.name == other
+    }
+}
+
+impl PartialEq<&str> for NativeName {
+    fn eq(&self, other: &&str) -> bool {
+        self.name == *other
+    }
+}
+
+impl<T: Into<String>> From<T> for NativeName {
+    fn from(name: T) -> NativeName {
+        NativeName { name: name.into(), written: None }
+    }
+}
+
+impl std::ops::Deref for NativeName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::fmt::Display for NativeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
 }
 
 /// A `type` that names a tagged type, `type Table = atom<#table>;`.
@@ -132,8 +178,19 @@ pub fn show_types_in(module: &str) {
     TAG_NAMES.with(|n| n.borrow_mut().here = module.into());
 }
 
-/// `Table` for `atom<#table>`: this module's name for it, or the only one
-/// there is (`Prices.Table`; `node`, of Core).
+/// `t`, shown as the `type` it was written as if it is a tagged type.
+pub fn written_as(mut t: Type, module: &str, name: &str) -> Type {
+    if is_tagged(&t) {
+        if let Type::Native(n, _) = &mut t {
+            n.written = Some((module.into(), name.into()));
+        }
+    }
+    t
+}
+
+/// `Table` for `atom<#table>`: the name it was written with, else this
+/// module's name for it, else the only one there is (`Prices.Table`;
+/// `node`, of Core).
 fn tag_name(t: &Type) -> Option<String> {
     fn fits(p: &Type, t: &Type, params: &[String], args: &mut [Option<Type>]) -> bool {
         match (p, t) {
@@ -146,10 +203,11 @@ fn tag_name(t: &Type) -> Option<String> {
             _ => p == t,
         }
     }
+    let Type::Native(NativeName { written, .. }, _) = t else { return None };
     if !is_tagged(t) {
         return None;
     }
-    let (mut own, mut other) = (Vec::new(), Vec::new());
+    let (mut exact, mut core, mut own, mut other) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     TAG_NAMES.with(|n| {
         let names = n.borrow();
         for d in names.all.iter().filter(|_| !names.off) {
@@ -158,15 +216,20 @@ fn tag_name(t: &Type) -> Option<String> {
                 if let Some(args) = args.into_iter().collect::<Option<Vec<Type>>>() {
                     let bare = d.module == "Core" || d.module == names.here;
                     let name = if bare { d.name.clone() } else { format!("{}.{}", d.module, d.name) };
-                    if d.module == names.here { &mut own } else { &mut other }.push((name, args));
+                    let to = match written {
+                        Some((m, n)) if *m == d.module && *n == d.name => &mut exact,
+                        Some((_, n)) if d.module == "Core" && *n == d.name => &mut core,
+                        _ if d.module == names.here => &mut own,
+                        _ => &mut other,
+                    };
+                    to.push((name, args));
                 }
             }
         }
     });
-    let (name, args) = match own.is_empty() {
-        false => own.swap_remove(0),
-        true if other.len() == 1 => other.swap_remove(0),
-        true => return None,
+    let (name, args) = match [exact, core, own, other].into_iter().find(|found| !found.is_empty()) {
+        Some(mut found) if found.len() == 1 => found.remove(0),
+        _ => return None,
     };
     let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
     Some(if args.is_empty() { name } else { format!("{name}<{}>", args.join(", ")) })

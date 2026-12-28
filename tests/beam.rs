@@ -9111,12 +9111,28 @@ fn tagged_atoms() {
         ("module U { type Table = atom<#table>; function g(t: Table) {} export function f() { g(Node.self()); } }", "expected `Table`, found `node`"),
         ("module U { type Chat<K, M> = atom<(#chat, K, M)>; export function f(t: list<Chat<string, int>>): node -> t; }", "expected `node`, found `list<Chat<string, int>>`"),
         ("module U { type Handle<T> = atom<T>; export function f(t: atom<#a>): node -> t; }", "expected `node`, found `atom<#a>`"),
+        // Of several names, the one written there.
+        ("module U { type n = atom<#node>; type node = atom<#node>; function connect(p: node) {} export function f() { connect(#table); } }", "expected `node`, found `#table`"),
+        ("module U { type n = atom<#node>; type node = atom<#node>; function connect(p: list<n>) {} export function f() { connect(#table); } }", "expected `list<n>`, found `#table`"),
+        ("module U { type n = atom<#node>; function connect(p: n) {} export function f(a: node) { connect(#table); } }", "expected `n`, found `#table`"),
+        ("module U { type n = atom<#node>; function connect(p: node) {} export function f() { connect(#table); } }", "expected `node`, found `#table`"),
+        ("module U { type a = atom<#x>; type b = atom<#x>; export function f(p: atom<#x>): int -> p; }", "expected `int`, found `atom<#x>`"),
         ("module U { type Timer = ref<#timer>; export function f(t: Timer): int -> t; }", "expected `int`, found `Timer`"),
         ("extern module erlang { function node(): node; } module U {}", "`node` gives a `node`: at run time only \"is an atom\" can be checked, not what made it. Declare it `unchecked function node(...)` to trust it"),
     ];
     let prices = ("Prices.potion", "extern module ets { unchecked function new(name: atom, options: list<atom>): atom<#table>; } module Prices { export type Table = atom<#table>; export function open(): Table -> ets.new(#p, []); }");
     let elsewhere = compile_error(&[prices, ("U.potion", "module U { export function f(): int -> Prices.open(); }")], &potion::Options::default());
     assert!(elsewhere.contains("expected `int`, found `Prices.Table`"), "{elsewhere}");
+    // Two modules with a name each: that of the function called.
+    let two = [
+        ("A.potion", "module A { export type Peer = atom<#peer>; export function connect(p: Peer) {} }"),
+        ("B.potion", "module B { export type Host = atom<#peer>; export function connect(p: Host) {} export function raw(p: atom<#peer>) {} }"),
+    ];
+    for (call, expected) in [("A.connect", "A.Peer"), ("B.connect", "B.Host"), ("B.raw", "atom<#peer>")] {
+        let c = format!("module C {{ export function f() {{ {call}(#table); }} }}");
+        let message = compile_error(&[two[0], two[1], ("C.potion", &c)], &potion::Options::default());
+        assert!(message.contains(&format!("expected `{expected}`, found `#table`")), "{call}: {message}");
+    }
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");

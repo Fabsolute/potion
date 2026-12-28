@@ -730,7 +730,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             if args.len() != *arity {
                 return Err(format!("`{name}` takes {arity} type argument(s)"));
             }
-            return Ok(Type::Native(name.to_string(), args));
+            return Ok(Type::Native(name.into(), args));
         }
         return Err(crate::parser::unknown_type(name));
     };

@@ -579,8 +579,8 @@ module Prices {
   an atom of another tag, does not go where a tagged one is.
 - `node` ([Nodes](nodes.md)) is declared this way in lib/Core.potion:
   `export type node = atom<#node>;`.
-- Messages show a tagged type by its `type` name: ``expected `Table`, found
-  `node` ``, and `Prices.Table` in another module.
+- Messages show a tagged type by the `type` name it was written with:
+  ``expected `Table`, found `node` ``, and `Prices.Table` in another module.
 - They are not usable in pure functions yet.
 
 ## `unknown`

@@ -910,7 +910,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             t = lenient(|| crate::patterns::without_void(&t))?;
         }
         if !take_mark(&full, args.len()) {
-            return Ok(t);
+            return Ok(crate::ast::written_as(t, me, name));
         }
         // A recursive type: its definition, with its own parameters.
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
@@ -980,7 +980,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             *t = t
                 .resolve(&|n, a| match natives.iter().find(|(m, _)| m == n) {
                     Some((_, k)) if *k != a.len() => Err(format!("`{n}` takes {k} type argument(s), found {}", a.len())),
-                    Some(_) => Ok(Type::Native(n.to_string(), a)),
+                    Some(_) => Ok(Type::Native(n.into(), a)),
                     None => Ok(Type::Named(n.to_string(), a)),
                 })
                 .map_err(|m| CompileError::new(m, span))?;
@@ -2376,7 +2376,7 @@ impl Parser {
                         "pid" => Type::Pid(Box::new(var(0))),
                         "server" => Type::Server(Box::new(var(0))),
                         "map" => Type::map(var(0), var(1)),
-                        other => Type::Native(other.to_string(), (0..params.len()).map(var).collect()),
+                        other => Type::Native(other.into(), (0..params.len()).map(var).collect()),
                     };
                     types.push(TypeDecl { name: tname, params, defaults: Vec::new(), converts_to, ty, export, native: true, span });
                     continue;
@@ -3963,7 +3963,7 @@ impl Parser {
                     return Err(CompileError::new(format!("the tag of `{name}<...>` says what made it, as in `{name}<#timer>`: it cannot be `void`"), span));
                 }
                 self.expect(Tok::Gt)?;
-                Ok(Type::Native(name, vec![tag]))
+                Ok(Type::Native(name.into(), vec![tag]))
             }
             // `stream<int>`: `stream` is a type only before `<`.
             "stream" if *self.peek() == Tok::Lt => {
