@@ -1,46 +1,20 @@
 extern module application {
     unchecked function get_env(app: atom, key: atom): (#ok, unknown) | #undefined;
 }
-extern module unicode {
-    unchecked function characters_to_binary(text: list<unknown>): string | (#error | #incomplete, unknown, unknown);
-}
 
 /// The settings of OTP applications, as Erlang and Elixir programs keep
 /// them: from `sys.config` and from the program's `config` function.
 module Application {
     /// The setting `key` of application `app`, or `#none` when it is not
     /// set: `Application.get<int>(#shop, #page_size) ?? 20`. A value that is
-    /// not a `T` raises. Erlang's `"text"`, a list of characters, is read as
-    /// a `string` where `T` asks for one, also inside a list.
+    /// not a `T` raises. (In `sys.config`, a `string` is `<<"text">>`.)
     export function get<T: json>(app: atom, key: atom): Option<T> {
         return match (application.get_env(app, key)) {
             #undefined -> #none,
             (#ok, value) -> match (Unknown.to<T>(value)) {
                 Ok(setting) -> Ok(setting),
-                // (Only then: a `list<int>` stays one.)
-                Error(_) -> match (Unknown.to<T>(with_strings(value))) {
-                    Ok(setting) -> Ok(setting),
-                    Error(why) -> raise "the setting `${key}` of `${app}`: ${why}",
-                },
+                Error(why) -> raise "the setting `${key}` of `${app}`: ${why}",
             },
         };
     }
-
-    // `value` with each of Erlang's strings in it as a `string`.
-    function with_strings(value: unknown): unknown {
-        return match (value) {
-            items: list<unknown> -> List.all(items, is_character) ? text(items) : List.map(items, with_strings),
-            _ -> value,
-        };
-    }
-
-    function is_character(item: unknown): bool -> match (item) {
-        n: int -> n >= 0 && n <= 0x10FFFF,
-        _ -> false,
-    };
-
-    function text(characters: list<unknown>): unknown -> match (unicode.characters_to_binary(characters)) {
-        s: string -> s,
-        _ -> characters,
-    };
 }
