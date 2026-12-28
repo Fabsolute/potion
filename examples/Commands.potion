@@ -1,0 +1,41 @@
+// Other programs: `Command.run` starts one, waits for its end, and gives its
+// exit status and its output.
+// Run: potion run examples/Commands.potion demo
+
+module Commands {
+    // Any exit status is an `Ok`; a program that could not run, or did not
+    // come to its end, is an `Error`.
+    export function describe(result: Result<Command.Done, CommandError>): string {
+        return match (result) {
+            Ok(Command.Done(0, output)) -> "ok: ${String.trim(output)}",
+            Ok(done) -> "status ${done.status}: ${String.trim(done.output)}",
+            Error(#not_found) -> "no such program",
+            Error((#timeout, output)) -> "too slow, after: ${String.trim(output)}",
+            Error(_) -> "cannot run it",
+        };
+    }
+
+    // No shell reads the arguments, so a user's text is only text.
+    export function echo(text: string): Result<string, CommandError> {
+        const done = Command.run("echo", [text])?;
+        return Ok(String.trim(done.output));
+    }
+
+    // The lines in order, by the program `sort`: `input` is its standard
+    // input.
+    export function sorted(lines: list<string>): Result<list<string>, CommandError> {
+        const done = Command.run("sort", input: String.join(lines, "\n"), env: {["LC_ALL"]: "C"})?;
+        return Ok(String.split(String.trim(done.output), "\n"));
+    }
+
+    export function demo(): Result<(string, list<string>, list<string>), CommandError> {
+        // `sh -c` is there for those who want a shell.
+        const results: list<Result<Command.Done, CommandError>> = [
+            Command.run("pwd", dir: "/"),
+            Command.run("sh", ["-c", "echo no tea >&2; exit 3"]),
+            Command.run("sh", ["-c", "echo part; sleep 60"], timeout: 200),
+            Command.run("no-such-program"),
+        ];
+        return Ok((echo("$HOME; ls *")?, sorted(["tea", "cake", "lemon"])?, List.map(results, describe)));
+    }
+}

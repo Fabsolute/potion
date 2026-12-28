@@ -4942,6 +4942,7 @@ module LibTour {
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
@@ -4956,6 +4957,7 @@ module LibTour {
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped; the interface `Html.Renderable` (see [HTML](html.md)) |
+| `Markdown` | `to_html(text)`: `Html` (see [Markdown](#markdown)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
 | `Option` | `unwrap_or(o, default)` (as a function value; otherwise `o ?? default`), `map(o, f)` |
@@ -5066,6 +5068,55 @@ module Notes {
   part (`"."` for a bare name).
 - Reading a big file in parts (line by line) is not there yet. Pure
   functions cannot use `File` or `Path`.
+
+### Other programs
+
+```potion
+module Repository {
+    export function last_commit(dir: string): Result<string, CommandError> {
+        const done = Command.run("git", ["log", "-1", "--format=%s"], dir: dir)?;
+        return Ok(done.status == 0 ? String.trim(done.output) : "no commit");
+    }
+
+    export function sorted(text: string): string {
+        return match (Command.run("sort", input: text, timeout: 5000)) {
+            Ok(Command.Done(0, output)) -> output,
+            Ok(done) -> "sort ended with ${done.status}",
+            Error((#timeout, _)) -> "too slow",
+            Error(_) -> "sort cannot run",
+        };
+    }
+}
+```
+
+- `Command.run(program, args)` starts a program, waits for its end and gives
+  a `Command.Done(status, output)`. `status` is its exit status, 0 for
+  success; any status is an `Ok`. A program ended by a signal has 128 and
+  the signal's number, as in a shell (137 for `kill -9`). `output` is what
+  it wrote, standard output and standard error in the order they came.
+  Bytes that are not UTF-8 become `�`.
+- `program` is a name looked for in `PATH`, or a path (`./build.sh`,
+  relative to `dir`). It gets the arguments as they are: no shell reads
+  them, so nothing in a user's text has to be quoted. For a shell's pipes
+  and `*`, run one: `Command.run("sh", ["-c", "ls | wc -l"])`, and never put
+  a user's text into that string.
+- `input` is all its standard input; without it, a program that reads finds
+  the end at once. `dir` is the folder it runs in. `env` is added to the
+  environment it gets from this program: `env: {["LANG"]: "C"}`. To give it
+  nothing else, run it by `env`: `Command.run("env", ["-i", "LANG=C",
+  "sort"])`.
+- `timeout` is in milliseconds (a minute, if not given), and `max_output` in
+  bytes (10 million). At the first of them the program is killed, with the
+  programs it started. It is so too when the process that called `run` ends.
+- An `Error` holds a `CommandError`: `#not_found` (no such program),
+  `#no_access` (the file may not be run), `#no_directory` (`dir` is no
+  folder), `(#timeout, output)` and `(#too_much_output, output)` with what
+  was written until then, or `(#other, reason)`.
+- The caller waits, so a server that must go on answering runs it in a
+  [task](#tasks) or a [`spawn` block](#spawn-blocks). A program that is
+  given its input bit by bit, or whose output is read while it runs, is not
+  there yet. It needs a `/bin/sh` (Linux, macOS), and pure functions cannot
+  use it.
 
 ### Dates and times
 
@@ -5467,6 +5518,33 @@ and each `${...}` is escaped for the place it is in (text, an attribute, a
 URL). `html"""..."""` may have `"` in it. `Html.to_string(page)` gives the
 text. A struct that is a `Html.Renderable` is written by its `render`. See
 [HTML](html.md).
+
+### Markdown
+
+```potion
+module Notes {
+    export function page(title: string, text: string): Html -> html"""
+        <h1>${title}</h1>
+        ${Markdown.to_html(text)}
+        """;
+}
+```
+
+- `Markdown.to_html(text)` gives a `Html`, so it stands in a page as it is.
+  The text may be a user's: HTML in it is escaped, never passed on, and a
+  link or an image leads only to `http`, `https`, `mailto`, `tel` or a path,
+  anything else to `about:invalid`, as [in `html"..."`](html.md#urls).
+- It reads headings (`# Tea`, or underlined by `===` or `---`), paragraphs,
+  lists in lists (`-`, `*`, `+`, `1.`), quotes (`>`), code (between
+  ` ``` `, indented, or `` `in a line` ``), tables, `*emphasis*`,
+  `**strong**`, links, images, `<https://...>`, rules (`---`) and line
+  breaks (two spaces or a `\` at a line's end), by the rules of CommonMark;
+  tables are GitHub's.
+- The first word after ` ``` ` is the code's class, for a program that
+  colours it: `<code class="language-potion">`.
+- Not read: links by reference (`[tea][1]`), and GitHub's other additions
+  (`~~struck~~`, `[x]` tasks, footnotes, addresses without `<` and `>`).
+  Quotes and lists go 32 deep in each other; what is deeper is text.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

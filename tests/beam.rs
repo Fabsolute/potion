@@ -5291,6 +5291,129 @@ module Alts {
 }
 
 #[test]
+fn lib_markdown() {
+    let dir = out_dir("lib_markdown");
+    let src = "module Md { export function html(text: string): string -> Html.to_string(Markdown.to_html(text)); }";
+    build_files(&[("Md.potion", src)], &potion::Options::default(), &dir);
+    let cases: &[(&str, &str)] = &[
+        ("", ""),
+        // Headings, rules and paragraphs.
+        ("# Tea #\n## A # b#\n####### no\nTea\n===\ntwo\nlines\n---\n***\n", "<h1>Tea</h1>\n<h2>A # b#</h2>\n<h1>####### no\nTea</h1>\n<h2>two\nlines</h2>\n<hr>\n"),
+        ("a  \nb\\\nc \n d\r\n\r\ne", "<p>a<br>\nb<br>\nc\nd</p>\n<p>e</p>\n"),
+        // Code.
+        ("```sh x\na <b>\n\n\tc\n```\n~~~\n```\n", "<pre><code class=\"language-sh\">a &lt;b&gt;\n\n\tc\n</code></pre>\n<pre><code>```\n</code></pre>\n"),
+        ("    a\n\n      b\n\nc", "<pre><code>a\n\n  b\n</code></pre>\n<p>c</p>\n"),
+        ("`a*b*` `` ` `` ` c", "<p><code>a*b*</code> <code>`</code> ` c</p>\n"),
+        // Lists: tight and loose, in each other, with code and a start.
+        ("- a\n- b\n  - c\n    d\ne\n\n* f\n", "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c\nd\ne</li>\n</ul>\n</li>\n</ul>\n<ul>\n<li>f</li>\n</ul>\n"),
+        ("3. a\n\n   b\n4. ```\n   x\n    y\n   ```\n", "<ol start=\"3\">\n<li>\n<p>a</p>\n<p>b</p>\n</li>\n<li>\n<pre><code>x\n y\n</code></pre>\n</li>\n</ol>\n"),
+        // A number that is not 1 does not start a list in a paragraph.
+        ("in\n1986. a\n- b", "<p>in\n1986. a</p>\n<ul>\n<li>b</li>\n</ul>\n"),
+        ("> a\nb\n> - c\n\nd", "<blockquote>\n<p>a\nb</p>\n<ul>\n<li>c</li>\n</ul>\n</blockquote>\n<p>d</p>\n"),
+        // Tables.
+        (
+            "|a|`b\\|c`|d|\n|:-|:-:|-:|\n|1|2|3|4|\n|5\n\ne | f",
+            "<table><thead><tr><th align=\"left\">a</th><th align=\"center\"><code>b|c</code></th><th align=\"right\">d</th></tr></thead><tbody>\n<tr><td align=\"left\">1</td><td align=\"center\">2</td><td align=\"right\">3</td></tr>\n<tr><td align=\"left\">5</td><td colspan=\"2\"></td></tr>\n</tbody></table>\n<p>e | f</p>\n",
+        ),
+        // Emphasis.
+        ("*a **b*** _c_ d_e_f **g*h* 2 * 3 \\*i*", "<p><em>a <strong>b</strong></em> <em>c</em> d_e_f *<em>g<em>h</em> 2 * 3 *i</em></p>\n"),
+        ("***a** b* *\"c\"* a*\"d\"*", "<p><em><strong>a</strong> b</em> <em>&quot;c&quot;</em> a*&quot;d&quot;*</p>\n"),
+        // Links and images.
+        (
+            "[a *b*](/x(y)?q=1&amp;r=2 \"T\") [c]( <d e> ) [[f](g)](h) <https://a.b/?c&d> <ada@a.b>",
+            "<p><a href=\"/x(y)?q=1&amp;r=2\" title=\"T\">a <em>b</em></a> <a href=\"d e\">c</a> [<a href=\"g\">f</a>](h) <a href=\"https://a.b/?c&amp;d\">https://a.b/?c&amp;d</a> <a href=\"mailto:ada@a.b\">ada@a.b</a></p>\n",
+        ),
+        ("![a *b* &lt;](c.png) [d] [e](f", "<p><img src=\"c.png\" alt=\"a b &lt;\"> [d] [e](f</p>\n"),
+        // Nothing a user writes is HTML, and no address runs.
+        ("<b onclick=\"x\">a</b> &copy; & &x\n\n<script>\n", "<p>&lt;b onclick=&quot;x&quot;&gt;a&lt;/b&gt; &copy; &amp; &amp;x</p>\n<p>&lt;script&gt;</p>\n"),
+        (
+            "[a](javascript:x) [b](JavaScript&colon;x) ![c](data:x) <javascript:x> [d](\"onclick=x)",
+            "<p><a href=\"about:invalid\">a</a> <a href=\"JavaScript&amp;colon;x\">b</a> <img src=\"about:invalid\" alt=\"c\"> <a href=\"about:invalid\">javascript:x</a> <a href=\"&quot;onclick=x\">d</a></p>\n",
+        ),
+        ("```x\"onclick=y\n```", "<pre><code class=\"language-x&quot;onclick=y\"></code></pre>\n"),
+    ];
+    let binary = |s: &str| format!("<<{}>>", s.bytes().map(|b| b.to_string()).collect::<Vec<_>>().join(","));
+    let mut checks: Vec<String> =
+        cases.iter().map(|(text, html)| format!("(fun(H) -> H =:= {} orelse {{H}} end)('Potion.Md':html({}))", binary(html), binary(text))).collect();
+    // Texts made to be slow take no longer than others of their size.
+    for text in ["<<\"*a _\">>", "<<\"[a](\">>", "<<\"![\">>", "<<\"[\">>", "<<\"> \">>", "<<\"- \">>", "<<\"`a``\">>", "<<\"<a\">>", "<<\"a*\">>"] {
+        checks.push(format!("begin T{0} = binary:copy({text}, 20000), element(1, timer:tc(fun() -> 'Potion.Md':html(T{0}) end)) < 20000000 end", checks.len()));
+    }
+    let checks: Vec<&str> = checks.iter().map(String::as_str).collect();
+    assert_erlang(&dir, &checks);
+}
+
+#[test]
+fn lib_command() {
+    let src = r#"
+module Programs {
+    type Told = Result<(int, string), CommandError>;
+    function told(result: Result<Command.Done, CommandError>): Told;
+    function told(Ok(done)) -> Ok((done.status, done.output));
+    function told(Error(why)) -> Error(why);
+
+    export function run(program: string, args: list<string>): Told -> told(Command.run(program, args));
+    export function shell(script: string): Told -> told(Command.run("sh", ["-c", script]));
+    export function fed(input: string, script: string): Told -> told(Command.run("sh", ["-c", script], input: input));
+    export function within(ms: int, script: string): Told -> told(Command.run("sh", ["-c", script], timeout: ms));
+    export function up_to(size: int, script: string): Told -> told(Command.run("sh", ["-c", script], max_output: size));
+    export function in_dir(dir: string, program: string): Told -> told(Command.run(program, dir: dir));
+    export function with_path(path: string, script: string): Told -> told(Command.run("hello", [script], env: {["PATH"]: path, ["X"]: "é 1"}, input: "in"));
+}
+"#;
+    let dir = out_dir("lib_command");
+    build_files(&[("Programs.potion", src)], &potion::Options::default(), &dir);
+    let tools = dir.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let hello = tools.join("hello");
+    std::fs::write(&hello, "#!/bin/sh\necho \"$1 $X ${PWD##*/}\"\n").unwrap();
+    std::fs::set_permissions(&hello, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let not_a_program = dir.join("Potion.Programs.beam");
+    let here = dir.file_name().unwrap().to_str().unwrap();
+    let t = |call: &str, want: &str| format!("'Potion.Programs':{call} =:= {want}");
+    // The programs `sleep 770N` still running.
+    let sleeping = r#"os:cmd("ps -A -o args | grep '^[s]leep 770'")"#;
+    let gone = format!("(fun Gone(0) -> false; Gone(N) -> case {sleeping} of [] -> true; _ -> timer:sleep(50), Gone(N - 1) end end)(100)");
+    let big = r#"binary:copy(<<"abcdefghij">>, 1000000)"#;
+    assert_erlang(
+        &dir,
+        &[
+            // No shell reads the arguments.
+            &t(r#"run(<<"echo">>, [<<"a  b">>, <<"$HOME; ls *">>, <<"\x{e9}"/utf8>>])"#, r#"{ok, {0, <<"a  b $HOME; ls * \x{e9}\n"/utf8>>}}"#),
+            &t(r#"shell(<<"echo out; echo err >&2; exit 3">>)"#, r#"{ok, {3, <<"out\nerr\n">>}}"#),
+            &t(r#"shell(<<"kill -9 $$">>)"#, "{ok, {137, <<>>}}"),
+            &t(r#"run(<<"printf">>, [<<"a\\377b\\303">>])"#, r#"{ok, {0, <<"a\x{fffd}b\x{fffd}"/utf8>>}}"#),
+            &t(r#"run(<<"echo">>, [<<0>>])"#, r#"{error, {other, <<"badarg">>}}"#),
+            // Standard input: all of it, and programs that read none or a part.
+            &t(r#"run(<<"cat">>, [])"#, "{ok, {0, <<>>}}"),
+            &t(r#"fed(<<"h\x{e9}llo"/utf8>>, <<"cat">>)"#, r#"{ok, {0, <<"h\x{e9}llo"/utf8>>}}"#),
+            &t(&format!(r#"fed({big}, <<"wc -c | tr -d ' '">>)"#), r#"{ok, {0, <<"10000000\n">>}}"#),
+            &t(&format!(r#"fed({big}, <<"exit 4">>)"#), "{ok, {4, <<>>}}"),
+            &t(&format!(r#"fed({big}, <<"head -c 3; exec 0<&-; sleep 0.3; echo end >&2">>)"#), r#"{ok, {0, <<"abcend\n">>}}"#),
+            &t(r#"fed(<<"x">>, <<"kill -9 $$">>)"#, "{ok, {137, <<>>}}"),
+            // Names, paths and folders.
+            &t(r#"run(<<"no-such-program">>, [])"#, "{error, not_found}"),
+            &t(r#"run(<<"./no-such-program">>, [])"#, "{error, not_found}"),
+            &t(&format!(r#"run(<<"{}">>, [])"#, not_a_program.display()), "{error, no_access}"),
+            &t(r#"in_dir(<<"/no/such">>, <<"ls">>)"#, "{error, no_directory}"),
+            &t(&format!(r#"in_dir(<<"{}">>, <<"./hello">>)"#, tools.display()), r#"{ok, {0, <<"  tools\n">>}}"#),
+            &t(&format!(r#"in_dir(<<"{}">>, <<"tools/hello">>)"#, dir.display()), &format!(r#"{{ok, {{0, <<"  {here}\n">>}}}}"#)),
+            &format!(r#"begin {{ok, {{0, <<"a \x{{e9}} 1 "/utf8, _/binary>>}}}} = 'Potion.Programs':with_path(<<"{}">>, <<"a">>), true end"#, tools.display()),
+            // Ended together with what it started; what it wrote until then.
+            &t(r#"within(300, <<"echo part; sleep 7701 & sleep 7702">>)"#, r#"{error, {timeout, <<"part\n">>}}"#),
+            &gone,
+            &t(r#"up_to(7, <<"yes">>)"#, r#"{error, {too_much_output, <<"y\ny\ny\ny">>}}"#),
+            // Also when the process that runs it ends.
+            &format!(r#"begin P = spawn(fun() -> 'Potion.Programs':shell(<<"sleep 7703 & sleep 7704">>) end), timer:sleep(500), {sleeping} =/= [] end"#),
+            "exit(P, kill)",
+            &gone,
+            // Nothing is left in the caller's mailbox.
+            "process_info(self(), message_queue_len) =:= {message_queue_len, 0}",
+        ],
+    );
+}
+
+#[test]
 fn try_in_named_arguments() {
     let src = r#"
 struct P(a: int, b: int) {

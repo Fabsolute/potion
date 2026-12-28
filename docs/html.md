@@ -171,8 +171,11 @@ The names of tags and attributes are not checked: `<my-list>` and
 
 ## HTML from elsewhere
 
-`Html.raw(text)` makes a `Html` of text that is HTML already, such as what a
-Markdown library gives. Nothing in it is escaped or checked, so never give
+`Markdown.to_html(text)` makes a `Html` of [Markdown](language.md#markdown), a
+user's too.
+
+`Html.raw(text)` makes a `Html` of text that is HTML already, such as what
+another program gives. Nothing in it is escaped or checked, so never give
 it text that a user wrote.
 
 ## Details

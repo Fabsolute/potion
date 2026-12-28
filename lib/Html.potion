@@ -24,8 +24,8 @@ extern module uri_string {
 /// Pages and parts of pages made with `html"..."` (see docs/html.md).
 module Html {
     /// `text` as HTML, as it is: nothing in it is escaped or checked. Only
-    /// for text that is HTML already and that no user wrote, such as what a
-    /// Markdown library gives.
+    /// for text that is HTML already and that no user wrote, such as what
+    /// another program gives (for Markdown there is `Markdown.to_html`).
     export function raw(text: string): Html -> Made.element(1, ((#"$potion_html", [text], []),));
 
     /// The page's text: `Html.to_string(html"<b>${"a < b"}</b>")` is
