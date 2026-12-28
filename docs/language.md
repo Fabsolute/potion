@@ -2221,7 +2221,8 @@ module Greetings {
   named, also one without a default (`greet(name: "Ada")`); an unknown
   name, a parameter given twice (by position and by name too), and a
   missing parameter without a default are errors. The arguments are
-  evaluated in the order they are written.
+  evaluated in the order they are written; the first `?` that finds an error
+  leaves the function, and the arguments after it are not evaluated.
 - Named arguments work in every call of a function by its name, extern
   ones too (with the names of its declaration), and in `value.f(...)` and
   server calls (`counter.add(by: 10)`). Not in calls of a function value

@@ -5291,6 +5291,94 @@ module Alts {
 }
 
 #[test]
+fn try_in_named_arguments() {
+    let src = r#"
+struct P(a: int, b: int) {
+    export function sum(p: P, x: int, y: int): int -> p.a + p.b + x * 100 + y * 1000;
+}
+module NT {
+    pattern Rect(w: int, h: int) -> (#rect, w, h);
+
+    /// Leaves `n` in the mailbox, to see what ran.
+    function r(n: int): Result<int, string> {
+        note(n);
+        return n < 0 ? Error("neg ${n}") : Ok(n);
+    }
+    function note(n: int): int { Erl.send(Erl.self(), (#ran, n)); return n; }
+    function add(a: int, b: int, c: int = 5): int -> a * 100 + b * 10 + c;
+    function half(a: float, b: float): float -> a + b / 2;
+    function check(a: int, b: int): Result<int, string> -> r(a - b);
+
+    export function made(x: int, y: int): Result<P, string> { return Ok(P(b: r(x)?, a: r(y)?)); }
+    export function shape(x: int, y: int): Result<Rect(int, int), string> { return Ok(Rect(h: r(x)?, w: r(y)?)); }
+    export function call(x: int, y: int): Result<int, string> {
+        const v = add(b: r(x)?, a: r(y)?);
+        return Ok(v);
+    }
+    // An argument without `?` between them.
+    export function between(x: int, y: int): Result<int, string> { return Ok(add(c: r(x)?, b: note(7), a: r(y)?)); }
+    export function method(x: int, y: int): Result<int, string> {
+        return Ok(P(1, 2).sum(y: r(x)?, x: add(r(7)?, c: r(8)?, b: r(y)?)));
+    }
+    export function outer(x: int): Result<int, string> { return Ok(check(b: r(x)?, a: r(1)?)?); }
+    export function in_list(x: int): Result<list<int>, string> { return Ok([r(0)?, add(a: r(x)?, b: add(b: r(4)?, a: r(3)?)), r(5)?]); }
+    export function floats(x: int): Result<float, string> { return Ok(half(b: r(x)?, a: r(1)?)); }
+    export function loops(x: int): Result<int, string> {
+        let t = 0;
+        for (const n in [1, 2]) { t += add(a: r(n)?, b: r(x)?); }
+        if (add(b: r(1)?, a: r(x)?) > 5) { t += 1; }
+        return Ok(t);
+    }
+    export function matched(x: int): Result<int, string> { return match (P(b: r(x)?, a: r(1)?)) { P(a, b) -> Ok(a + b) }; }
+}
+extern module erlang as Erl {
+    unchecked function self(): unknown;
+    function send(to: unknown, m: unknown): unknown;
+}
+"#;
+    let pure = r#"
+pure module NP {
+    function r(n: int): Result<int, string> { return n < 0 ? Error("neg") : Ok(n); }
+    function add(a: int, b: int): int { return a * 100 + b; }
+    export function f(x: int, y: int): Result<int, string> { return Ok(add(b: r(x)?, a: r(y)?)); }
+}
+"#;
+    let dir = out_dir("try_in_named_arguments");
+    build_files(&[("NT.potion", src)], &potion::Options::default(), &dir);
+    // What the call gives, and what ran, in order.
+    let t = |call: &str, want: &str, ran: &str| {
+        format!("(fun() -> V = 'Potion.NT':{call}, Ran = fun G() -> receive {{ran, N}} -> [N | G()] after 0 -> [] end end, {{V, Ran()}} end)() =:= {{{want}, {ran}}}")
+    };
+    assert_erlang(
+        &dir,
+        &[
+            "begin {ok, P} = 'Potion.NT':made(1, 2), [receive {ran, N} -> N after 0 -> none end || _ <- [1, 2, 3]] =:= [1, 2, none] andalso 'Potion.P':sum(P, 0, 0) =:= 3 end",
+            &t("made(-1, 2)", "{error, <<\"neg -1\">>}", "[-1]"),
+            &t("made(1, -2)", "{error, <<\"neg -2\">>}", "[1, -2]"),
+            &t("shape(1, 2)", "{ok, {rect, 2, 1}}", "[1, 2]"),
+            &t("shape(-1, 2)", "{error, <<\"neg -1\">>}", "[-1]"),
+            &t("call(1, 2)", "{ok, 215}", "[1, 2]"),
+            &t("between(1, 2)", "{ok, 271}", "[1, 7, 2]"),
+            &t("between(1, -2)", "{error, <<\"neg -2\">>}", "[1, 7, -2]"),
+            &t("between(-1, 2)", "{error, <<\"neg -1\">>}", "[-1]"),
+            &t("method(1, 2)", "{ok, 73803}", "[1, 7, 8, 2]"),
+            &t("outer(1)", "{ok, 0}", "[1, 1, 0]"),
+            &t("outer(7)", "{error, <<\"neg -6\">>}", "[7, 1, -6]"),
+            &t("in_list(2)", "{ok, [0, 3655, 5]}", "[0, 2, 4, 3, 5]"),
+            &t("floats(3)", "{ok, 2.5}", "[3, 1]"),
+            &t("loops(3)", "{ok, 371}", "[1, 3, 2, 3, 1, 3]"),
+            &t("loops(-3)", "{error, <<\"neg -3\">>}", "[1, -3]"),
+            &t("matched(4)", "{ok, 5}", "[4, 1]"),
+        ],
+    );
+    for mode in [Mode::Native, Mode::BeamOnly] {
+        let dir = out_dir(&format!("try_in_named_arguments_{mode:?}"));
+        build_with("NP", pure, &dir, mode);
+        assert_erlang(&dir, &["{'Potion.NP':f(1, 2), 'Potion.NP':f(1, -2)} =:= {{ok, 201}, {error, <<\"neg\">>}}"]);
+    }
+}
+
+#[test]
 fn named_patterns() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

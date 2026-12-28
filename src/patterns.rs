@@ -421,7 +421,7 @@ impl<'a> Finder<'a> {
         if taken_by_shape != acting {
             for k in acting {
                 let at = subst[k].span;
-                let tmp = format!("pattern@{}@{}@{k}", at.line, at.col);
+                let tmp = crate::ast::taken_argument(at, k);
                 let v = std::mem::replace(&mut subst[k], Expr::new(ExprKind::Var(tmp.clone()), at));
                 taken.push((tmp, v));
             }

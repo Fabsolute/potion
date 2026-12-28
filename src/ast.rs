@@ -2254,6 +2254,27 @@ pub struct MatchArm {
     pub span: Span,
 }
 
+/// The hidden name of an argument that is taken before its call (or before
+/// the shape of a named pattern), so that arguments run in the order written.
+pub fn taken_argument(at: Span, k: usize) -> String {
+    format!("taken@{}@{}@{k}", at.line, at.col)
+}
+
+impl MatchArm {
+    /// The name, in the one arm of a `match` that only takes such an argument
+    /// (`taken_argument`): the arm always runs, like the call it stands for.
+    pub fn takes_argument(&self) -> Option<&str> {
+        let mut p = &self.pattern;
+        while let Pattern::Typed(inner, ..) = p {
+            p = inner;
+        }
+        match p {
+            Pattern::Name(n, _) if n.starts_with("taken@") => Some(n),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ArmBody {
     /// `-> value`

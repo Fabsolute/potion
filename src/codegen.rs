@@ -3410,10 +3410,20 @@ enum Lifted {
     Plain(String, Expr),
 }
 
+/// The argument's name and the call, where these are the arms of a `match`
+/// that takes one of the call's arguments first (`MatchArm::takes_argument`).
+fn argument_taken(arms: &[MatchArm]) -> Option<(&str, &Expr)> {
+    match arms {
+        [MatchArm { body: ArmBody::Expr(call), .. }] => Some((arms[0].takes_argument()?, call)),
+        _ => None,
+    }
+}
+
 fn has_try(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Try(_) => true,
-        ExprKind::Match(value, _) | ExprKind::Cond(value, _, _) => has_try(value),
+        ExprKind::Match(value, arms) => has_try(value) || argument_taken(arms).is_some_and(|(_, call)| has_try(call)),
+        ExprKind::Cond(value, _, _) => has_try(value),
         ExprKind::Binary(BinOp::And | BinOp::Or, a, _) => has_try(a),
         _ => e.children().into_iter().any(has_try),
     }
@@ -4820,6 +4830,18 @@ impl FnGen {
             *e = Expr::new(ExprKind::Var(name), span);
             e.ty = ty;
             return;
+        }
+        if let ExprKind::Match(value, arms) = &mut e.kind {
+            // A later argument has a `?` too: this one is taken before it.
+            if let Some((name, call)) = argument_taken(arms).filter(|(_, call)| has_try(call)) {
+                let (name, call) = (name.to_string(), call.clone());
+                self.lift(value, out);
+                let span = value.span;
+                out.push(Lifted::Plain(name, std::mem::replace(&mut **value, Expr::new(ExprKind::Bool(false), span))));
+                *e = call;
+                self.lift(e, out);
+                return;
+            }
         }
         if let ExprKind::Match(value, _) | ExprKind::Cond(value, _, _) = &mut e.kind {
             self.lift(value, out);
