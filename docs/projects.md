@@ -276,11 +276,9 @@ module Shop {
   the setting.
 - `T` is a type with a [JSON form](language.md#json): `string`, `int`, `bool`,
   lists of them, `#eur | #usd`. Not a plain `atom` or a keyword list.
-- `"text"` in `sys.config` is
-  [Erlang's string](interop.md#erlangs-strings), a list of characters. Where `T`
-  asks for a `string` it is read as one, also inside a list, and so is
-  `<<"text">>`. (A `list<int>` stays a list. For letters outside ASCII, start
-  the file with `%% coding: utf-8`, and write `<<"çay"/utf8>>`.)
+- In `sys.config`, a Potion `string` is `<<"text">>`, or `<<"çay"/utf8>>` with
+  letters outside ASCII. `"text"` is [Erlang's own string](interop.md#erlangs-strings):
+  read it as a `list<int>` and convert it with `String.from_charlist`.
 - A struct that is [provided](language.md#provided-values) `once` reads the
   settings at the first use and keeps them; the code that uses it knows the
   type of each. A test can provide another one.
