@@ -160,12 +160,27 @@ fn is_tagged(t: &Type) -> bool {
     matches!(t, Type::Native(n, tag) if (n == "atom" || n == "ref") && !matches!(tag[..], [Type::Var(_)]))
 }
 
+/// Whether messages show `t` by the name of a `type`: a tagged type, a union,
+/// or a tuple that starts with an atom of its own (`(#down, K, ExitReason)`).
+fn has_name(t: &Type) -> bool {
+    match t {
+        Type::Union(_) => true,
+        // A recursive type in first place is not looked into: that would
+        // come back here while its own union is put in order.
+        Type::Tuple(ts) => match ts.first() {
+            Some(Type::Union(tags)) => tags.iter().all(|t| matches!(t, Type::AtomLit(_))),
+            tag => matches!(tag, Some(Type::AtomLit(_))),
+        },
+        t => is_tagged(t),
+    }
+}
+
 /// The names of `module`'s tagged types, in place of those it had.
 pub fn name_tagged_types<'a>(module: &str, decls: impl Iterator<Item = &'a TypeDecl>) {
     TAG_NAMES.with(|n| {
         let all = &mut n.borrow_mut().all;
         all.retain(|t| t.module != module);
-        all.extend(decls.filter(|d| is_tagged(&d.ty)).map(|d| TagName { module: module.into(), name: d.name.clone(), params: d.params.clone(), ty: d.ty.clone() }));
+        all.extend(decls.filter(|d| has_name(&d.ty)).map(|d| TagName { module: module.into(), name: d.name.clone(), params: d.params.clone(), ty: d.ty.clone() }));
     });
 }
 
@@ -198,20 +213,55 @@ fn tag_name(t: &Type) -> Option<String> {
                 let arg = &mut args[params.iter().position(|p| p == v).unwrap()];
                 arg.get_or_insert_with(|| t.clone()) == t
             }
-            (Type::Native(a, xs), Type::Native(b, ys)) if a == b && xs.len() == ys.len() => xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
-            (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
+            // `Result<void, E>`: `#ok` where `(#ok, T)` is.
+            (Type::Tuple(xs), Type::AtomLit(_)) => match &xs[..] {
+                [tag, arg] => tag == t && fits(arg, &Type::Void, params, args),
+                _ => false,
+            },
+            // The members are in the order of their texts, which the
+            // arguments change.
+            (Type::Union(xs), Type::Union(ys)) => {
+                let mut left: Vec<&Type> = ys.iter().collect();
+                xs.len() == ys.len()
+                    && xs.iter().all(|x| {
+                        let found = left.iter().position(|y| {
+                            let mut trial = args.to_vec();
+                            let fit = fits(x, y, params, &mut trial);
+                            if fit {
+                                args.clone_from_slice(&trial);
+                            }
+                            fit
+                        });
+                        found.map(|i| left.remove(i)).is_some()
+                    })
+            }
+            (Type::List(x), Type::List(y)) | (Type::Pid(x), Type::Pid(y)) | (Type::Server(x), Type::Server(y)) => fits(x, y, params, args),
+            (Type::Map(k, v), Type::Map(l, w)) => fits(k, l, params, args) && fits(v, w, params, args),
+            (Type::Fn(xs, r), Type::Fn(ys, s)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)) && fits(r, s, params, args),
+            (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
+            (Type::Native(a, xs), Type::Native(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
+            (Type::Struct(a, xs), Type::Struct(b, ys)) | (Type::Interface(a, xs), Type::Interface(b, ys)) | (Type::Rec(a, xs), Type::Rec(b, ys)) => {
+                a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args))
+            }
             _ => p == t,
         }
     }
-    let Type::Native(NativeName { written, .. }, _) = t else { return None };
-    if !is_tagged(t) {
+    let written = match t {
+        Type::Native(n, _) => &n.written,
+        _ => &None,
+    };
+    if TAG_NAMES.with(|n| n.borrow().off) || !has_name(t) {
         return None;
     }
     let (mut exact, mut core, mut own, mut other) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     TAG_NAMES.with(|n| {
         let names = n.borrow();
-        for d in names.all.iter().filter(|_| !names.off) {
+        for d in names.all.iter() {
             let mut args = vec![None; d.params.len()];
+            // Another module's union may only look the same.
+            if !is_tagged(t) && d.module != "Core" && d.module != names.here {
+                continue;
+            }
             if fits(&d.ty, t, &d.params, &mut args) {
                 if let Some(args) = args.into_iter().collect::<Option<Vec<Type>>>() {
                     let bare = d.module == "Core" || d.module == names.here;
@@ -219,6 +269,7 @@ fn tag_name(t: &Type) -> Option<String> {
                     let to = match written {
                         Some((m, n)) if *m == d.module && *n == d.name => &mut exact,
                         Some((_, n)) if d.module == "Core" && *n == d.name => &mut core,
+                        None if d.module == "Core" => &mut core,
                         _ if d.module == names.here => &mut own,
                         _ => &mut other,
                     };
@@ -714,6 +765,15 @@ impl Type {
 }
 
 impl Type {
+    /// `` `Status` (`#on | #off`) ``: a union's or a tuple's name does not say
+    /// what it takes, unless it is one everyone knows (`Option<int>`).
+    pub fn explained(&self) -> String {
+        match self {
+            Type::Union(_) | Type::Tuple(_) if tag_name(self).is_some_and(|n| !n.ends_with('>') && n != "number") => format!("`{self}` (`{}`)", self.text()),
+            t => format!("`{t}`"),
+        }
+    }
+
     /// The type written out, the same in every module: for what is compared
     /// or kept, where the text of messages may name a tagged type.
     pub fn text(&self) -> String {

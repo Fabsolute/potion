@@ -3237,8 +3237,8 @@ module Checked {
         &dir,
         &[
             "'Potion.Checked':good() =:= ok",
-            "try 'Potion.Checked':bad() of _ -> false catch error:{bad_return_type, {erlang, binary_to_atom, 1}, <<\"(#error, string) | #ok\">>, nope} -> true end",
-            "try 'Potion.Checked':bad_tuple() of _ -> false catch error:{bad_return_type, _, <<\"(#ok, int) | #none\">>, {1, 2}} -> true end",
+            "try 'Potion.Checked':bad() of _ -> false catch error:{bad_return_type, {erlang, binary_to_atom, 1}, <<\"Result<void, string>\">>, nope} -> true end",
+            "try 'Potion.Checked':bad_tuple() of _ -> false catch error:{bad_return_type, _, <<\"Option<int>\">>, {1, 2}} -> true end",
             "'Potion.Checked':find(<<\"abc\">>) =:= 1",
             "'Potion.Checked':find(<<\"xyz\">>) =:= -1",
             "'Potion.Checked':by_key(#{<<\"a\">> => 5, <<\"min\">> => 1}, <<\"a\">>) =:= 5",
@@ -8979,6 +8979,37 @@ fn topics() {
 }
 
 #[test]
+fn union_and_tuple_type_names() {
+    // A union, and a tuple that starts with an atom, are shown by the name of
+    // their `type`: the prelude's or the module's own.
+    let found = |types: &str, ty: &str| {
+        let src = format!("module M {{ {types} export function f(x: {ty}): bool -> x; }}");
+        compile_error(&[("M.potion", &src)], &potion::Options::default())
+    };
+    for (types, ty, shown) in [
+        ("", "Option<int>", "Option<int>"),
+        ("", "Result<void, string>", "Result<void, string>"),
+        ("", "list<Option<int | string>>", "list<Option<int | string>>"),
+        ("", "Down<string>", "Down<string>"),
+        ("type Status = #on | #off;", "Status", "Status"),
+        ("type Hit = (#hit, int);", "list<Hit>", "list<Hit>"),
+        // the prelude's name for the same type
+        ("type Answer = (#ok, int) | (#error, string);", "Answer", "Result<int, string>"),
+        // two names, or a tuple that others may write too: written out
+        ("type A = #a | #b; type B = #a | #b;", "A", "#a | #b"),
+        ("type Point = (int, int);", "Point", "(int, int)"),
+        // a recursive type in first place
+        ("type Tree = (Tree, int) | #leaf;", "(Tree, int)", "(M.Tree, int)"),
+    ] {
+        let message = found(types, ty);
+        assert!(message.contains(&format!("expected `bool`, found `{shown}`")), "{types} {ty}: {message}");
+    }
+    // What a name of the module's own takes is said beside it.
+    let message = compile_error(&[("M.potion", "module M { type Status = #on | #off; export function f(): Status -> #of; }")], &potion::Options::default());
+    assert!(message.contains("expected `Status` (`#off | #on`), found `#of`"), "{message}");
+}
+
+#[test]
 fn editor_check_accepts_every_example() {
     // The editor's single-file check must agree with a whole build.
     let mut failures = Vec::new();
@@ -9602,7 +9633,7 @@ module T {
         ("extern module m { function g(s: task<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `task` in an `extern` declaration yet"),
         ("module U { export pure function f(a: task<int>): int64 { return 1; } }", "`task<int>` can never be used in a pure function"),
         ("module U { export function f(): string { return Json.encode(Task.start(() -> 1)); } }", "has no JSON form"),
-        ("module U { export function f(): string { const t = Task.start(() -> {}); return Task.await_within(t, 1); } }", "found `#ok | #none`"),
+        ("module U { export function f(): string { const t = Task.start(() -> {}); return Task.await_within(t, 1); } }", "found `Option<void>`"),
         ("extern module \"Potion.task@\" as R { function start(): int; }\nmodule U { export function f(): int { return 1; } }", "an extern module is named by its name, not a string"),
     ];
     for (src, expected) in cases {
@@ -18521,9 +18552,9 @@ module All {
         ],
     );
     for (value, want) in [
-        ("<p title=${e}></p>", "cannot write a `E` here: only text goes in an attribute"),
-        ("<p title=\"${e}\"></p>", "cannot write a `E` here: only text goes in an attribute"),
-        ("<title>${e}</title>", "cannot write a `E` here: only text goes in an attribute, a `title`"),
+        ("<p title=${e}></p>", "cannot write an `E` here: only text goes in an attribute"),
+        ("<p title=\"${e}\"></p>", "cannot write an `E` here: only text goes in an attribute"),
+        ("<title>${e}</title>", "cannot write an `E` here: only text goes in an attribute, a `title`"),
         ("${p}", "cannot write a `P` here: put in its fields (`${value.field}`), or make it a `Html.Renderable`"),
         ("${[p]}", "cannot write a `list<P>` here: write each element as `Html`"),
         ("${o}", "take the value out first"),
@@ -18581,7 +18612,7 @@ fn html_errors() {
         ("<a href=\"data:${s}\"></a>", "cannot be used in a `data:` URL"),
         ("<a href=\"${s}:80\"></a>", "a `:` after the `${...}` at the start of a URL"),
         ("<a href=\"java${s}:80\"></a>", "a `:` after the `${...}`"),
-        ("${o}", "cannot write a `(#ok, string) | #none` here: take the value out first, as in `${name ?? \"\"}`"),
+        ("${o}", "cannot write an `Option<string>` here: take the value out first, as in `${name ?? \"\"}`"),
         ("${[s]}", "cannot write a `list<string>` here: write each element as `Html`"),
         ("${b}", "cannot write a `B` here: put in its fields"),
         ("${(1, 2)}", "it takes `string`, numbers, `bool`, atoms, `Html`, `list<Html>` and `#none`"),
@@ -18934,7 +18965,7 @@ fn narrowing_errors() {
         ("let x = p; if (x == #none) { return; } const l = () -> x + 1; x = #none;", "`x` is assigned, so this lambda must say which value it reads"),
         ("if (p == #none) { return; } const y = match (p) { 1 -> 0 };", "this `match` does not cover every `int`"),
         // `??=`.
-        ("let r: Option<int> = Ok(1); r ??= 3;", "`(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`"),
+        ("let r: Option<int> = Ok(1); r ??= 3;", "`Option<int>` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`"),
         ("let r = 1; r ??= 3;", "this `??=` can never run: `r` is a `int`, which has no `#none`"),
         ("let c = {\"a\": 1}; c[\"a\"] ??= 3;", "A missing key raises `badkey`"),
         ("const x = next(); x ??= 3;", "`x` is a `const` and cannot be assigned"),

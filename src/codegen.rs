@@ -59,6 +59,7 @@ use crate::ast::*;
 /// when the NIF is not loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
+    crate::ast::show_types_in(&module.name);
     let checked = module.checked_structs.iter().map(|c| (c.name.clone(), c.clone())).collect();
     let outer = CHECKED_STRUCTS.with(|c| c.replace(checked));
     let forms = in_module(Some(&module.name), || with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif)));

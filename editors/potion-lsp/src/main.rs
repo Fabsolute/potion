@@ -7719,7 +7719,7 @@ mod tests {
         assert!(hover_text(src, 7, 28).unwrap().starts_with("self(): pid<void>"));
         assert!(hover_text(src, 10, 25).unwrap().starts_with("self(): pid<Msg>"));
         assert_eq!(hover_text(src, 7, 19).as_deref(), Some("inner: pid<void>"));
-        assert_eq!(hover_text(src, 9, 15).as_deref(), Some("worker: pid<(#print, string) | #stop>"));
+        assert_eq!(hover_text(src, 9, 15).as_deref(), Some("worker: pid<Msg>"));
         assert_eq!(hover_text(src, 12, 26).as_deref(), Some("text: string"));
         // outer names inside the block
         let r = resolve::resolve(src).unwrap();
@@ -8133,7 +8133,7 @@ mod tests {
         };
         assert!(shown(1, "Options", 0).contains("export type Options = [port: int, \"x-id\": string, #inet]"));
         assert!(shown(7, "n,", 0).contains("n: int"), "{}", shown(7, "n,", 0));
-        assert!(shown(5, "p =", 0).contains("p: (#ok, int) | #none"), "{}", shown(5, "p =", 0));
+        assert!(shown(5, "p =", 0).contains("p: Option<int>"), "{}", shown(5, "p =", 0));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -8506,7 +8506,7 @@ mod tests {
         assert_eq!(hover_text(src, 3, 13).as_deref(), Some("x: int"));
         assert_eq!(hover_text(src, 9, 16).as_deref(), Some("x: int"));
         // parameters, also from a pattern parameter
-        assert_eq!(hover_text(src, 2, 22).as_deref(), Some("r: (#error, string) | (#ok, int)"));
+        assert_eq!(hover_text(src, 2, 22).as_deref(), Some("r: Result<int, string>"));
         assert_eq!(hover_text(src, 2, 33).as_deref(), Some("h: float"));
         // match arm bindings are narrowed
         assert_eq!(hover_text(src, 5, 19).as_deref(), Some("v: int"));

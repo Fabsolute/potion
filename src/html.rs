@@ -479,5 +479,5 @@ pub fn writable(t: &Type, place: &Place, span: Span) -> Result<()> {
         _ if *place == Place::Text => "it takes `string`, numbers, `bool`, atoms, `Html`, `list<Html>` and `#none`".to_string(),
         _ => "it takes `string`, numbers, `bool`, atoms and `#none`".to_string(),
     };
-    fail(format!("`${{...}}` cannot write a `{t}` here: {hint}"), span)
+    fail(format!("`${{...}}` cannot write {} `{t}` here: {hint}", crate::typecheck::article(&t.to_string())), span)
 }

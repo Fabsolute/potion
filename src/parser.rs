@@ -829,9 +829,6 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     }
     let me = module.name.clone();
     crate::ast::show_types_in(&me);
-    if me != "Core" {
-        crate::ast::name_tagged_types("Core", prelude.iter());
-    }
     // `stack`: the types being expanded, with their type arguments.
     fn expand(name: &str, args: Vec<Type>, decls: &[TypeDecl], stack: &mut Vec<(String, Vec<Type>)>, tparams: &[String], me: &str) -> std::result::Result<Type, String> {
         if let Some(plain) = name.strip_prefix("...").filter(|_| !tparams.iter().any(|p| p == name)) {
@@ -918,6 +915,14 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         take_mark(&full, args.len());
         finish_recursive(&full, d.params.clone(), def)?;
         Ok(Type::Rec(full, args))
+    }
+    if me != "Core" {
+        let core = prelude.iter().filter_map(|d| {
+            let own = d.params.iter().map(|p| Type::Var(p.clone())).collect();
+            let ty = expand(&d.name, own, prelude, &mut Vec::new(), &[], "Core").ok()?;
+            Some(TypeDecl { ty, ..d.clone() })
+        });
+        crate::ast::name_tagged_types("Core", core.collect::<Vec<_>>().iter());
     }
     // The module's types that name other modules' types may come back to
     // themselves through them: `resolve::qualified_types` expands those,
@@ -6485,7 +6490,7 @@ mod tests {
     #[test]
     fn unions_match_and_try() {
         let m = parse(lex("module M { type R = (#ok, int) | #none; function f(x: R | string): int | #none { return 1; } }").unwrap()).unwrap();
-        assert_eq!(m.types[0].ty.to_string(), "(#ok, int) | #none");
+        assert_eq!(m.types[0].ty.to_string(), "Option<int>");
         assert_eq!(m.functions[0].params[0].ty.to_string(), "(#ok, int) | #none | string");
         assert_eq!(m.functions[0].ret.to_string(), "#none | int");
         let e = parse_expr("match (x) { 0 -> 1, 1..9 if x > 2 -> 2, \"a:\" + rest -> 3, n: int -> { return 4; } {tea, ...others} -> 5, _ -> 6 }");
@@ -6529,7 +6534,7 @@ mod tests {
         let f = &m.functions[0];
         assert_eq!(f.type_params, ["K", "V"]);
         assert_eq!(f.params[0].ty, Type::map(Type::Var("K".into()), Type::Var("V".into())));
-        assert_eq!(f.ret.to_string(), "(#ok, (V, V)) | #none");
+        assert_eq!(f.ret.to_string(), "Option<(V, V)>");
         assert_eq!(m.externs[0].functions[0].type_params, ["T"]);
         assert_eq!(m.externs[0].functions[0].ret, Type::list(Type::Var("T".into())));
     }
