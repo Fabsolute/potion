@@ -5,8 +5,8 @@
 /// `Where` a function type with `...`, `call` takes a `map<string, string>`
 /// in place of the `...` (each parameter the annotation names, `${id}`, with
 /// its text) and gives `Ok(result)`, or `#none` when one is missing or
-/// is no `int` for an `int` parameter. For `Where` `Field`, `call` is the
-/// field.
+/// is no `int` for an `int` parameter. An annotation of a field has no
+/// `call`: there is nothing to call.
 ///
 ///     for (const route in annotations<Route, Fn<..., Request, Reply>>(orders)) {
 ///         const reply = route.call({"id": "12"}, req);

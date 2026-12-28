@@ -155,10 +155,9 @@ pub fn native_function(name: &str) -> Option<&'static crate::ast::Function> {
     modules().iter().find(|m| m.name == "Core")?.natives.iter().find(|f| f.name == name)
 }
 
-/// Whether struct `s` of the lib declares `name` as `native` (lib/Field.potion):
-/// the compiler gives it, in `fields<T>()` only.
-pub fn native_member(s: &str, name: &str) -> bool {
-    modules().iter().any(|m| m.name == s && (m.native_fields.iter().any(|f| f.name == name) || (m.fields.is_some() && m.natives.iter().any(|f| f.name == name))))
+/// Whether `name` is a `native struct` of the lib: there are no values of it.
+pub fn native_struct(name: &str) -> bool {
+    modules().iter().any(|m| m.name == name && m.native)
 }
 
 /// Core's `annotation`, `deprecated` or `validates`, which work only after `@`.
@@ -247,10 +246,11 @@ mod tests {
             let receives = f.receives.as_ref().map(|t| format!(" receives {t}")).unwrap_or_default();
             format!("{}<{}>({}): {}{receives}", f.name, f.type_params.join(", "), params.join(", "), f.ret)
         };
-        // What `fields<T>()` gives besides a field's name (see `crate::fields`).
+        // What a field of `fields<T>()` has (see `crate::fields`).
         let field = super::modules().iter().find(|m| m.name == "Field").unwrap();
-        let native: Vec<&str> = field.native_fields.iter().chain(field.fields.as_ref().unwrap()).map(|f| f.name.as_str()).chain(field.natives.iter().map(|f| f.name.as_str())).collect();
-        assert_eq!(native, ["type", "name", "of"]);
+        assert!(field.native);
+        let native: Vec<&str> = field.fields.iter().flatten().map(|f| f.name.as_str()).chain(field.natives.iter().map(|f| f.name.as_str())).collect();
+        assert_eq!(native, ["name", "type", "of"]);
         // What the type checker implements.
         assert_eq!(sig("send"), "send<T>(to: pid<T>, message: T): void");
         assert_eq!(sig("self"), "self<T>(): pid<T> receives T");

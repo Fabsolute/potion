@@ -211,11 +211,11 @@ fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
 }
 
 /// What `call` of an `Annotated` is for an annotation that goes on `place`:
-/// `Field`; a function type with `...` with a `map<string, string>` in its
+/// `void` for `Field`; a function type with `...` with a `map<string, string>` in its
 /// place and an `Option` of its result; another function type as it is.
 fn annotated_call(place: &Type) -> Option<Type> {
     match place {
-        Type::Struct(n, _) if n == "Field" => Some(place.clone()),
+        Type::Struct(n, _) if n == "Field" => Some(Type::Void),
         Type::Fn(ps, r) => match ps.iter().position(|p| *p == Type::Rest) {
             Some(at) => {
                 let mut ps = ps.clone();
@@ -5984,6 +5984,9 @@ impl FnCtx<'_> {
                         let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, span))?;
                         let fields = sig.fields.as_ref().unwrap();
                         match fields.iter().find(|f| f.name == *field) {
+                            Some(_) if sig.lib && s == "Annotated" && field == "call" && args.last() == Some(&Type::Void) => {
+                                return Err(CompileError::new("an annotation of a field has no `call`, which is for those of functions: it has `value` and `name`", span));
+                            }
                             Some(f) => field_type(&sig, f, args, span)?,
                             // `ada.with_value`: the function with `ada` filled in.
                             None => return self.method_value(e, scopes),
@@ -7138,6 +7141,9 @@ impl FnCtx<'_> {
         let name = name.clone();
         self.check_private(&name, span)?;
         let sig = self.struct_sig(&name).cloned().unwrap();
+        if sig.lib && crate::builtin::native_struct(&name) {
+            return Err(CompileError::new(format!("`{name}` is a `native struct`, which has no values: the compiler gives what it has, as for `f` in `[f in fields<T>() -> ...]`"), span));
+        }
         if let Some(tag) = extern_tag(&sig) {
             let elixir = tag.strip_prefix("Elixir.").unwrap_or(tag);
             return Err(CompileError::new(
@@ -12526,10 +12532,6 @@ fn unknown_struct(s: &str, span: Span) -> CompileError {
 /// "struct `User` has no field `x`", with the fields it has.
 fn no_field(s: &str, f: &str, fields: &[StructField]) -> String {
     let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name)).collect();
-    // (A program's own `Field` has other fields.)
-    if crate::builtin::native_member(s, f) && names == ["`name`"] {
-        return format!("a `{s}` has `{f}` only as the `f` of `[f in fields<T>() -> ...]`, while the program is compiled: this one has its name and nothing else");
-    }
     if crate::codegen::extern_struct(s).is_some() {
         let listed = if names.is_empty() { "none".to_string() } else { names.join(", ") };
         return format!("extern struct `{s}` lists no field `{f}` (it lists: {listed}): add `{f}: <type>` to its declaration in the extern block to use it");

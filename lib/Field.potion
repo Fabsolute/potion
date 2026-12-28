@@ -1,18 +1,17 @@
-/// A field of a struct: what a field's annotation goes on, in
-/// `@annotation<Field>`; in an `Annotated<V, Field>` read from a struct's
-/// table, the field; and `f` in `[f in fields<T>() -> ...]` (see `fields`).
+/// A field of a struct: what an annotation goes on in `@annotation<Field>`,
+/// and `f` in `[f in fields<T>() -> ...]` (see `fields`), where
+///
+/// - `f.name` is the field's name,
+/// - `f.type` is its type: in `<...>` the type itself (`Read.to<f.type>(x)`),
+///   elsewhere a value that says it, which is also its type: `#int`,
+///   `(#Option, #string)`, `#Address`.
+///
+/// It is `native`: the compiler gives all of it, and there are no values of it
+/// when the program runs.
 ///
 ///     @annotation<Field>
 ///     export function name(text: string): string -> text;
-///
-/// What is `native` here is there only in `fields<T>()`, while the program is
-/// compiled: a value of this struct has a name and nothing else.
-struct Field(name: string) {
-    /// The type of the field. In `<...>` it is the type itself
-    /// (`Read.to<f.type>(x)`); elsewhere a value that says it, which is also
-    /// its type: `#int`, `(#Option, #string)`, `#Address`.
-    native type: unknown;
-
+native struct Field(name: string, type: unknown) {
     /// The field's value in `value`, with the field's own type.
-    export native function of(value: unknown): unknown;
+    export function of(value: unknown): unknown;
 }

@@ -547,7 +547,8 @@ impl Reader {
     fn annotated(&self, st: &str, me: &Expr, row: &[Expr], span: Span, ty: Option<Type>) -> Result<Expr, CompileError> {
         let call = match &row[4].kind {
             ExprKind::Tuple(kind) => caller(st, me, &row[3], kind, span),
-            _ => typed(ExprKind::StructLit("Field".into(), vec![("name".into(), row[2].clone())]), span, Some(Type::Struct("Field".into(), vec![]))),
+            // (On a field there is nothing to call.)
+            _ => typed(ExprKind::Atom("undefined".into()), span, Some(Type::Void)),
         };
         let fields = vec![("value".into(), self.given(&row[1])?), ("name".into(), row[2].clone()), ("call".into(), call)];
         Ok(typed(ExprKind::StructLit("Annotated".into(), fields), span, ty))

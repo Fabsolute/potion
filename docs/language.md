@@ -1632,9 +1632,9 @@ module Columns {
 struct User(name: string, age: int, email: Option<string>): Table;
 ```
 
-`f` is a `Field`, which lib/Field.potion declares. Its `native type` and
-`native function of` exist only here, while the program is compiled: any other
-`Field` value has just its `name`. Only the lib can write `native` members.
+`f` is a `Field`, which lib/Field.potion declares as a `native struct`: the
+compiler gives what it has, and there are no values of it when the program
+runs. Only the lib can declare one.
 
 The compiler writes the comprehension out for each struct, before it checks
 types. For `User`, `schema` is
@@ -2963,7 +2963,7 @@ struct Orders(prefix: string) {
   text, and gives `Ok(result)`, or `#none` when a name is missing from
   the map or is not a number for an `int` parameter: here a
   `Fn<map<string, string>, Request, Option<Reply>>`. For a `Where` without
-  `...` it is `Where` itself; for `Field`, the field (`Field("created")`).
+  `...` it is `Where` itself. An annotation of a field has no `call`.
 - A field whose value is a function is called as `r.call(...)`, when the
   struct has no function of that name.
 - Only the annotations of a struct's functions and fields are read, not
