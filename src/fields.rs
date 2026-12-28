@@ -346,7 +346,8 @@ fn type_value(t: &Type, span: Span) -> Result<Expr> {
         Type::AtomLit(a) => Ok(with("atom", vec![atom(a)])),
         Type::Tuple(ts) => list("tuple", ts),
         Type::Fn(ps, r) => Ok(with("Fn", all(ps)?.into_iter().chain([type_value(r, span)?]).collect())),
-        Type::Struct(n, ts) | Type::Interface(n, ts) | Type::Rec(n, ts) | Type::Native(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
+        Type::Struct(n, ts) | Type::Interface(n, ts) | Type::Rec(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
+        Type::Native(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
         Type::Union(ms) => {
             let tagged = |tag: &str| {
                 ms.iter().find_map(|m| match m {
