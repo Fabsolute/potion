@@ -1603,6 +1603,73 @@ module Drawing {
 - Interfaces cannot be read or written as [JSON](#json), nor used in pure
   functions.
 
+### The fields of a struct
+
+`fields<T>()` in an interface's default body gives the fields of the struct
+that implements it:
+
+```potion
+interface Table for T {
+    function schema(): list<string> -> [f in fields<T>() -> "${f.name} ${Columns.sql_type(f.type)}"];
+    function to_row(value: T): map<string, unknown> -> {f in fields<T>() -> [f.name]: f.of(value)};
+    function from_row(row: map<string, unknown>): Result<T, string> ->
+        Ok(T([f in fields<T>() -> Columns.read<f.type>(row, f.name)?]));
+}
+
+module Columns {
+    export type SqlType = #int | #string | (#Option, SqlType);
+
+    export function sql_type(type: SqlType): string -> match (type) {
+        #int -> "bigint",
+        #string -> "text",
+        (#Option, inner) -> sql_type(inner),
+    };
+
+    export function read<A: json>(row: map<string, unknown>, name: string): Result<A, string> ->
+        Unknown.to<A>(Map.get(row, name) ?? #null);
+}
+
+struct User(name: string, age: int, email: Option<string>): Table;
+```
+
+The compiler writes the comprehension out for each struct, before it checks
+types. For `User`, `schema` is
+
+```
+["name ${Columns.sql_type(#string)}", "age ${Columns.sql_type(#int)}", "email ${Columns.sql_type((#Option, #string))}"]
+```
+
+- `f.name` is the field's name, a `string`. `f.of(value)` is the field's
+  value in `value`, a `T`, with the field's own type.
+- `f.type` is the field's type. In `<...>` and in `x: f.type` it is the type
+  itself. Elsewhere it is a value that says it, whose type is just that value:
+
+  | Field | `f.type` |
+  |---|---|
+  | `int`, `string`, `bool`, `bytes`, ... | `#int`, `#string`, `#bool`, `#bytes` |
+  | `list<int>`, `map<string, int>` | `(#list, #int)`, `(#map, #string, #int)` |
+  | `Option<int>`, `Result<int, string>` | `(#Option, #int)`, `(#Result, #int, #string)` |
+  | a struct `Address`, `Shop.Item`, `Page<int>` | `#Address`, `#"Shop.Item"`, `(#Page, #int)` |
+  | `#admin` | `(#atom, #admin)` |
+  | `int \| string` | `(#union, [#int, #string])` |
+  | `(int, string)` | `(#tuple, [#int, #string])` |
+  | `Fn<int, bool>` | `(#Fn, #int, #bool)` |
+
+  The name of a `type` is not kept: a field of `type Email = string` is a
+  `#string`.
+- A function says which types it takes with a type of its own, as `SqlType`
+  does. A field of another type is then a compile error at that field, and
+  no `_` is needed in the `match`. A parameter of type `unknown` takes every
+  field; its `match` needs a `_`. So does a `match` on `f.type` itself.
+- `T([f in fields<T>() -> ...])` builds the struct from a value for each
+  field. A `?` in it leaves the function at the first error.
+- `if` leaves fields out: `[f in fields<T>() if f.name != "id" -> ...]`. When
+  it only compares names and types, the fields it leaves out are not checked.
+- `fields<T>()` is the only source of its comprehension, a list or a map, and
+  works nowhere else. `f` is no value: it cannot be stored or passed on.
+- `f.type` as a value is an error for a field whose type holds a type
+  parameter of the struct (`x: A` in `struct Box<A>(x: A)`).
+
 ### Interfaces and servers
 
 ```potion

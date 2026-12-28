@@ -121,6 +121,24 @@ module Core {
     /// type parameter, is `inline`.
     export native function annotations<V, Where>(value: unknown): list<unknown>;
 
+    /// The fields of a struct, in the default body of an interface: `T` is
+    /// the struct that implements it.
+    ///
+    ///     interface Table for T {
+    ///         function columns(): list<string> -> [f in fields<T>() -> f.name];
+    ///         function texts(value: T): list<string> -> [f in fields<T>() -> Show.text(f.of(value))];
+    ///     }
+    ///
+    /// `f.name` is the field's name, `f.of(value)` its value in `value`, and
+    /// `f.type` its type: in `<...>` the type itself (`Read.to<f.type>(x)`),
+    /// elsewhere a value that says it (`#int`, `(#Option, #string)`). The
+    /// compiler writes the comprehension out for each struct, so each field
+    /// is checked with its own type.
+    ///
+    /// `T([f in fields<T>() -> ...])` builds the struct from a value for
+    /// each field.
+    export native function fields<T>(): list<Field>;
+
     /// Marks a function as one not to use anymore: each call of it warns
     /// with `message`, and `potion doc` shows it. It works only after `@`.
     ///

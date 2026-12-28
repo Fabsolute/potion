@@ -14530,6 +14530,112 @@ fn interfaces() {
 }
 
 #[test]
+fn fields_of_structs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("fields_of_structs");
+    let outs = build_bodies(&[("Fields.potion", &read_example("Fields.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "element(1, 'Potion.Fields':demo()) =:= [<<\"name text not null\">>, <<\"age bigint not null\">>, <<\"email text\">>]",
+            "element(2, 'Potion.Fields':demo()) =:= #{<<\"name\">> => <<\"Ada\">>, <<\"age\">> => 36, <<\"email\">> => {ok, <<\"ada@example.com\">>}}",
+            "element(3, 'Potion.Fields':demo()) =:= {ok, #'Potion.User':'User'{name = <<\"Ada\">>, age = 36, email = {ok, <<\"ada@example.com\">>}}}",
+            "element(4, 'Potion.Fields':demo()) =:= {error, <<\"age: the value is not of the type asked for\">>}",
+            "element(5, 'Potion.Fields':demo()) =:= [<<\"name\">>, <<\"age\">>]",
+            "element(6, 'Potion.Fields':demo()) =:= <<\"name=Eve, age=40, email=-\">>",
+            "element(7, 'Potion.Fields':demo()) =:= <<\"city=Lund, visited=yes\">>",
+        ],
+    );
+    // Every kind of type as a value, conditions, nesting, a field's type as
+    // the type of a name, generic structs, one without fields.
+    let types = "interface Types for T { function types(): list<unknown> -> [f in fields<T>() -> f.type]; }\n\
+        type Email = string;\n\
+        struct U(a: Fn<int, string, bool>, b: (int, string), c: Result<int, #no>, d: pid<int>, e: Result<void, string>, g: ref<#timer>, h: P<int>, k: bytes, l: unknown, m: Option<int | string>, n: float, o: #on, q: list<Option<int>>, r: map<string, U>, s: Email, t: int | string): Types;\n\
+        struct P<A>(x: A);\n";
+    let more = "interface More for T {\n\
+        function names(): list<string> -> [f in fields<T>() -> f.name];\n\
+        function same(v: T): T -> T([f in fields<T>() -> f.of(v)]);\n\
+        function pairs(): list<list<string>> -> [f in fields<T>() -> [g in fields<T>() if f.name != g.name -> \"${f.name}${g.name}\"]];\n\
+    }\n\
+    interface Some for T {\n\
+        function kinds(): list<string> -> [f in fields<T>() -> match (f.type) { #int -> \"i\", (#list, _) -> \"l\", _ -> \"?\" }];\n\
+        function next(v: T): list<int> -> [f in fields<T>() if f.type == #int -> f.of(v) + 1];\n\
+        function rest(v: T): map<string, unknown> -> {f in fields<T>() if f.name != \"a\" && !(f.type == #float) -> [f.name]: f.of(v)};\n\
+        function asked(): list<string> -> [f in fields<T>() if Q.odd(f.name) -> f.name];\n\
+        function twice(v: T): list<list<string>> {\n\
+            const out = [f in fields<T>() -> List.map([1, 2], (n: int) -> { const x: f.type = f.of(v); const y = x; return \"${f.name}${n}\"; })];\n\
+            return out;\n\
+        }\n\
+    }\n\
+    struct Pair<A>(x: list<A>, y: A): More;\n\
+    struct Empty(): More;\n\
+    struct Mixed(a: int, b: list<int>, c: string = \"x\", d: float = 1.0): Some;\n\
+    module Q {\n\
+        export function odd(s: string): bool -> s == \"b\";\n\
+        export function types(): list<unknown> -> U.types();\n\
+        export function more(): (list<string>, Pair<int>, list<list<string>>, Empty, list<string>) -> (Pair.names(), Pair([1], 2).same(), Pair.pairs(), Empty().same(), Empty.names());\n\
+        export function some(): (list<string>, list<int>, map<string, unknown>, list<string>, int) {\n\
+            const m = Mixed(1, [2]);\n\
+            return (Mixed.kinds(), m.next(), m.rest(), Mixed.asked(), List.length(m.twice()));\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("fields_of_structs_more");
+    let more = format!("{}{more}", types.replace("type Email = string;\n", "").replace("s: Email", "s: Mail.Email"));
+    let outs = build_bodies(&[("Q.potion", &more), ("Mail.potion", "module Mail { export type Email = string; }")], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.Q':types() =:= [{'Fn', int, string, bool}, {tuple, [int, string]}, {'Result', int, {atom, no}}, {pid, int}, {'Result', void, string}, {ref, {atom, timer}}, {'P', int}, bytes, unknown, {'Option', {union, [int, string]}}, float, {atom, on}, {list, {'Option', int}}, {map, string, 'U'}, string, {union, [int, string]}]",
+            "'Potion.Q':more() =:= {[<<\"x\">>, <<\"y\">>], #'Potion.Pair':'Pair'{x = [1], y = 2}, [[<<\"xy\">>], [<<\"yx\">>]], #'Potion.Empty':'Empty'{}, []}",
+            "'Potion.Q':some() =:= {[<<\"i\">>, <<\"l\">>, <<\"?\">>, <<\"?\">>], [2], #{<<\"b\">> => [2], <<\"c\">> => <<\"x\">>}, [<<\"b\">>], 4}",
+        ],
+    );
+    // In other namespaces, whose names the struct's file does not have.
+    let dir3 = out_dir("fields_of_structs_names");
+    build_bodies(
+        &[
+            ("Web/Row.potion", "namespace Web; interface Row for T { function shown(v: T): list<string> -> [f in fields<T>() -> Cols.show<f.type>(f.of(v), f.type)]; }"),
+            ("Web/Cols.potion", "namespace Web; module Cols { export type Kind = #int | #\"App.Deep\" | (#Option, Kind); export function show<A: json>(v: A, k: Kind): string -> Json.encode(v); }"),
+            ("App/User.potion", "namespace App; use Web; struct Deep(n: int); struct User(id: int, deep: Deep, more: Option<Deep>): Row;"),
+            ("Names.potion", "use App; module Names { export function demo(): list<string> -> User(1, Deep(2), #none).shown(); }"),
+        ],
+        &potion::Options::default(),
+        &dir3,
+    );
+    assert_erlang(&dir3, &["'Potion.Names':demo() =:= [<<\"1\">>, <<\"{\\\"n\\\":2}\">>, <<\"null\">>]"]);
+    // Errors about one field, at the field.
+    let table = "interface Table for T { function schema(): list<string> -> [f in fields<T>() -> Kinds.sql(f.type)]; }\nmodule Kinds { export type Sql = #int | (#Option, Sql); export function sql(k: Sql): string -> \"\"; }";
+    let source = "struct User(id: int,\n    height: Option<float>): Table;\nmodule Q { export function f(): int -> 0; }";
+    let message = compile_error(&[("Q.potion", source), ("Table.potion", table)], &potion::Options::default());
+    assert!(message.contains("field `height` of `User` does not fit `Table.schema`: type mismatch: expected `Kinds.Sql`, found `(#Option, #float)`"), "{message}");
+    let q = "\nmodule Q { export function f(): int -> 1; }";
+    let errors = [
+        ("interface I for T { function a(): list<string> -> [f in fields<T>(), x in [1] -> f.name]; }", "is the only source of its comprehension"),
+        ("interface I for T { function a(): int -> List.length(fields<T>()); }", "are only there one by one"),
+        ("interface I for T { function a(): list<string> -> [f in fields<T>() -> g(f)]; }", "is no value of its own: only `f.name`, `f.type` and `f.of(value)` can be used"),
+        ("interface I for T { function a(): list<string> -> [x in fields<T>() -> x.nam]; }", "has `x.name`, `x.type` and `x.of(value)`"),
+        ("interface I for T { function a(): T -> T([1, 2]); }", "`T(...)` is made of a value for each field"),
+        ("interface I for T { function a(): T -> T([f in fields<T>() if f.name == \"a\" -> 1]); }", "cannot leave any out with `if`"),
+        ("interface I for T { function a(): void { for (const f in fields<T>()) { IO.println(f.name); } } }", "not in a `for` statement"),
+        ("interface I for T { function a(): list<int> -> [f in fields<T>() -> List.length(List.map([1], f -> f))]; }", "`f` is the field here: give this another name"),
+        ("interface I for T { function a(): list<int> -> [f in fields<U>() -> 1]; }\nstruct U(x: int);", "write `fields<T>()`"),
+        ("struct U(x: int) { export function a(): list<string> -> [f in fields<U>() -> f.name]; }", "works in a default body of an interface"),
+        ("struct U(x: f.type);", "unknown module `f`"),
+        ("interface I for T { function a(): list<unknown> -> [f in fields<T>() -> f.type]; }\nstruct P<A>(x: list<A>): I;", "field `x` of `P` does not fit `I.a`: `A` is a type parameter of the struct"),
+        ("interface I for T { function a(v: T): list<string> -> [f in fields<T>() -> f.of(v)]; }\nstruct U(x: string, y: int): I;", "field `y` of `U` does not fit `I.a`: type mismatch: expected `string`, found `int`"),
+    ];
+    for (body, expected) in errors {
+        let message = compile_error(&[("Q.potion", &format!("{body}{q}"))], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
 fn constraints() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

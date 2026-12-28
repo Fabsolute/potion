@@ -1,0 +1,63 @@
+// `fields<T>()`: an interface that knows the fields of the structs that
+// implement it. The compiler writes the comprehension out for each struct.
+struct User(name: string, age: int, email: Option<string>): Table, Show;
+
+struct Place(city: string, visited: bool): Show;
+
+interface Table for T {
+    // `f.name` is the field's name, `f.type` its type as a value.
+    function schema(): list<string> -> [f in fields<T>() -> "${f.name} ${Fields.sql_type(f.type)}"];
+
+    // `f.of(value)` is the field's value, with its own type.
+    function to_row(value: T): map<string, unknown> -> {
+        f in fields<T>() -> [f.name]: f.of(value)
+    };
+
+    // `T([...])` builds the struct; in `<...>`, `f.type` is the type itself.
+    function from_row(row: map<string, unknown>): Result<T, string> ->
+        Ok(T([f in fields<T>() -> Fields.read<f.type>(row, f.name)?]));
+
+    // `if` leaves fields out.
+    function editable(): list<string> -> [f in fields<T>() if f.name != "email" -> f.name];
+}
+
+interface Show for T {
+    function show(value: T): string -> String.join([f in fields<T>() -> "${f.name}=${Fields.text(f.of(value))}"], ", ");
+}
+
+module Fields {
+    // The types a column can have: a field of any other type is a compile error.
+    export type SqlType = #int | #string | #bool | (#Option, SqlType);
+
+    export function sql_type(type: SqlType): string -> match (type) {
+        (#Option, inner) -> column(inner),
+        _ -> "${column(type)} not null",
+    };
+
+    function column(type: SqlType): string -> match (type) {
+        #int -> "bigint",
+        #string -> "text",
+        #bool -> "boolean",
+        (#Option, inner) -> column(inner),
+    };
+
+    // `T` is the field's type: `read<Option<string>>(row, "email")`.
+    export function read<T: json>(row: map<string, unknown>, name: string): Result<T, string> -> match (Map.get(row, name)) {
+        Ok(value) -> match (Unknown.to<T>(value)) {
+            Ok(v) -> Ok(v),
+            Error(why) -> Error("${name}: ${why}"),
+        },
+        _ -> Error("no column ${name}"),
+    };
+
+    export function text(x: int): string -> "${x}";
+    export function text(x: string): string -> x;
+    export function text(x: bool): string -> x ? "yes" : "no";
+    export function text(x: Option<string>): string -> x ?? "-";
+
+    export function demo(): (list<string>, map<string, unknown>, Result<User, string>, Result<User, string>, list<string>, string, string) {
+        const ada = User("Ada", 36, Ok("ada@example.com"));
+        const row = ada.to_row();
+        return (User.schema(), row, User.from_row(row), User.from_row({...row, "age": "old"}), User.editable(), User("Eve", 40, #none).show(), Place("Lund", true).show());
+    }
+}
