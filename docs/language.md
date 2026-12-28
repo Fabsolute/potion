@@ -1639,6 +1639,10 @@ module Columns {
 struct User(name: string, age: int, email: Option<string>): Table;
 ```
 
+`f` is a `Field`, which lib/Field.potion declares. Its `native type` and
+`native function of` exist only here, while the program is compiled: any other
+`Field` value has just its `name`. Only the lib can write `native` members.
+
 The compiler writes the comprehension out for each struct, before it checks
 types. For `User`, `schema` is
 

@@ -1,11 +1,18 @@
-/// What a field's annotation goes on, in `@annotation<Field>`; in an
-/// `Annotated<V, Field>` read from a struct's table, the field.
+/// A field of a struct: what a field's annotation goes on, in
+/// `@annotation<Field>`; in an `Annotated<V, Field>` read from a struct's
+/// table, the field; and `f` in `[f in fields<T>() -> ...]` (see `fields`).
 ///
 ///     @annotation<Field>
 ///     export function name(text: string): string -> text;
 ///
-/// In `[f in fields<T>() -> ...]` (see `fields`), `f` stands for a field
-/// while the program is compiled, and also has `f.type`, its type, and
-/// `f.of(value)`, its value. They are not fields of this struct: they have
-/// another type for each field, and nothing of `f` is left in the program.
-struct Field(name: string);
+/// What is `native` here is there only in `fields<T>()`, while the program is
+/// compiled: a value of this struct has a name and nothing else.
+struct Field(name: string) {
+    /// The type of the field. In `<...>` it is the type itself
+    /// (`Read.to<f.type>(x)`); elsewhere a value that says it, which is also
+    /// its type: `#int`, `(#Option, #string)`, `#Address`.
+    native type: unknown;
+
+    /// The field's value in `value`, with the field's own type.
+    export native function of(value: unknown): unknown;
+}

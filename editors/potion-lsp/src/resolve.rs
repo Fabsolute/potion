@@ -1670,6 +1670,15 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
         }
+        // `native type: unknown;` in the body (lib/Field.potion).
+        for k in close + 1..end {
+            if txt(k - 1) == "native" && txt(k + 1) == ":" && tokens.get(k).is_some_and(is_ident) {
+                let id = symbols.len();
+                symbols.push(Symbol { name: tokens[k].text.clone(), kind: SymKind::Field, def: k });
+                refs.insert(k, id);
+                fields.push((tokens[k].text.clone(), id));
+            }
+        }
         match structs.get_mut(&tokens[i + 1].text) {
             // Another part of a `partial` declaration.
             Some(sd) if sd.kind == kind => {
