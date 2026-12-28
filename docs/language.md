@@ -4939,7 +4939,7 @@ module LibTour {
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
-| `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)) |
+| `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |

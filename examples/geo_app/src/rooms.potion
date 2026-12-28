@@ -1,0 +1,9 @@
+module Rooms {
+    /// The areas of the rooms in `priv/rooms.txt`, a file that goes with the
+    /// program, in its release too.
+    export function areas(): Result<map<string, int>, File.FileError> {
+        const text = File.read(Application.priv(#geo_app, "rooms.txt"))?;
+        const rooms = [line in String.split(text, "\n") if (line != "") -> String.split(line, " ")];
+        return Ok({[name, side] in rooms -> [name]: GeoTools.Area.square(Int.parse(side) ?? 0)});
+    }
+}

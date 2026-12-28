@@ -15956,6 +15956,8 @@ fn potion_packages() {
     let app = base.join("geo_app");
     copy_dir(Path::new("examples/geo_tools"), &lib_dir);
     copy_dir(Path::new("examples/geo_app"), &app);
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Rooms", "areas"]).current_dir(&app).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{ok,#{<<\"Hall\">> => 4,<<\"Kitchen\">> => 16}}", "{}", String::from_utf8_lossy(&out.stderr));
     for d in [&lib_dir, &app] {
         let _ = std::fs::remove_dir_all(d.join("_build"));
         let _ = std::fs::remove_dir_all(d.join("doc"));
@@ -15973,7 +15975,7 @@ fn potion_packages() {
     assert!(built.iter().any(|f| f.starts_with("Potion.GeoTools.Area@nif") && f.ends_with(".so")), "{built:?}");
     // `check` and `doc` are about the project's own declarations.
     let (_, stdout, _) = potion(&app, &["check"]);
-    assert_eq!(stdout, "ok: module Labels\nok: struct Centimetres\nok: module Plan\n");
+    assert_eq!(stdout, "ok: module Labels\nok: struct Centimetres\nok: module Plan\nok: module Rooms\n");
     let (_, stdout, _) = potion(&app, &["run", "Labels", "main"]);
     assert!(stdout.starts_with("400 cm\n400 cm, 1600 cm around\n"), "{stdout}");
     let (code, _, _) = potion(&app, &["doc"]);
@@ -18571,6 +18573,67 @@ module All {
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(want), "{value}: {message}");
     }
+}
+
+/// The `priv` folders of a project and of a package it uses: while
+/// developing, in a release, and in the package.
+#[test]
+fn priv_folders() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("priv_folders");
+    let write = |path: &str, text: &str| {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("tools/potion.toml", "[project]\nname = \"tools\"\nversion = \"0.1.0\"\n[package]\ndescription = \"T\"\nlicenses = [\"MIT\"]\n");
+    write("tools/src/tools.potion", "namespace Tools;\nmodule Names { export function all(): string -> File.read(Application.priv(#tools, \"names/all.txt\")) |> Result.unwrap_or(\"none\"); }");
+    write("tools/priv/names/all.txt", "saw");
+    write("shop/potion.toml", "[project]\nname = \"shop\"\nversion = \"0.2.0\"\n[dependencies]\ntools = { path = \"../tools\" }\n");
+    write(
+        "shop/src/shop.potion",
+        "module Shop {\n\
+         export function demo(): (string, string, string) -> (text(), Tools.Names.all(), Path.name(Application.priv(#shop)));\n\
+         function text(): string -> File.read(Application.priv(#shop, \"hello.txt\")) |> Result.unwrap_or(\"none\");\n\
+         export function none(): string -> Application.priv(#nothing);\n}",
+    );
+    write("shop/priv/hello.txt", "hello");
+    let shop = dir.join("shop");
+    let potion = |at: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(at).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let run = |want: &str| {
+        let (ok, out, err) = potion(&shop, &["run", "Shop", "demo"]);
+        assert!(ok, "{err}");
+        assert_eq!(out, want);
+    };
+    run("{<<\"hello\">>,<<\"saw\">>,<<\"priv\">>}");
+    // A changed file, and a folder that is somewhere else now.
+    write("shop/priv/hello.txt", "bye");
+    std::fs::rename(dir.join("tools"), dir.join("kit")).unwrap();
+    write("shop/potion.toml", "[project]\nname = \"shop\"\nversion = \"0.2.0\"\n[dependencies]\ntools = { path = \"../kit\" }\n");
+    run("{<<\"bye\">>,<<\"saw\">>,<<\"priv\">>}");
+    let (ok, _, err) = potion(&shop, &["run", "Shop", "none"]);
+    assert!(!ok && err.contains("application `nothing` has no `priv` folder"), "{err}");
+
+    let (ok, _, err) = potion(&shop, &["release"]);
+    assert!(ok, "{err}");
+    let pkg = dir.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(shop.join("_build/release/shop-0.2.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    std::fs::rename(&shop, dir.join("gone")).unwrap();
+    std::fs::rename(dir.join("kit"), dir.join("gone_too")).unwrap();
+    let out = Command::new(pkg.join("bin/shop")).args(["run", "Shop", "demo"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{<<\"bye\">>,<<\"saw\">>,<<\"priv\">>}", "{}", String::from_utf8_lossy(&out.stderr));
+
+    let kit = dir.join("gone_too");
+    let (ok, _, err) = potion(&kit, &["package"]);
+    assert!(ok, "{err}");
+    assert_eq!(std::fs::read_to_string(kit.join("_build/package/tools-0.1.0/priv/names/all.txt")).unwrap(), "saw");
 }
 
 /// `Process.pid`: the pid of a server with a name, one of a key and one

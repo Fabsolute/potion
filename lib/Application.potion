@@ -1,3 +1,7 @@
+extern module code {
+    unchecked function priv_dir(app: atom): list<int> | (#error, #bad_name);
+    unchecked function where_is_file(name: list<int>): list<int> | #non_existing;
+}
 extern module application {
     unchecked function get_env(app: atom, key: atom): (#ok, unknown) | #undefined;
 }
@@ -16,5 +20,31 @@ module Application {
                 Error(why) -> raise "the setting `${key}` of `${app}`: ${why}",
             },
         };
+    }
+
+    /// The path of `path` in the `priv` folder of application `app`: the
+    /// files that go with a program, in its release too, beside potion.toml.
+    /// `Application.priv(#shop, "mail/welcome.txt")` for project `shop`, and
+    /// `Application.priv(#shop)` for the folder. The name is that of a project,
+    /// or of a package it uses. One without the folder raises; whether the
+    /// file is there is not looked at.
+    export function priv(app: atom, path: string = ""): string {
+        const dir = match (code.priv_dir(app)) {
+            (#error, _) -> packaged(app),
+            found: list<int> -> String.from_charlist(found),
+        };
+        return path == "" ? dir : Path.join(dir, path);
+    }
+
+    // A package of a release: with the program, whose modules it is among.
+    function packaged(app: atom): string {
+        const here = code.where_is_file(String.to_charlist("Potion.Application.beam"));
+        if (const at: list<int> = here) {
+            const dir = "${Path.parent(Path.parent(String.from_charlist(at)))}/packages/${app}/priv";
+            if (File.exists(dir)) {
+                return dir;
+            }
+        }
+        raise "application `${app}` has no `priv` folder";
     }
 }

@@ -243,6 +243,10 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         let rel = f.strip_prefix(root).map_err(|_| format!("{} is outside {}", f.display(), root.display()))?;
         copy(&f, &dir.join(rel))?;
     }
+    let files = root.join(crate::deps::PRIV);
+    if files.is_dir() {
+        crate::deps::copy_files(&files, &dir.join(crate::deps::PRIV))?;
+    }
     for entry in std::fs::read_dir(root).map_err(io(root))?.flatten() {
         let n = entry.file_name().to_string_lossy().to_string();
         let upper = n.to_ascii_uppercase();
