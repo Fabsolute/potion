@@ -9011,16 +9011,24 @@ fn tagged_atoms() {
     let cases: &[(&str, &str)] = &[
         ("module U { function g(t: atom<#table>) {} export function f() { g(#a); } }", "expected `atom<#table>`, found `#a`"),
         ("module U { function g(t: atom<#table>) {} export function f(a: atom) { g(a); } }", "expected `atom<#table>`, found `atom`"),
-        ("module U { function g(t: atom<#table>) {} export function f() { g(Node.self()); } }", "expected `atom<#table>`, found `atom<#node>`"),
-        ("module U { export function f(a: atom): node -> a; }", "expected `atom<#node>`, found `atom`"),
-        ("module U { export function f(t: atom<#table>): bool -> t == Node.self(); }", "`==` cannot be applied to `atom<#table>` and `atom<#node>`"),
+        ("module U { function g(t: atom<#table>) {} export function f() { g(Node.self()); } }", "expected `atom<#table>`, found `node`"),
+        ("module U { export function f(a: atom): node -> a; }", "expected `node`, found `atom`"),
+        ("module U { export function f(t: atom<#table>): bool -> t == Node.self(); }", "`==` cannot be applied to `atom<#table>` and `node`"),
         ("module U { export function f(a: ref<#a>, b: ref<#b>): bool -> a == b; }", "`==` cannot be applied to `ref<#a>` and `ref<#b>`"),
         ("module U { export function f(x: node | #none) {} }", "cannot be told apart at run time"),
         ("module U { export function f(x: atom<void>) {} }", "it cannot be `void`"),
-        ("module U { export pure function f(x: node): int -> 1; }", "cannot use `atom<#node>` in a pure function yet"),
+        ("module U { export pure function f(x: node): int -> 1; }", "cannot use `node` in a pure function yet"),
         ("module U { export function f(v: unknown): Result<node, string> -> Unknown.to<node>(v); }", "what an `atom` is about cannot be checked"),
-        ("extern module erlang { function node(): node; } module U {}", "`node` gives an `atom<#node>`: at run time only \"is an atom\" can be checked, not what made it. Declare it `unchecked function node(...)` to trust it"),
+        // A tagged type is shown by its name, with its module elsewhere.
+        ("module U { type Table = atom<#table>; function g(t: Table) {} export function f() { g(Node.self()); } }", "expected `Table`, found `node`"),
+        ("module U { type Chat<K, M> = atom<(#chat, K, M)>; export function f(t: list<Chat<string, int>>): node -> t; }", "expected `node`, found `list<Chat<string, int>>`"),
+        ("module U { type Handle<T> = atom<T>; export function f(t: atom<#a>): node -> t; }", "expected `node`, found `atom<#a>`"),
+        ("module U { type Timer = ref<#timer>; export function f(t: Timer): int -> t; }", "expected `int`, found `Timer`"),
+        ("extern module erlang { function node(): node; } module U {}", "`node` gives a `node`: at run time only \"is an atom\" can be checked, not what made it. Declare it `unchecked function node(...)` to trust it"),
     ];
+    let prices = ("Prices.potion", "extern module ets { unchecked function new(name: atom, options: list<atom>): atom<#table>; } module Prices { export type Table = atom<#table>; export function open(): Table -> ets.new(#p, []); }");
+    let elsewhere = compile_error(&[prices, ("U.potion", "module U { export function f(): int -> Prices.open(); }")], &potion::Options::default());
+    assert!(elsewhere.contains("expected `int`, found `Prices.Table`"), "{elsewhere}");
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
@@ -12685,15 +12693,115 @@ fn one_arrow() {
         ("f(n: int): (int, int) -> int { return (x, y) -> x + n; }", "written `Fn<int, int, int>`, or in parentheses"),
         ("f(n: int): () -> int { return () -> n; }", "written `Fn<int>`, or in parentheses"),
         ("f(g: Fn<int, int> | #none): int -> match (g) { q: (int) -> int -> q(1), #none -> 1 };", "written `Fn<int, int>`, or in parentheses"),
-        ("f(g: Fn<int, string, bool, float, int>): int -> 1;", "`Fn` takes at most 3 parameters: give this function type a name of its own, as in `type Handler = (int, string, bool, float) -> int;`"),
-        ("f(g: Fn): int -> 1;", "`Fn` needs the types of the function's parameters and, last, of its result: `Fn<Out>`, `Fn<In, Out>`"),
+        ("f(g: Fn): int -> 1;", "`Fn` needs the types of the function's parameters and, last, of its result: `Fn<int, string>` takes an `int` and gives a `string`"),
         ("f(g: Fn<void, int>): int -> 1;", "a function cannot take a `void` parameter"),
         ("f(g: Fn<int, ...>): int -> 1;", "its last type is the result"),
-        ("f(g: (int, int, int, int) -> int): Fn<int, int> -> g;", "expected `Fn<int, int>`, found `(int, int, int, int) -> int`"),
+        ("f(g: (int, int, int, int) -> int): Fn<int, int> -> g;", "expected `Fn<int, int>`, found `Fn<int, int, int, int, int>`"),
         ("f(xs: list<int>): list<int> -> List.map(xs, (x) => x);", "`=>` is not used"),
         ("f(xs: list<int>): string -> \"${List.sum(List.map(xs, x => x))}\";", "`=>` is not used"),
     ] {
         let message = compile_error(&[("Q.potion", &format!("module Q {{ export function {body} }}"))], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+/// `...A` and `...args: A`: any number of arguments.
+#[test]
+fn functions_with_any_number_of_arguments() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("functions_with_any_number_of_arguments");
+    let tools = r#"
+module Tools {
+    export inline function call<...A, R>(f: Fn<...A, R>, ...args: A): R -> f(...args);
+    export inline function twice<...A, R>(f: Fn<...A, R>, ...args: A): (R, R) {
+        const args1 = call(f, ...args);
+        return (args1, call(f, ...args));
+    }
+    export inline function lead<...A, R>(f: Fn<int, ...A, R>, ...args: A): R -> call(f, 7, ...args);
+    export inline function summed<T: number, ...A>(x: T, f: Fn<...A, T>, ...args: A): T -> x + f(...args);
+    export type Task<...In> = Fn<...In, int>;
+}
+"#;
+    let user = r#"
+module User {
+    function add(a: int, b: int): int -> a + b;
+    function both<T: number>(a: T, b: T): T -> a + b;
+    function half(x: float): float -> x / 2.0;
+    function text(a: int, b: string, c: int, d: float, e: bool): string -> "${a}${b}${c}${d}${e}";
+    function same<...A, R>(f: Fn<...A, R>): Fn<...A, R> -> f;
+    function run(t: Tools.Task<int, int>): int -> t(3, 4);
+    function none(t: Tools.Task): int -> t();
+    function count(xs: list<string>): int { IO.println("counted"); return List.length(xs); }
+    export function calls(): (int, string, string, int, list<int>) -> (
+        Tools.call(add, 1, 2),
+        Tools.call(text, 1, "a", 2, 3.5, true),
+        Tools.lead(text, "b", 2, 3.5, false),
+        Tools.call(() -> 5),
+        Tools.call(List.take, [1, 2, 3], 2),
+    );
+    export function pairs(): (int, int) -> Tools.twice(add, 1, 2);
+    export function numbers(): (float, int, float) -> (Tools.summed(1.5, both, 1.0, 2.0), Tools.summed(1, add, 2, 3), Tools.call(half, 3));
+    export function lambdas(): (int, int) -> (Tools.call((a, b) -> a * b, 3, 4), Tools.call((f: Fn<int, int>, x: int) -> f(x), x -> x + 1, 3));
+    export function kept(): int { const f = same(add); return f(1, 2) + run(add) + none(() -> 1); }
+    export function once(): int -> Tools.lead((n: int, k: int) -> n * k + k, count(["a", "b"]));
+    export function shadowed(): int { const args = 10; const f = 1; return Tools.call(add, args, f); }
+}
+"#;
+    build_bodies(&[("AnyArguments.potion", &read_example("AnyArguments.potion")), ("Tools.potion", tools), ("User.potion", user)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.AnyArguments':areas() =:= 7.0",
+            "'Potion.AnyArguments':texts() =:= <<\"1 2 x true 5\">>",
+            "'Potion.AnyArguments':given() =:= <<\"1 2 y false 9\">>",
+            "'Potion.AnyArguments':jobs() =:= 2",
+            "'Potion.User':calls() =:= {3, <<\"1a23.5true\">>, <<\"7b23.5false\">>, 5, [1, 2]}",
+            "'Potion.User':pairs() =:= {3, 3}",
+            "'Potion.User':numbers() =:= {4.5, 6, 1.5}",
+            "'Potion.User':lambdas() =:= {12, 4}",
+            "'Potion.User':kept() =:= 11",
+            "'Potion.User':once() =:= 16",
+            "'Potion.User':shadowed() =:= 11",
+            // Inline: no function of that name.
+            "not erlang:function_exported('Potion.Tools', call, 2)",
+        ],
+    );
+    let head = "inline function g<...A, R>(f: Fn<...A, R>, ...args: A)";
+    for (body, want) in [
+        ("export function f(): int -> call(add, 1, \"a\");".to_string(), "expected `int`, found `string`"),
+        ("export function f(): int -> call(add, 1);".into(), "`call` needs 2 arguments (`int`, `int`) for its `...` here, not 1"),
+        ("export function f(): int -> call(() -> 1, 1);".into(), "`call` needs no arguments for its `...` here, not 1"),
+        ("export function f(): int -> call();".into(), "`call` takes at least 1 argument but 0 were given"),
+        ("export function f(): int -> call(add, 1, b: 2);".into(), "have no names"),
+        ("export function f(): int -> call<int, int, int>(add, 1, 2);".into(), "it takes no type arguments"),
+        ("export function f(fs: list<Fn<int, int>>): list<int> -> List.map(fs, call);".into(), "write a lambda that calls it"),
+        ("export function f(t: (int, int)): int -> call(add, ...t);".into(), "passes on a function's `...` parameter"),
+        ("function g<...A, R>(f: Fn<...A, R>, ...args: A): R -> f(...args);".into(), "a function with a parameter like `...args` must be `inline`"),
+        (format!("{head}: R -> f(args);"), "as in `f(...args)`"),
+        (format!("{head}: R -> f(1);"), "as in `f(...args)`"),
+        (format!("{head}: int {{ const x = args; return 1; }}"), "it can only be passed on"),
+        (format!("{head}: int -> List.sum(...args);"), "passes on a function's `...` parameter"),
+        (format!("{head}: int; function g(_, _) -> 1;"), "has one body, no clauses"),
+        (format!("{head}: int -> 1; function g(): int -> 1;"), "it is the only `g`"),
+        ("export inline function g<...A>(n: int, ...args: A): int -> g(n - 1, n, ...args);".into(), "take a list in place of the `...`"),
+        ("inline function g<...A>(...args: A, x: int): int -> 1;".into(), "it is the last parameter"),
+        ("inline function g<...A>(x: int = 1, ...args: A): int -> 1;".into(), "no parameters with a default"),
+        ("function g<...A>(f: Fn<A, int>): int -> 1;".into(), "write `...A`"),
+        ("function g<A>(f: Fn<...A, int>): int -> 1;".into(), "`<...A>`"),
+        ("function g<...A>(f: Option<...A>): int -> 1;".into(), "`Option` takes one there"),
+        ("function g<...A>(f: (...A)): int -> 1;".into(), "stands for parameters of a function type"),
+        ("function g<...A, ...B>(f: Fn<...A, int>): int -> 1;".into(), "one `...` among type parameters"),
+        ("function g<...A>(f: Fn<...A, int>): int { const h = f.with(1); return 1; }".into(), "write a lambda"),
+        ("struct S<...A>(f: Fn<...A, int>);".into(), "only a function and a `type`"),
+        ("type P<...A, B = int> = Fn<...A, B>;".into(), "none of its type parameters has a default"),
+        ("type P<...A> = Fn<...A, int>; type P<T> = list<T>;".into(), "defined twice"),
+        ("export function f(): void { spawn call(add, 1, 2); }".into(), "cannot start an `inline` function"),
+    ] {
+        let src = format!("module Q {{ function add(a: int, b: int): int -> a + b; inline function call<...A, R>(f: Fn<...A, R>, ...args: A): R -> f(...args); {body} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(want), "{body}: {message}");
     }
 }
@@ -12717,6 +12825,9 @@ module Own {
     function four(a: int, b: int, c: int, d: int): string -> "${a}${b}${c}${d}";
     function apply(xs: list<int>, f: Fn<int, int>): list<int> -> List.map(xs, f);
     export function three(): string { const f = four.with(2, 3, 4); return f(1); }
+    function six(a: int, b: int, c: int, d: int, e: int, f: int): string -> "${a}${b}${c}${d}${e}${f}";
+    export function five(): string { const f = six.with(2, 3, 4, 5, 6); return f(1); }
+    export function lambda(): int { const f = (x: int, g: Fn<int, int>) -> g(x); const h = f.with(y -> y + 1); return h(1); }
     export function default(): string { const f = greet.with("Hi"); return f("Ada"); }
     export function by_number(): int { const f = X.add.with(2); return f(X(1)).n; }
     export function generic(xs: list<list<int>>): list<list<int>> -> List.map(xs, List.map.with((x: int) -> x * 2));
@@ -12737,6 +12848,8 @@ module Own {
             "'Potion.With':halves([3.0]) =:= [1.5]",
             "'Potion.With':early() =:= 101",
             "'Potion.Own':three() =:= <<\"1234\">>",
+            "'Potion.Own':five() =:= <<\"123456\">>",
+            "'Potion.Own':lambda() =:= 2",
             "'Potion.Own':default() =:= <<\"Hi Ada\">>",
             "'Potion.Own':by_number() =:= 3",
             "'Potion.Own':generic([[1, 2], [3]]) =:= [[2, 4], [6]]",
@@ -12753,7 +12866,7 @@ module Own {
         ("f(): int { const g = add.with(1, 2); return g(1); }", "needs 1, not 2"),
         ("f(): int { const g = add.with(b: 2); return g(1); }", "`with` takes no named arguments"),
         ("f(): int { const g = one.with(2); return g(1); }", "a `Fn<int, int>` has none"),
-        ("f(): int { const g = five.with(2, 3, 4, 5); return g(1); }", "at most 3 parameters"),
+        ("f(): int { const g = five.with(2, 3, 4); return g(1); }", "needs 4, not 3"),
         ("f(g: Fn<..., int, int>): int { const h = g.with(2); return h(1); }", "write a lambda"),
         ("f(): int { const g = List.take.with(2); return 1; }", "cannot tell what type parameter `T` of `List.take` is here"),
         ("f(): list<int> -> List.map([\"a\"], add.with(2));", "found `string`"),

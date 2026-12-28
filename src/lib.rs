@@ -366,6 +366,8 @@ fn compile_units(
     project: Option<&project::Project>,
     packages: &[project::Project],
 ) -> Result<Vec<CompileOutput>, FileError> {
+    // Not those of a program compiled before.
+    ast::forget_type_names();
     struct Unit {
         /// Which package it is from: 0 the program itself, `k` the package
         /// `packages[k - 1]`.

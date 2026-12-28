@@ -651,6 +651,9 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
         return format!("`{name}` takes no type arguments");
     }
     let required = defaults.iter().position(Option::is_some).unwrap_or(params.len());
+    if params.iter().any(|p| many(p)) {
+        return format!("`{name}` takes at least {} type argument(s): `{}`", params.len() - 1, form(name, params, defaults));
+    }
     let count = if required == params.len() { params.len().to_string() } else { format!("{required} to {}", params.len()) };
     format!("`{name}` takes {count} type argument(s): `{}`", form(name, params, defaults))
 }
@@ -690,27 +693,18 @@ pub fn defined_twice(d: &TypeDecl, args: Option<usize>) -> String {
 /// them takes.
 pub fn wrong_arity(forms: &[TypeDecl], shown: &str, args: &[Type]) -> String {
     if let [d] = forms {
+        if matches!(d.ty, Type::Fn(..)) && d.params.iter().any(|p| many(p)) {
+            return format!("`{shown}` needs the types of the function's parameters and, last, of its result: `{shown}<int, string>` takes an `int` and gives a `string`");
+        }
         return arity_error(shown, &d.params, &d.defaults);
     }
-    if !(shown.rsplit('.').next() == Some("Fn") && forms.iter().all(|d| matches!(d.ty, Type::Fn(..)))) {
-        let mut forms: Vec<&TypeDecl> = forms.iter().collect();
-        forms.sort_by_key(|d| d.params.len());
-        let list: Vec<String> = forms.iter().map(|d| format!("`{}`", form(shown, &d.params, &d.defaults))).collect();
-        return match args.len() {
-            0 => format!("`{shown}` needs type arguments: there is {}", list.join(", ")),
-            n => format!("`{shown}` does not take {n} type argument{}: there is {}", if n == 1 { "" } else { "s" }, list.join(", ")),
-        };
+    let mut forms: Vec<&TypeDecl> = forms.iter().collect();
+    forms.sort_by_key(|d| d.params.len());
+    let list: Vec<String> = forms.iter().map(|d| format!("`{}`", form(shown, &d.params, &d.defaults))).collect();
+    match args.len() {
+        0 => format!("`{shown}` needs type arguments: there is {}", list.join(", ")),
+        n => format!("`{shown}` does not take {n} type argument{}: there is {}", if n == 1 { "" } else { "s" }, list.join(", ")),
     }
-    if let Some((ret, params)) = args.split_last() {
-        let f = Type::Fn(params.to_vec(), Box::new(ret.clone()));
-        return format!(
-            "`{shown}` takes at most {} parameters: give this function type a name of its own, as in `type Handler = {};`",
-            forms.iter().map(|e| e.params.len()).max().unwrap_or(1) - 1,
-            f.arrow_text()
-        );
-    }
-    let forms: Vec<String> = forms.iter().map(|e| format!("`{shown}<{}>`", e.params.join(", "))).collect();
-    format!("`{shown}` needs the types of the function's parameters and, last, of its result: {}", forms.join(", "))
 }
 
 /// The arguments of a type that is a function type of its parameters
@@ -718,8 +712,10 @@ pub fn wrong_arity(forms: &[TypeDecl], shown: &str, args: &[Type]) -> String {
 pub fn check_fn_arguments(d: &TypeDecl, args: &[Type]) -> std::result::Result<(), String> {
     let Type::Fn(ps, r) = &d.ty else { return Ok(()) };
     let given = |t: &Type, wrong: &Type| match t {
-        Type::Named(n, a) if a.is_empty() => d.params.iter().position(|p| p == n).is_some_and(|i| args[i] == *wrong),
-        Type::Var(n) => d.params.iter().position(|p| p == n).is_some_and(|i| args[i] == *wrong),
+        Type::Named(n, _) | Type::Var(n) => d.params.iter().position(|p| p == n).is_some_and(|i| match &args[i] {
+            Type::Tuple(ts) if many(n) => ts.contains(wrong),
+            t => t == wrong,
+        }),
         _ => false,
     };
     if ps.iter().any(|p| given(p, &Type::Void)) {
@@ -832,8 +828,18 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         }
     }
     let me = module.name.clone();
+    crate::ast::show_types_in(&me);
+    if me != "Core" {
+        crate::ast::name_tagged_types("Core", prelude.iter());
+    }
     // `stack`: the types being expanded, with their type arguments.
     fn expand(name: &str, args: Vec<Type>, decls: &[TypeDecl], stack: &mut Vec<(String, Vec<Type>)>, tparams: &[String], me: &str) -> std::result::Result<Type, String> {
+        if let Some(plain) = name.strip_prefix("...").filter(|_| !tparams.iter().any(|p| p == name)) {
+            return Err(format!("`...{plain}` needs a type parameter that takes any number of types: `<...{plain}>`"));
+        }
+        if tparams.iter().any(|p| p.strip_prefix("...") == Some(name)) {
+            return Err(format!("`{name}` stands for any number of types: write `...{name}`, among the parameters of a function type"));
+        }
         if tparams.iter().any(|p| p == name) {
             if !args.is_empty() {
                 return Err(format!("type parameter `{name}` takes no type arguments"));
@@ -870,6 +876,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
                 args.push(t);
             }
         }
+        args = d.packed(args)?;
         if d.params.len() != args.len() {
             return Err(wrong_arity(&decls.iter().filter(|e| e.name == name).cloned().collect::<Vec<_>>(), name, &args));
         }
@@ -940,6 +947,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             }
         }
     }
+    crate::ast::name_tagged_types(&me, module.types.iter());
     for i in 0..module.type_defaults.len() {
         if let Some(t) = &module.type_defaults[i] {
             later_param(t, &module.type_params[i..], module.span)?;
@@ -986,6 +994,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     for s in module.structs.iter_mut() {
         resolve_types(s, prelude)?;
     }
+    crate::ast::show_types_in(&me);
     Ok(())
 }
 
@@ -1203,6 +1212,8 @@ struct Parser {
     iface_target: String,
     /// Reading a function's type parameters, which may have constraints.
     allow_bounds: bool,
+    /// Whether a type parameter may stand for any number of types (`...A`).
+    allow_many: bool,
     /// The `<T: number>` parameters of the function being read: `(T) x` casts.
     numbers: Vec<String>,
     required: bool,
@@ -1266,7 +1277,7 @@ impl Parser {
                 d
             })
             .collect();
-        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -2372,7 +2383,13 @@ impl Parser {
                 }
                 let tspan = self.advance().span;
                 let (tname, _) = self.ident()?;
-                let (params, defaults) = self.type_params_with_defaults()?;
+                self.allow_many = true;
+                let read = self.type_params_with_defaults();
+                self.allow_many = false;
+                let (params, defaults) = read?;
+                if params.iter().any(|p| many(p)) && defaults.iter().any(Option::is_some) {
+                    return Err(CompileError::new(format!("type `{tname}` takes any number of types (`...`), so none of its type parameters has a default"), tspan));
+                }
                 self.expect(Tok::Assign)?;
                 let ty = self.ty()?;
                 self.expect(Tok::Semi)?;
@@ -2908,7 +2925,11 @@ impl Parser {
 
     /// `(` params? `)`
     fn params(&mut self) -> Result<Vec<Param>> {
-        Ok(self.params_with_patterns()?.into_iter().map(|(p, _)| p).collect())
+        let params: Vec<Param> = self.params_with_patterns()?.into_iter().map(|(p, _)| p).collect();
+        match params.last().filter(|p| p.takes_rest()) {
+            Some(p) => Err(CompileError::new(format!("only an `inline function` has a parameter like `...{}`", p.name), p.span)),
+            None => Ok(params),
+        }
     }
 
     /// Parameters; a parameter may be a pattern, `(w, h): (int, int)`, which
@@ -2952,7 +2973,7 @@ impl Parser {
                 }
                 // `function f(0) -> ...;` or `function f(x) -> ...;`: a clause
                 // with no signature above it.
-                let named = matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon);
+                let named = matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) || *self.peek() == Tok::Ellipsis;
                 if !named && !self.current_fn.is_empty() {
                     let f = &self.current_fn;
                     return Err(CompileError::new(
@@ -2962,6 +2983,21 @@ impl Parser {
                         ),
                         self.span(),
                     ));
+                }
+                // `...args: A`: the arguments from here on.
+                if *self.peek() == Tok::Ellipsis {
+                    let at = self.advance().span;
+                    let (pname, pspan) = self.ident()?;
+                    self.expect(Tok::Colon)?;
+                    let (tname, _) = self.ident().map_err(|_| self.unexpected("the type parameter of `...` parameters, as in `f<...A>(...args: A)`"))?;
+                    if *self.peek() != Tok::RParen {
+                        return Err(CompileError::new(format!("`...{pname}` takes the arguments from there on: it is the last parameter and has no default"), at));
+                    }
+                    if let Some((p, _)) = params.iter().find(|(p, _): &&(Param, Option<Pattern>)| p.default.is_some()) {
+                        return Err(CompileError::new(format!("a function with `...{pname}` has no parameters with a default, and `{}` has one", p.name), at));
+                    }
+                    params.push((Param { name: pname, ty: Type::Named(format!("...{tname}"), vec![]), span: pspan, default: None, label: None }, None));
+                    break;
                 }
                 let (pname, pspan) = self.ident()?;
                 self.expect(Tok::Colon)?;
@@ -3051,8 +3087,10 @@ impl Parser {
         }
         let at = self.pos;
         self.allow_bounds = true;
+        self.allow_many = true;
         let read = self.type_params_with_defaults();
         self.allow_bounds = false;
+        self.allow_many = false;
         let (type_params, defaults) = read?;
         let bounds = std::mem::take(&mut self.bounds);
         if defaults.iter().any(Option::is_some) {
@@ -3069,6 +3107,9 @@ impl Parser {
         let with_patterns = self.params_with_patterns();
         self.current_fn.clear();
         let with_patterns = with_patterns?;
+        if let Some((p, _)) = with_patterns.last().filter(|(p, _)| !inline && p.takes_rest()) {
+            return Err(CompileError::new(format!("a function with a parameter like `...{}` must be `inline`: each call is compiled for the number of arguments it has", p.name), p.span));
+        }
         if let Some((p, _)) = with_patterns.iter().find(|(p, _)| p.default.is_some()) {
             let fixed = if handler == Some(Handler::Receive) {
                 Some("`receive`")
@@ -3139,6 +3180,9 @@ impl Parser {
             Vec::new()
         } else if *self.peek() == Tok::Semi {
             // A signature: the clauses follow.
+            if let Some((p, _)) = with_patterns.last().filter(|(p, _)| p.takes_rest()) {
+                return Err(CompileError::new(format!("a function with a parameter like `...{}` has one body, no clauses: its number of arguments is another one in each call", p.name), p.span));
+            }
             let semi = self.advance().span;
             clauses = Clauses::Signature;
             self.clauses(&name, handler.as_ref(), &with_patterns, gives, span, semi)?
@@ -3581,6 +3625,16 @@ impl Parser {
         let mut out: Vec<String> = Vec::new();
         let mut defaults: Vec<Option<Type>> = Vec::new();
         loop {
+            let any = *self.peek() == Tok::Ellipsis;
+            if any {
+                let at = self.advance().span;
+                if !self.allow_many {
+                    return Err(CompileError::new("only a function and a `type` take any number of types (`...A`)", at));
+                }
+                if out.iter().any(|p| many(p)) {
+                    return Err(CompileError::new("there is one `...` among type parameters at most", at));
+                }
+            }
             let (n, span) = self.ident().map_err(|_| self.unexpected("a type parameter name"))?;
             if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
                 return Err(CompileError::new(
@@ -3588,6 +3642,7 @@ impl Parser {
                     span,
                 ));
             }
+            let n = if any { format!("...{n}") } else { n };
             if out.contains(&n) {
                 return Err(CompileError::new(format!("type parameter `{n}` is listed twice"), span));
             }
@@ -3814,7 +3869,10 @@ impl Parser {
             let mut rest = None;
             while *self.peek() != Tok::RParen {
                 // `(..., Request) -> Reply`: any further parameters.
-                if *self.peek() == Tok::Ellipsis {
+                if *self.peek() == Tok::Ellipsis && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+                    self.advance();
+                    items.push(Type::Named(format!("...{}", self.ident()?.0), vec![]));
+                } else if *self.peek() == Tok::Ellipsis {
                     let at = self.advance().span;
                     if rest.is_some() {
                         return Err(CompileError::new("a function type has at most one `...`", at));
@@ -3830,9 +3888,13 @@ impl Parser {
                 }
             }
             self.expect(Tok::RParen)?;
+            let any = items.iter().find_map(|t| matches!(t, Type::Named(n, _) if many(n)).then(|| t.to_string()));
             let is_fn = *self.peek() == Tok::Arrow && (self.no_fn_type.is_none() || self.no_fn_type != self.depth());
             if let (Some(at), false) = (rest, is_fn) {
                 return Err(CompileError::new("`...` stands for parameters of a function type, as in `Fn<..., Request, Reply>`", at));
+            }
+            if let (Some(t), false) = (any, is_fn) {
+                return Err(CompileError::new(format!("`{t}` stands for parameters of a function type, as in `Fn<{t}, int>`"), span));
             }
             if is_fn {
                 self.advance();
@@ -3964,11 +4026,12 @@ impl Parser {
                     loop {
                         // `Fn<..., Request, Reply>`: any further parameters.
                         let at = self.span();
-                        let rest = name == "Fn" && self.eat(&Tok::Ellipsis);
+                        let any = *self.peek() == Tok::Ellipsis && matches!(self.tok_at(1), Some(Tok::Ident(_)));
+                        let rest = (any || name == "Fn") && self.eat(&Tok::Ellipsis);
                         if rest && args.contains(&Type::Rest) {
                             return Err(CompileError::new("a function type has at most one `...`", at));
                         }
-                        args.push(if rest { Type::Rest } else { self.ty()? });
+                        args.push(if rest && matches!(self.peek(), Tok::Ident(_)) { Type::Named(format!("...{}", self.ident()?.0), vec![]) } else if rest { Type::Rest } else { self.ty()? });
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -5307,7 +5370,10 @@ impl Parser {
                         continue;
                     }
                 }
-                args.push(self.expr()?);
+                let span = self.span();
+                let any = self.eat(&Tok::Ellipsis);
+                let value = self.expr()?;
+                args.push(if any { Expr::new(ExprKind::NamedArg(SPREAD.into(), Box::new(value)), span) } else { value });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -6174,6 +6240,7 @@ mod tests {
             ExprKind::Cond(c, a, b) => format!("({} ? {} : {})", show(c), show(a), show(b)),
             ExprKind::Default(a, b) => format!("({} ?? {})", show(a), show(b)),
             ExprKind::Placeholder => "_".into(),
+            ExprKind::NamedArg(n, v) if n == SPREAD => format!("...{}", show(v)),
             ExprKind::NamedArg(n, v) => format!("{n}: {}", show(v)),
             ExprKind::MethodCall(r, f, args) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::StructLit(n, fields) => {

@@ -5177,8 +5177,9 @@ fn compiler_doc(text: &str, line: usize) -> Option<String> {
 fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String> {
     let sym = &r.symbols[sym_id];
     let def = &r.tokens[sym.def];
-    // `<T>`: a type parameter
-    if sym.kind == resolve::SymKind::Type && sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") {
+    // `<T>`, `<...A>`: a type parameter
+    let before = sym.def.checked_sub(if sym.def > 0 && r.tokens[sym.def - 1].text == "..." { 2 } else { 1 });
+    if sym.kind == resolve::SymKind::Type && before.is_some_and(|b| matches!(r.tokens[b].text.as_str(), "<" | ",")) {
         // `<T: Money & Named>`
         let bound = r.symbols.iter().position(|s| std::ptr::eq(s, sym)).and_then(|id| Some((id, r.bounds(id)?))).map(|(id, (number, ifs))| {
             let mut all: Vec<String> = ifs;
@@ -8456,7 +8457,7 @@ mod tests {
         assert_eq!(hover(6, 28), "export function add(c: Counter, by: int): Counter");
         assert_eq!(hover(7, 30), "function twice(n: int, by: int): int");
         for (l, c) in [(6, 32), (7, 36)] {
-            assert!(hover(l, c).starts_with("export function with<T, A, R>("), "{}", hover(l, c));
+            assert!(hover(l, c).starts_with("export inline function with<T, ...A, R>("), "{}", hover(l, c));
         }
     }
 
@@ -8553,17 +8554,34 @@ mod tests {
     fn fn_types() {
         let src = "module M {\n    function f(g: Fn<int, int>, h: Fn<string>, k: Fn<..., int, string>): int -> g(1);\n    function d(): Fn<int, int> -> x -> x * 2;\n}\n";
         let at = |line0: usize, needle: &str, nth: usize| src.lines().nth(line0).unwrap().match_indices(needle).nth(nth).unwrap().0 as u32 + 1;
-        // of Core's several `Fn`s, the one with as many type arguments, with the doc of the first
+        // one `Fn` for any number of parameters
         let full = |line0: usize, col: u32| match hover(&Docs::new(), None, src, line0, col as usize).unwrap().contents {
             HoverContents::Markup(m) => m.value,
             _ => String::new(),
         };
         let g = full(1, at(1, "Fn<", 0));
-        assert!(g.starts_with("```potion\nexport type Fn<In, Out> = (In) -> Out\n```\n\nA function"), "{g}");
-        assert_eq!(hover_text(src, 1, at(1, "Fn<", 1) as usize).as_deref(), Some("export type Fn<Out> = () -> Out"));
-        assert_eq!(hover_text(src, 1, at(1, "Fn<", 2) as usize).as_deref(), Some("export type Fn<In1, In2, Out> = (In1, In2) -> Out"));
+        assert!(g.starts_with("```potion\nexport type Fn<...In, Out> = (...In) -> Out\n```\n\nA function"), "{g}");
+        assert_eq!(hover_text(src, 1, at(1, "Fn<", 1) as usize).as_deref(), Some("export type Fn<...In, Out> = (...In) -> Out"));
+        assert_eq!(hover_text(src, 1, at(1, "Fn<", 2) as usize).as_deref(), Some("export type Fn<...In, Out> = (...In) -> Out"));
         // a bare lambda's parameter
         assert_eq!(hover_text(src, 2, at(2, "x ->", 0) as usize).as_deref(), Some("x: int"));
+    }
+
+    #[test]
+    fn any_number_of_arguments() {
+        let src = "module M {\n    type Task<...In> = Fn<...In, void>;\n    inline function call<...A, R>(f: Fn<...A, R>, ...args: A): R -> f(...args);\n    function add(a: int, b: int): int -> a + b;\n    export function f(t: Task<int, int>): int -> call(add, 1, 2);\n}\n";
+        let at = |line0: usize, needle: &str, nth: usize| src.lines().nth(line0).unwrap().match_indices(needle).nth(nth).unwrap().0 + 1;
+        let hover = |l: usize, needle: &str, nth: usize| hover_text(src, l, at(l, needle, nth)).unwrap_or_default();
+        assert_eq!(hover(2, "args", 0), "args: ...A");
+        assert_eq!(hover(2, "args", 1), "args: ...A");
+        assert_eq!(hover(2, "A,", 0), "type parameter A");
+        assert_eq!(hover(2, "A)", 0), "type parameter A");
+        assert_eq!(hover(4, "Task", 0), "type Task<...In> = Fn<...In, void>");
+        assert_eq!(hover(4, "call", 0), "inline function call<...A, R>(f: Fn<...A, R>, ...args: A): R");
+        let r = resolve::resolve(src).unwrap();
+        let (l, a) = (2, |n: usize| at(2, "args", n));
+        assert!(r.symbol_at(l, a(0)).is_some());
+        assert_eq!(r.symbol_at(l, a(0)), r.symbol_at(l, a(1)));
     }
 
     #[test]

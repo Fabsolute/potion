@@ -404,6 +404,11 @@ fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotat
 }
 
 impl Sig {
+    /// Whether its last parameter is `...args: A`.
+    fn takes_rest(&self) -> bool {
+        matches!(self.params.last(), Some(Type::Var(n)) if many(n))
+    }
+
     /// The fewest and the most arguments it takes.
     fn takes(&self) -> (usize, usize) {
         (self.params.len() - self.defaults.iter().filter(|d| d.is_some()).count(), self.params.len())
@@ -1601,6 +1606,7 @@ pub fn default_sigs(all: &mut Interfaces) {
 
 /// Checks a module that may call the modules in `others`.
 pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
+    crate::ast::show_types_in(&module.name);
     let mut receives = HashMap::new();
     for (name, iface) in others.iter().filter(|(_, i)| i.contains_key(SERVER)) {
         // (A malformed `receive` is reported when its server is checked.)
@@ -5466,6 +5472,9 @@ impl FnCtx<'_> {
                 let ok = if t == Type::Void { Type::AtomLit("ok".into()) } else { Type::Tuple(vec![Type::AtomLit("ok".into()), t]) };
                 Type::union(vec![ok, failed]).map_err(|m| CompileError::new(m, span))?
             }
+            ExprKind::NamedArg(name, _) if name == SPREAD => {
+                return Err(misplaced_spread(span));
+            }
             ExprKind::NamedArg(name, _) => {
                 return Err(CompileError::new(
                     format!("`{name}: ...` names a parameter, and only a function called by its name has them: a function value takes its arguments by position"),
@@ -5839,14 +5848,21 @@ impl FnCtx<'_> {
             }
             ExprKind::Tuple(items) => {
                 let mut types = Vec::new();
+                // (`...args` among the arguments of a call, see `call`.)
+                let mut spread = false;
                 for item in items.iter_mut() {
+                    if matches!(&item.kind, ExprKind::NamedArg(n, _) if n == SPREAD) {
+                        types.extend(spread_type(item, scopes)?);
+                        spread = true;
+                        continue;
+                    }
                     let t = self.expr(item, scopes)?;
                     if t == Type::Void {
                         return Err(CompileError::new("a tuple cannot hold a `void` value", item.span));
                     }
                     types.push(t);
                 }
-                Type::Tuple(types)
+                if spread { pack(&types) } else { Type::Tuple(types) }
             }
             ExprKind::Map(entries) => {
                 let (keys, values): (Vec<&mut Expr>, Vec<&mut Expr>) = entries.iter_mut().map(|(k, v)| (k, v)).unzip();
@@ -6065,6 +6081,9 @@ impl FnCtx<'_> {
                     None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
                 }
             }
+            ExprKind::Var(name) if matches!(scopes.lookup(name), Some(Type::Var(n)) if many(&n)) => {
+                return Err(CompileError::new(format!("`{name}` is any number of values: it can only be passed on, as in `f(...{name})`"), span));
+            }
             ExprKind::Var(name) => match scopes.lookup(name) {
                 Some(t) => {
                     if !scopes.facts.places.is_empty() {
@@ -6199,10 +6218,7 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
-                for (arg, pt) in args.iter_mut().zip(ps) {
-                    let at = self.expr_expecting(arg, Some(pt), scopes)?;
-                    coerce(pt, arg, &at)?;
-                }
+                self.value_args(name, ps, args, scopes)?;
                 let ret = (**ret).clone();
                 let mut f = Expr::new(ExprKind::Var(name.clone()), span);
                 f.ty = Some(t.clone());
@@ -7728,10 +7744,7 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("`{f}` takes {} argument(s) but {} were given", ps.len(), args.len()), span));
                 }
                 let mut args = args;
-                for (arg, pt) in args.iter_mut().zip(ps) {
-                    let at = self.expr_expecting(arg, Some(pt), scopes)?;
-                    coerce(pt, arg, &at)?;
-                }
+                self.value_args(&f, ps, &mut args, scopes)?;
                 let ret = (**ret).clone();
                 e.kind = ExprKind::Apply(Box::new(field), args);
                 e.ty = Some(ret.clone());
@@ -9330,6 +9343,9 @@ impl FnCtx<'_> {
         if !named && (args.len() >= n || sig.defaults.is_empty()) {
             return Ok(());
         }
+        if let Some(a) = args.iter().find(|a| matches!(&a.kind, ExprKind::NamedArg(n, _) if n == SPREAD)) {
+            return Err(misplaced_spread(a.span));
+        }
         let short = name.rsplit('.').next().unwrap_or(name);
         if named && sig.names.is_empty() {
             let at = args.iter().find(|a| matches!(a.kind, ExprKind::NamedArg(..))).map_or(span, |a| a.span);
@@ -9409,6 +9425,24 @@ impl FnCtx<'_> {
         // Checked again: the arguments the last check added come again.
         while args.last().is_some_and(|a| matches!(&a.ty, Some(Type::Native(n, _)) if n == HIDDEN)) {
             args.pop();
+        }
+        // `...args: A`: the arguments from there on become one tuple, which
+        // has the position of the call (they may be one from an earlier check).
+        if sig.takes_rest() {
+            let at = sig.params.len() - 1;
+            if self.explicit.borrow().as_ref().is_some_and(|(s, _)| *s == span) {
+                return Err(CompileError::new(format!("`{name}` takes any number of arguments, whose types come from the call: it takes no type arguments `<...>`"), span));
+            }
+            if args.len() < at {
+                return Err(CompileError::new(format!("`{name}` takes at least {} but {} given", crate::arity::arguments(at), if args.len() == 1 { "1 was".into() } else { format!("{} were", args.len()) }), span));
+            }
+            if let Some(a) = args[at..].iter().find(|a| matches!(&a.kind, ExprKind::NamedArg(n, _) if n != SPREAD)) {
+                return Err(CompileError::new(format!("the arguments for `...` of `{name}` have no names"), a.span));
+            }
+            if !(args.len() == at + 1 && args[at].span == span && matches!(args[at].kind, ExprKind::Tuple(_))) {
+                let rest = args.split_off(at);
+                args.push(Expr::new(ExprKind::Tuple(rest), span));
+            }
         }
         self.arrange(name, sig, args, span)?;
         // A Rust function from code on the BEAM goes through a generated pure
@@ -9941,6 +9975,24 @@ impl FnCtx<'_> {
         f == "with" && scopes.lookup(m).is_none() && !self.others.contains_key(m) && self.sigs.contains_key(m)
     }
 
+    /// The arguments of a call of `name`, a value that is a function of
+    /// parameters `ps`. For a `...A` there it is given `...args`.
+    fn value_args(&self, name: &str, ps: &[Type], args: &mut [Expr], scopes: &Scopes) -> Result<()> {
+        for (arg, pt) in args.iter_mut().zip(ps) {
+            if !matches!(pt, Type::Var(n) if many(n)) {
+                let at = self.expr_expecting(arg, Some(pt), scopes)?;
+                coerce(pt, arg, &at)?;
+                continue;
+            }
+            match spread_type(arg, scopes)? {
+                Some(t) if t == *pt => arg.ty = Some(t),
+                Some(t) => return Err(CompileError::new(format!("type mismatch: expected `{pt}`, found `{t}`"), arg.span)),
+                None => return Err(CompileError::new(format!("`{name}` takes `{pt}` here, any number of arguments: pass on a parameter of that type, as in `{name}(...args)`"), arg.span)),
+            }
+        }
+        Ok(())
+    }
+
     /// `Counter.add.with(15)` is `Fn.with(Counter.add, 15)`, in lib/Fn.potion:
     /// `function`, whose type is `t`, with its parameters but the first.
     fn with_call(&self, e: &mut Expr, function: Expr, t: &Type, args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
@@ -9950,8 +10002,11 @@ impl FnCtx<'_> {
         if self.pure {
             return wrong("cannot use `with` in a pure function yet: write a lambda, as in `x -> add(x, 15)`".into());
         }
-        if params.contains(&Type::Rest) {
+        if params.iter().any(|p| *p == Type::Rest || matches!(p, Type::Var(n) if many(n))) {
             return wrong(format!("`with` needs to know a function's parameters, and a `{t}` may have any: write a lambda"));
+        }
+        if let Some(a) = args.iter().find(|a| matches!(&a.kind, ExprKind::NamedArg(n, _) if n == SPREAD)) {
+            return Err(CompileError::new("`with` takes each value by itself, not `...args`: write a lambda, as in `x -> f(x, ...args)`", a.span));
         }
         if let Some(named) = args.iter().find(|a| matches!(a.kind, ExprKind::NamedArg(..))) {
             return Err(CompileError::new("`with` takes no named arguments", named.span));
@@ -9961,9 +10016,6 @@ impl FnCtx<'_> {
         }
         if args.len() != wanted {
             return wrong(format!("`with` gives a function all its parameters but the first: a `{t}` needs {wanted}, not {}", args.len()));
-        }
-        if wanted > 3 {
-            return wrong(format!("`with` gives a function at most 3 parameters, and a `{t}` needs {wanted}: write a lambda"));
         }
         e.kind = ExprKind::RemoteCall("Fn".into(), "with".into(), std::iter::once(function).chain(args).collect());
         self.expr(e, scopes)
@@ -9975,6 +10027,9 @@ impl FnCtx<'_> {
     fn function_value(&self, e: &mut Expr, module: Option<&str>, name: &str, sig: &Sig, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let shown = module.map(|m| format!("{m}.{name}")).unwrap_or_else(|| name.to_string());
+        if sig.takes_rest() {
+            return Err(CompileError::new(format!("`{shown}` takes any number of arguments, so it is no value: write a lambda that calls it"), span));
+        }
         let want = self.want.borrow_mut().take();
         // With defaults, the expected function type says how many
         // parameters the value takes (`List.map(names, greet)`).
@@ -10568,7 +10623,16 @@ impl FnCtx<'_> {
         let mut found: Found = HashMap::new();
         let mut arg_types = vec![Type::Void; args.len()];
         // Lambdas last: their parameter types come from the other arguments.
-        let later: Vec<bool> = args.iter().map(|a| self.takes_expected(a, scopes)).collect();
+        let rest = sig.takes_rest().then(|| sig.params.len() - 1);
+        let later: Vec<bool> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match &a.kind {
+                // (The arguments for `...args`.)
+                ExprKind::Tuple(items) if Some(i) == rest => items.iter().any(|x| self.takes_expected(x, scopes)),
+                _ => self.takes_expected(a, scopes),
+            })
+            .collect();
         for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
             if !later[i] {
                 let at = self.expr(arg, scopes)?;
@@ -10620,6 +10684,14 @@ impl FnCtx<'_> {
         };
         for ((arg, pt), at) in args.iter_mut().zip(&sig.params).zip(&arg_types) {
             let want = subst(pt)?;
+            // `...args`, and another number of them than the function takes.
+            if let (Type::Var(n), Type::Tuple(ws), Type::Tuple(gs)) = (pt, &want, at) {
+                if many(n) && ws.len() != gs.len() {
+                    let list: Vec<String> = ws.iter().map(|t| format!("`{t}`")).collect();
+                    let needs = if ws.is_empty() { "no arguments".to_string() } else { format!("{} ({})", crate::arity::arguments(ws.len()), list.join(", ")) };
+                    return Err(CompileError::new(format!("`{name}` needs {needs} for its `...` here, not {}", gs.len()), span));
+                }
+            }
             coerce(&want, arg, at)?;
         }
         let ret = subst(&sig.ret)?;
@@ -10879,6 +10951,17 @@ fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool)
         (Type::Interface(pn, ps), a) if pn == ITERABLE && ps.len() == 1 && native_iterable(a).is_some() => {
             collect_exact(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
         }
+        (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.iter().any(|p| matches!(p, Type::Var(n) if many(n) && vars.contains(n))) => {
+            let at = ps.iter().position(|p| matches!(p, Type::Var(n) if many(n))).unwrap();
+            let after = ps.len() - at - 1;
+            if az.len() >= at + after && !az.contains(&Type::Rest) {
+                let end = az.len() - after;
+                ps[..at].iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
+                ps[at + 1..].iter().zip(&az[end..]).for_each(|(p, a)| collect_exact(p, a, vars, out));
+                collect_exact(&ps[at], &pack(&az[at..end]), vars, out);
+            }
+            collect_exact(pr, ar, vars, out);
+        }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
             collect_exact(pr, ar, vars, out);
@@ -10909,6 +10992,28 @@ fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool)
         }
         _ => {}
     }
+}
+
+/// The error for `...args` given to a function of so many parameters.
+fn misplaced_spread(span: Span) -> CompileError {
+    CompileError::new("`...` passes on a function's `...` parameter, to a function that takes any number of arguments there (`Fn<...A, R>`, or `...args: A`)", span)
+}
+
+/// The type of `...args` as an argument: `...A`, of the parameter `args` of
+/// the function around it. `None` for any other argument.
+fn spread_type(arg: &Expr, scopes: &Scopes) -> Result<Option<Type>> {
+    let ExprKind::NamedArg(n, inner) = &arg.kind else { return Ok(None) };
+    if n != SPREAD {
+        return Ok(None);
+    }
+    if let ExprKind::Var(name) = &inner.kind {
+        if let Some(t @ Type::Var(_)) = scopes.lookup(name) {
+            if matches!(&t, Type::Var(n) if many(n)) {
+                return Ok(Some(t));
+            }
+        }
+    }
+    Err(CompileError::new("`...` before an argument passes on a function's `...` parameter, as in `inline function call<...A, R>(f: Fn<...A, R>, ...args: A): R -> f(...args);`", arg.span))
 }
 
 /// What the arguments of a call say of each of its type parameters.

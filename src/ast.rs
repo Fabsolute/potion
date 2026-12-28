@@ -86,6 +86,92 @@ pub fn define_recursive(name: &str, params: Vec<String>, body: Type) {
     RECURSIVE.with(|r| r.borrow_mut().insert((name.to_string(), params.len()), (params, body)));
 }
 
+/// A `type` that names a tagged type, `type Table = atom<#table>;`.
+struct TagName {
+    module: String,
+    name: String,
+    params: Vec<String>,
+    ty: Type,
+}
+
+#[derive(Default)]
+struct TagNames {
+    all: Vec<TagName>,
+    /// The module being worked on, whose types are shown without it.
+    here: String,
+    /// Types are written without these names (see `union_order`).
+    off: bool,
+}
+
+thread_local! {
+    /// The names of the tagged types seen so far. A tag makes a type of its
+    /// own, so messages show it by its name.
+    static TAG_NAMES: std::cell::RefCell<TagNames> = Default::default();
+}
+
+/// Whether `t` is `atom<#table>`, `ref<#timer>` or the like (not `atom<T>`).
+fn is_tagged(t: &Type) -> bool {
+    matches!(t, Type::Native(n, tag) if (n == "atom" || n == "ref") && !matches!(tag[..], [Type::Var(_)]))
+}
+
+/// The names of `module`'s tagged types, in place of those it had.
+pub fn name_tagged_types<'a>(module: &str, decls: impl Iterator<Item = &'a TypeDecl>) {
+    TAG_NAMES.with(|n| {
+        let all = &mut n.borrow_mut().all;
+        all.retain(|t| t.module != module);
+        all.extend(decls.filter(|d| is_tagged(&d.ty)).map(|d| TagName { module: module.into(), name: d.name.clone(), params: d.params.clone(), ty: d.ty.clone() }));
+    });
+}
+
+pub fn forget_type_names() {
+    TAG_NAMES.with(|n| n.borrow_mut().all.clear());
+}
+
+/// Types are shown as `module` names them from here on.
+pub fn show_types_in(module: &str) {
+    TAG_NAMES.with(|n| n.borrow_mut().here = module.into());
+}
+
+/// `Table` for `atom<#table>`: this module's name for it, or the only one
+/// there is (`Prices.Table`; `node`, of Core).
+fn tag_name(t: &Type) -> Option<String> {
+    fn fits(p: &Type, t: &Type, params: &[String], args: &mut [Option<Type>]) -> bool {
+        match (p, t) {
+            (Type::Var(v), t) if params.contains(v) => {
+                let arg = &mut args[params.iter().position(|p| p == v).unwrap()];
+                arg.get_or_insert_with(|| t.clone()) == t
+            }
+            (Type::Native(a, xs), Type::Native(b, ys)) if a == b && xs.len() == ys.len() => xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
+            (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
+            _ => p == t,
+        }
+    }
+    if !is_tagged(t) {
+        return None;
+    }
+    let (mut own, mut other) = (Vec::new(), Vec::new());
+    TAG_NAMES.with(|n| {
+        let names = n.borrow();
+        for d in names.all.iter().filter(|_| !names.off) {
+            let mut args = vec![None; d.params.len()];
+            if fits(&d.ty, t, &d.params, &mut args) {
+                if let Some(args) = args.into_iter().collect::<Option<Vec<Type>>>() {
+                    let bare = d.module == "Core" || d.module == names.here;
+                    let name = if bare { d.name.clone() } else { format!("{}.{}", d.module, d.name) };
+                    if d.module == names.here { &mut own } else { &mut other }.push((name, args));
+                }
+            }
+        }
+    });
+    let (name, args) = match own.is_empty() {
+        false => own.swap_remove(0),
+        true if other.len() == 1 => other.swap_remove(0),
+        true => return None,
+    };
+    let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+    Some(if args.is_empty() { name } else { format!("{name}<{}>", args.join(", ")) })
+}
+
 thread_local! {
     /// While above zero, [`Type::union`] does not check that its members can
     /// be told apart: a recursive type's definition is being built and may
@@ -406,7 +492,7 @@ impl Type {
             Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
             Type::Server(m) => Type::Server(Box::new(m.resolve(lookup)?)),
             Type::Fn(ps, r) => Type::Fn(
-                ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?,
+                splice(ps, ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
                 Box::new(r.resolve(lookup)?),
             ),
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
@@ -429,7 +515,7 @@ impl Type {
             Type::List(e) => Type::list(e.subst(f)?),
             Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
             Type::Server(m) => Type::Server(Box::new(m.subst(f)?)),
-            Type::Fn(ps, r) => Type::Fn(ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?, Box::new(r.subst(f)?)),
+            Type::Fn(ps, r) => Type::Fn(splice(ps, ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?), Box::new(r.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
@@ -474,6 +560,9 @@ impl Type {
 
 impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(name) = tag_name(self) {
+            return f.write_str(&name);
+        }
         let s = match self {
             Type::Int => "int",
             Type::Int64 => "int64",
@@ -489,9 +578,6 @@ impl std::fmt::Display for Type {
             Type::Pid(m) => return write!(f, "pid<{m}>"),
             Type::Server(m) => return write!(f, "server<{m}>"),
             Type::Fn(ps, r) => {
-                if ps.len() > MAX_FN_PARAMS {
-                    return f.write_str(&self.arrow_text());
-                }
                 let items: Vec<String> = ps.iter().chain([&**r]).map(|t| t.to_string()).collect();
                 return write!(f, "Fn<{}>", items.join(", "));
             }
@@ -517,10 +603,7 @@ impl std::fmt::Display for Type {
                 return write!(f, "{n}<{}>", args.join(", "));
             }
             Type::Union(ms) => {
-                // A long function type in a union is grouped: `((int, int,
-                // int, int) -> int) | #none`.
-                let ms: Vec<String> =
-                    ms.iter().map(|t| if matches!(t, Type::Fn(ps, _) if ps.len() > MAX_FN_PARAMS) { format!("({t})") } else { t.to_string() }).collect();
+                let ms: Vec<String> = ms.iter().map(|t| t.to_string()).collect();
                 return f.write_str(&ms.join(" | "));
             }
             Type::Tuple(items) if items.len() == 1 => return write!(f, "({},)", items[0]),
@@ -533,9 +616,29 @@ impl std::fmt::Display for Type {
     }
 }
 
-/// How many parameters `Fn` takes (lib/Core.potion): a function type with
-/// more is shown with an arrow.
-pub const MAX_FN_PARAMS: usize = 3;
+/// The name of a `NamedArg` that is `...args`.
+pub const SPREAD: &str = "...";
+
+/// Whether a type parameter stands for any number of types: `...A`.
+pub fn many(name: &str) -> bool {
+    name.starts_with("...")
+}
+
+/// The types a `...A` stands for, as one: a tuple, or another `...B`.
+pub fn pack(ts: &[Type]) -> Type {
+    match ts {
+        [Type::Var(n)] if many(n) => ts[0].clone(),
+        _ => Type::Tuple(ts.to_vec()),
+    }
+}
+
+/// `...A` among types, once `A` is known, by the types of its tuple.
+fn splice(before: &[Type], after: Vec<Type>) -> Vec<Type> {
+    before.iter().zip(after).flat_map(|(b, a)| match (b, a) {
+        (Type::Var(n) | Type::Named(n, _), Type::Tuple(ts)) if many(n) => ts,
+        (_, a) => vec![a],
+    }).collect()
+}
 
 impl Type {
     /// A function type as `(int, string) -> bool`.
@@ -549,9 +652,12 @@ impl Type {
 
 /// The order of a union's members: by how they are written, with atoms
 /// after tuples as when they were written `:ok`, so that `Option<T>` reads
-/// `(#ok, T) | #none`. (The text itself settles any tie.)
+/// `(#ok, T) | #none`. (The text itself settles any tie.) The names of
+/// tagged types do not count: which are known changes while compiling.
 fn union_order(t: &Type) -> (String, String) {
+    let before = TAG_NAMES.with(|n| std::mem::replace(&mut n.borrow_mut().off, true));
     let text = t.to_string();
+    TAG_NAMES.with(|n| n.borrow_mut().off = before);
     (text.replace('#', ":"), text)
 }
 
@@ -590,6 +696,9 @@ impl TypeDecl {
     /// `type Response<T, E = string>` takes 1 or 2. Declarations of one name
     /// are told apart by it.
     pub fn takes(&self) -> std::ops::RangeInclusive<usize> {
+        if self.params.iter().any(|p| many(p)) {
+            return self.params.len() - 1..=255;
+        }
         self.defaults.iter().position(Option::is_some).unwrap_or(self.params.len())..=self.params.len()
     }
 
@@ -597,6 +706,23 @@ impl TypeDecl {
     /// to itself (not only to another one of its name).
     pub fn refers_to_itself(&self, full: &str) -> bool {
         matches!(&self.ty, Type::Rec(n, args) if n == full && args.len() == self.params.len())
+    }
+
+    /// `args`, with those for a `...In` as one.
+    pub fn packed(&self, args: Vec<Type>) -> std::result::Result<Vec<Type>, String> {
+        let at = self.params.iter().position(|p| many(p));
+        let after = at.map_or(0, |at| self.params.len() - at - 1);
+        let under = match at {
+            Some(at) if args.len() >= at + after => at..args.len() - after,
+            _ => 0..0,
+        };
+        if let Some((_, t)) = args.iter().enumerate().find(|(i, t)| !under.contains(i) && matches!(t, Type::Var(n) if many(n))) {
+            return Err(format!("`{t}` is any number of types, and `{}` takes one there", self.name));
+        }
+        if at.is_none() || args.len() < self.params.len() - 1 {
+            return Ok(args);
+        }
+        Ok([&args[..under.start], &[pack(&args[under.clone()])], &args[under.end..]].concat())
     }
 
     /// The first number of type arguments both this and `other`, of the same
@@ -1322,6 +1448,11 @@ pub struct Param {
 }
 
 impl Param {
+    /// `...args: A`: the arguments of a call from there on.
+    pub fn takes_rest(&self) -> bool {
+        matches!(&self.ty, Type::Var(n) | Type::Named(n, _) if many(n))
+    }
+
     /// The name callers use (in named arguments).
     pub fn shown(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)

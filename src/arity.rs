@@ -109,6 +109,9 @@ pub fn separate(module: &mut Module) -> Result<()> {
         if !others.is_empty() && fixed.contains(&name) {
             return Err(CompileError::new(format!("`{name}` is a function the server's process calls: there is one of it"), f.span));
         }
+        if let Some(p) = others.iter().chain([&f]).filter(|_| !others.is_empty()).find_map(|g| g.params.iter().find(|p| p.takes_rest())) {
+            return Err(CompileError::new(format!("`{name}` with `...{}` takes any number of arguments, so it is the only `{name}`", p.name), f.span));
+        }
         others.push(f);
     }
     let seen: HashMap<String, usize> = seen.into_iter().map(|(name, fs)| (name, fs.len())).collect();
