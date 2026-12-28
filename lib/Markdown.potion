@@ -1,0 +1,857 @@
+extern module string {
+    unchecked function trim(text: string, side: #leading | #trailing | #both, characters: list<int>): string;
+    unchecked function next_codepoint(text: string): list<int>;
+}
+extern module binary {
+    unchecked function match as find(text: string, any: list<string>): (int, int) | #nomatch;
+    unchecked function at(text: string, place: int): int;
+}
+extern module erlang {
+    unchecked function byte_size(text: string): int;
+    unchecked function binary_part(text: string, start: int, length: int): string;
+    unchecked function hd(points: list<int>): int;
+}
+extern module unicode {
+    unchecked function characters_to_binary(text: string): string | (#incomplete, string, bytes);
+}
+
+/// Text written in Markdown, as HTML: `Markdown.to_html("# Tea\n\n*Hot*.")`.
+module Markdown {
+    // A list is tight when no blank line separates its items or their
+    // parts: their paragraphs are then written without `<p>`.
+    type Block = (#heading, int, string)
+        | (#paragraph, string)
+        | (#code, string, string)
+        | (#quote, list<Block>)
+        | (#bullets, bool, list<list<Block>>)
+        | (#numbers, int, bool, list<list<Block>>)
+        | (#table, list<Align>, list<string>, list<list<string>>)
+        | #rule;
+    type Align = #left | #right | #center | #none;
+
+    type Piece = string
+        | (#code, string)
+        | (#entity, string)
+        | #break
+        | (#emphasis, list<Piece>)
+        | (#strong, list<Piece>)
+        | (#link, string, string, list<Piece>)
+        | (#image, string, string, list<Piece>);
+
+    // While a paragraph is read: a piece, a run of `*` or `_` (which, how
+    // many, whether it can open and close), or several tokens, last first.
+    type Token = Piece | (#run, string, int, bool, bool) | (#all, list<Token>);
+
+    // A `[` or `![` not closed yet: whether it is an image's, whether a link
+    // is in it already, and what came after it, last first.
+    type Open = (bool, bool, list<Token>);
+
+    // A run of `*` or `_` that may open: which, how many are left, how many
+    // there were, whether it could close too, and what came before it, last first.
+    type Opener = (string, int, int, bool, list<Piece>);
+
+    // Text made to be slow must stay fast: quotes and lists in each other,
+    // the openers a closer looks at, and the bytes of a link's address.
+    const DEEPEST = 32;
+    const OPENERS = 100;
+    const ADDRESS = 2000;
+
+    const SPACE = [32, 9];
+    const HASH = [35];
+
+    /// The text as HTML. It may be a user's: HTML in it is escaped, not
+    /// passed on, and a link or image to anything but `http`, `https`,
+    /// `mailto`, `tel` or a path leads to `about:invalid`, as in
+    /// `html"..."`.
+    ///
+    /// Headings, paragraphs, lists in lists, quotes, code (between fences,
+    /// indented, or in a line), tables, `*emphasis*`, `**strong**`, links,
+    /// images, rules and line breaks, as CommonMark and GitHub have them. A
+    /// fence's language is a class: `<code class="language-potion">`. Links
+    /// by reference (`[tea][1]`) are not read.
+    export function to_html(text: string): Html {
+        // (The end of the last line starts no line.)
+        const lines = Regex.split(Regex.replace(text, r"(?:\r\n|\n|\r)\z", ""), r"\r\n|\n|\r");
+        const (found, _) = blocks(lines, 0);
+        return written(found, false);
+    }
+
+    // Blocks.
+
+    // The blocks in `lines`, and whether a blank line separates two of them.
+    function blocks(lines: list<string>, depth: int): (list<Block>, bool) {
+        let left = lines;
+        let found: list<Block> = [];
+        let text: list<string> = [];     // the paragraph being read, last line first
+        let gap = false;
+        let loose = false;
+        while (const [line, ...rest] = left) {
+            if (is_blank(line)) {
+                found = with_paragraph(found, text);
+                text = [];
+                gap = true;
+                left = rest;
+                continue;
+            }
+            loose = loose || gap && found != [];
+            gap = false;
+            const underline = text == [] ? 0 : underlined(line);
+            if (underline > 0) {
+                found = [(#heading, underline, paragraph(text)), ...found];
+                text = [];
+                left = rest;
+                continue;
+            }
+            match (block_at(line, rest, text == [], depth)) {
+                Ok((block, after)) -> {
+                    found = [block, ...with_paragraph(found, text)];
+                    text = [];
+                    left = after;
+                },
+                #none -> {
+                    text = [line, ...text];
+                    left = rest;
+                },
+            }
+        }
+        return (List.reverse(with_paragraph(found, text)), loose);
+    }
+
+    function with_paragraph(found: list<Block>, text: list<string>): list<Block> ->
+        text == [] ? found : [(#paragraph, paragraph(text)), ...found];
+
+    function paragraph(text: list<string>): string ->
+        [line in text -> string.trim(line, #leading, SPACE)] |> List.reverse() |> String.join("\n") |> string.trim(#trailing, SPACE);
+
+    function is_blank(line: string): bool -> Regex.matches(line, r"^[ \t]*$");
+
+    // `===` or `---` under a heading's text: its level, or 0.
+    function underlined(line: string): int {
+        return match (Regex.captures(line, r"^ {0,3}(=+|-+)[ \t]*$")) {
+            Ok(["=" + _]) -> 1,
+            Ok(_) -> 2,
+            #none -> 0,
+        };
+    }
+
+    // The block that starts at `line`, unless it is a paragraph's, and the
+    // lines after it. `fresh`: no paragraph is being read.
+    function block_at(line: string, rest: list<string>, fresh: bool, depth: int): Option<(Block, list<string>)> {
+        if (indent(line) >= 4) {
+            return fresh ? Ok(indented([line, ...rest])) : #none;
+        }
+        const body = string.trim(line, #leading, SPACE);
+        const found = match (body) {
+            "#" + _ -> heading(body, rest),
+            "`" + _ | "~" + _ -> fenced(line, rest),
+            ">" + _ if depth < DEEPEST -> Ok(quote([line, ...rest], depth)),
+            _ -> #none,
+        };
+        if (found != #none) {
+            return found;
+        }
+        if (is_rule(line)) {
+            return Ok((#rule, rest));
+        }
+        if (depth < DEEPEST && (fresh ? marker(line) != #none : interrupts(line))) {
+            return items([line, ...rest], depth);
+        }
+        return table(line, rest);
+    }
+
+    // Whether `line` ends a paragraph and starts another block.
+    function interrupts(line: string): bool ->
+        Regex.matches(line, r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|[-+*][ \t]+[^ \t]|1[.)][ \t]+[^ \t])") || is_rule(line);
+
+    function is_rule(line: string): bool -> Regex.matches(line, r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$");
+
+    function heading(body: string, rest: list<string>): Option<(Block, list<string>)> {
+        const Ok([marks, ...title]) = Regex.captures(body, r"^(#{1,6})(?:[ \t]+(.*))?$") else {
+            return #none;
+        };
+        // `# Tea ##` is `Tea`, and `# Tea#` is `Tea#`.
+        const text = string.trim(String.join(title, ""), #both, SPACE);
+        const open = string.trim(text, #trailing, HASH);
+        const closed = open == "" || Regex.matches(last(open), r"^[ \t]$");
+        return Ok(((#heading, String.length(marks), closed ? string.trim(open, #trailing, SPACE) : text), rest));
+    }
+
+    function indented(lines: list<string>): (Block, list<string>) {
+        let code: list<string> = [];
+        let left = lines;
+        while (const [line, ...rest] = left) {
+            if (indent(line) < 4 && !is_blank(line)) {
+                break;
+            }
+            code = [without(line, 4), ...code];
+            left = rest;
+        }
+        while (const ["" + line, ...rest] = code) {
+            if (!is_blank(line)) {
+                break;
+            }
+            // Blank lines at the end are not the code's.
+            code = rest;
+            left = ["", ...left];
+        }
+        return ((#code, "", lines_of(code)), left);
+    }
+
+    // Lines, last first, as a text.
+    function lines_of(lines: list<string>): string -> String.join(List.reverse(["", ...lines]), "\n");
+
+    function fenced(line: string, rest: list<string>): Option<(Block, list<string>)> {
+        const Ok([before, fence, info]) = Regex.captures(line, r"^( *)(`{3,}|~{3,})(.*)$") else {
+            return #none;
+        };
+        if (String.contains(fence, "`") && String.contains(info, "`")) {
+            return #none;
+        }
+        let code: list<string> = [];
+        let left = rest;
+        while (const [line, ...rest] = left) {
+            left = rest;
+            if (closes(line, fence)) {
+                break;
+            }
+            code = [without(line, String.length(before)), ...code];
+        }
+        const language = match (Regex.find(info, r"[^ \t]+")) {
+            Ok(word) -> unescaped(word),
+            #none -> "",
+        };
+        return Ok(((#code, language, lines_of(code)), left));
+    }
+
+    function closes(line: string, fence: string): bool {
+        return match (Regex.captures(line, r"^ {0,3}(`{3,}|~{3,})[ \t]*$")) {
+            Ok([end]) -> String.contains(end, fence),
+            _ -> false,
+        };
+    }
+
+    function quote(lines: list<string>, depth: int): (Block, list<string>) {
+        let inside: list<string> = [];
+        let left = lines;
+        let state: State = #closed;
+        while (const [line, ...rest] = left) {
+            const body = indent(line) < 4 ? string.trim(line, #leading, SPACE) : "";
+            if (const ">" + text = body) {
+                const content = without(text, 1);
+                inside = [content, ...inside];
+                state = after(content, state);
+            } else if (is_lazy(line, state)) {
+                inside = [lazy(line), ...inside];
+            } else {
+                break;
+            }
+            left = rest;
+        }
+        const (found, _) = blocks(List.reverse(inside), depth + 1);
+        return ((#quote, found), left);
+    }
+
+    // Whether the next line of a quote or an item may go on with its
+    // paragraph without `>` or the indentation: its last line is `#text`,
+    // or not (`#closed`), or code between fences (`#code`).
+    type State = #text | #code | #closed;
+
+    function after(line: string, state: State): State {
+        const inner = Regex.replace(line, r"^(?: {0,3}(?:>|[-+*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))[ \t]*)+", "");
+        const fence = Regex.matches(inner, r"^ {0,3}(?:`{3,}[^`]*|~{3,}.*)$");
+        if (state == #code) {
+            return fence ? #closed : #code;
+        }
+        if (fence) {
+            return #code;
+        }
+        return is_blank(inner) || is_rule(inner) || Regex.matches(inner, r"^ {0,3}#{1,6}(?:[ \t]|$)") || indent(inner) >= 4 && state != #text ? #closed : #text;
+    }
+
+    // So far indented, it is no start of a list or a heading's underline.
+    function lazy(line: string): string -> "    ${string.trim(line, #leading, SPACE)}";
+
+    function is_lazy(line: string, state: State): bool -> state == #text && !is_blank(line) && !interrupts(line);
+
+    // The start of a list's item: the mark, the columns up to its text, and
+    // the text. The mark is `-`, `+`, `*`, or a number with its `.` or `)`.
+    function marker(line: string): Option<(string, int, string)> {
+        const Ok([before, mark, text]) = Regex.captures(line, r"^( {0,3})([-+*]|\d{1,9}[.)])((?:[ \t].*)?)$") else {
+            return #none;
+        };
+        const at = String.length(before) + String.length(mark);
+        const spaces = columns(text, at);
+        if (is_blank(text)) {
+            return Ok((mark, at + 1, ""));
+        }
+        // Five spaces or more: the text is indented code.
+        const taken = spaces > 4 ? 1 : spaces;
+        return Ok((mark, at + taken, without(text, taken, at)));
+    }
+
+    function items(lines: list<string>, depth: int): Option<(Block, list<string>)> {
+        const [first, ..._] = lines else {
+            return #none;
+        };
+        const (mark, _, _) = marker(first)?;
+        const kind = last(mark);
+        let found: list<list<Block>> = [];
+        let loose = false;
+        let left = lines;
+        while (const [line, ...rest] = left) {
+            const Ok((next, width, text)) = marker(line) else {
+                break;
+            };
+            if (last(next) != kind || is_rule(line)) {
+                break;
+            }
+            const (item, blank, after) = item_lines(text, width, rest);
+            const (parts, apart) = blocks(item, depth + 1);
+            found = [parts, ...found];
+            loose = loose || apart;
+            const goes_on = match (after) {
+                [line, ..._] -> starts(line, kind),
+                [] -> false,
+            };
+            if (blank && !goes_on) {
+                left = ["", ...after];
+                break;
+            }
+            loose = loose || blank;
+            left = after;
+        }
+        const all = List.reverse(found);
+        const number = Int.parse(Regex.replace(mark, r"[.)]$", ""));
+        return Ok((match (number) {
+            Ok(n) -> (#numbers, n, loose, all),
+            #none -> (#bullets, loose, all),
+        }, left));
+    }
+
+    function starts(line: string, kind: string): bool {
+        return match (marker(line)) {
+            Ok((mark, _, _)) -> last(mark) == kind && !is_rule(line),
+            #none -> false,
+        };
+    }
+
+    // The lines of an item whose text starts at column `width`, whether
+    // blank lines follow it, and the lines after these.
+    function item_lines(first: string, width: int, lines: list<string>): (list<string>, bool, list<string>) {
+        let item = [first];
+        let blanks: list<string> = [];
+        let state: State = after(first, #closed);
+        let left = lines;
+        while (const [line, ...rest] = left) {
+            if (is_blank(line)) {
+                // (An item may start with one empty line, not with two.)
+                if (item == [""]) {
+                    return ([], true, rest);
+                }
+                blanks = ["", ...blanks];
+            } else if (indent(line) >= width) {
+                const text = without(line, width);
+                state = after(text, blanks == [] || state == #code ? state : #closed);
+                item = [text, ...blanks, ...item];
+                blanks = [];
+            } else if (blanks == [] && marker(line) == #none && is_lazy(line, state)) {
+                item = [lazy(line), ...item];
+            } else {
+                break;
+            }
+            left = rest;
+        }
+        return (List.reverse(item), blanks != [], left);
+    }
+
+    function table(line: string, lines: list<string>): Option<(Block, list<string>)> {
+        const [under, ...rest] = lines else {
+            return #none;
+        };
+        if (!String.contains(line, "|") || !String.contains(under, "|") || !Regex.matches(under, r"^ {0,3}[-:|][-:| \t]*$")) {
+            return #none;
+        }
+        const names = cells(line);
+        const marks = cells(under);
+        const width = List.length(names);
+        if (width != List.length(marks) || !List.all(marks, (m) -> Regex.matches(m, r"^:?-+:?$"))) {
+            return #none;
+        }
+        let rows: list<list<string>> = [];
+        let left = rest;
+        while (const [row, ...more] = left) {
+            if (is_blank(row) || interrupts(row)) {
+                break;
+            }
+            rows = [List.take(cells(row), width), ...rows];
+            left = more;
+        }
+        return Ok(((#table, List.map(marks, align), names, List.reverse(rows)), left));
+    }
+
+    // The cells between the `|` of a line; a `|` in one is written `\|`.
+    function cells(line: string): list<string> {
+        const row = Regex.replace(string.trim(line, #both, SPACE), r"^\|", "");
+        const parts = [cell in Regex.split(row, r"(?<!\\)\|") -> cell |> Regex.replace(r"\\\|", "|") |> string.trim(#both, SPACE)];
+        return List.last(parts) == Ok("") ? List.take(parts, List.length(parts) - 1) : parts;
+    }
+
+    function align(mark: string): Align {
+        return match ((Regex.matches(mark, r"^:"), Regex.matches(mark, r":$"))) {
+            (true, true) -> #center,
+            (true, false) -> #left,
+            (false, true) -> #right,
+            _ -> #none,
+        };
+    }
+
+    // Spaces at the start of lines, where a tab goes on to the next fourth
+    // column.
+
+    function indent(line: string): int -> columns(line, 0);
+
+    // The columns of white space at the start of `text`, which stands at
+    // column `at`.
+    function columns(text: string, at: int): int {
+        let left = text;
+        let now = at;
+        while (true) {
+            match (left) {
+                " " + rest -> {
+                    now += 1;
+                    left = rest;
+                },
+                "\t" + rest -> {
+                    now += 4 - now % 4;
+                    left = rest;
+                },
+                _ -> { return now - at; },
+            }
+        }
+    }
+
+    // `text`, at column `at`, without the first `n` columns of white space.
+    function without(text: string, n: int, at: int = 0): string {
+        let left = text;
+        let now = at;
+        while (now < at + n) {
+            match (left) {
+                " " + rest -> {
+                    now += 1;
+                    left = rest;
+                },
+                "\t" + rest -> {
+                    now += 4 - now % 4;
+                    left = rest;
+                },
+                _ -> { return left; },
+            }
+        }
+        // (A part of a tab is left.)
+        return "${String.join(List.take([" ", " ", " "], now - at - n), "")}${left}";
+    }
+
+    // Lines of text: links, code and so on, then `*` and `_`.
+
+    function pieces(text: string): list<Piece> {
+        let left = text;
+        let before = "\n";                     // the character before `left`
+        let now: list<Token> = [];
+        let outer: list<Open> = [];            // the brackets around it, the last one first
+        let missing: list<int> = [];           // no run of so many backquotes comes any more
+        let link = false;                      // whether there is a link in the bracket `now` is in
+        while (left != "") {
+            const at = match (binary.find(left, ["\\", "`", "*", "_", "[", "]", "!", "<", "&", "\n"])) {
+                (at, _) -> at,
+                #nomatch -> erlang.byte_size(left),
+            };
+            if (at > 0) {
+                const text = erlang.binary_part(left, 0, at);
+                left = from(left, at);
+                before = last(text);
+                if (const "\n" + _ = left) {
+                    const words = string.trim(text, #trailing, SPACE);
+                    now = erlang.byte_size(words) + 2 <= at ? [#break, words, ...now] : [words, ...now];
+                } else {
+                    now = [text, ...now];
+                }
+                continue;
+            }
+            const start = first(left);
+            const rest = from(left, 1);
+            // What is there, and how many bytes it takes.
+            let token: Token = start;
+            let size = 1;
+            match (start) {
+                "\\" -> {
+                    if (const "\n" + _ = rest) {
+                        token = #break;
+                    } else if (Regex.matches(first(rest), PUNCTUATION)) {
+                        token = first(rest);
+                        size = 2;
+                    }
+                },
+                "`" -> {
+                    const n = run_of("`", left);
+                    token = erlang.binary_part(left, 0, n);
+                    size = n;
+                    if (!List.contains(missing, n)) {
+                        match (code_end(left, n)) {
+                            Ok(end) -> {
+                                token = (#code, code(erlang.binary_part(left, n, end - n)));
+                                size = end + n;
+                            },
+                            #none -> { missing = [n, ...missing]; },
+                        }
+                    }
+                },
+                "*" | "_" -> {
+                    const n = run_of(start, left);
+                    token = delimiter(start, n, before, first(from(left, n)));
+                    size = n;
+                },
+                "<" -> {
+                    if (const Ok((address, url)) = address_at(left)) {
+                        token = (#link, url, "", [address]);
+                        size = erlang.byte_size(address) + 2;
+                    }
+                },
+                "&" -> {
+                    if (const Ok(entity) = Regex.find(head(left, 40), r"^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")) {
+                        token = (#entity, entity);
+                        size = erlang.byte_size(entity);
+                    }
+                },
+                _ -> {},
+            }
+            before = last(erlang.binary_part(left, 0, size));
+            if (start == "[" || start == "!" && first(rest) == "[") {
+                const image = start == "!";
+                outer = [(image, link, now), ...outer];
+                now = [];
+                link = false;
+                left = image ? from(left, 2) : rest;
+                before = "[";
+                continue;
+            }
+            left = from(left, size);
+            if (const [(image, link_before, around), ...more] = outer) {
+                if (start == "]") {
+                    const target = image || !link ? target_at(left) : #none;
+                    match (target) {
+                        Ok((url, title, taken)) -> {
+                            const inside = emphasis(now);
+                            now = [image ? (#image, url, title, inside) : (#link, url, title, inside), ...around];
+                            link = link_before || link || !image;
+                            left = from(left, taken);
+                            before = ")";
+                        },
+                        #none -> {
+                            now = ["]", (#all, now), image ? "![" : "[", ...around];
+                            link = link_before || link;
+                        },
+                    }
+                    outer = more;
+                    continue;
+                }
+            }
+            now = [token, ...now];
+        }
+        for (const (image, _, around) in outer) {
+            now = [(#all, now), image ? "![" : "[", ...around];
+        }
+        return emphasis(now);
+    }
+
+    const PUNCTUATION = r"^[!-/:-@\[-`{-~]$";
+
+    function first(text: string): string -> text == "" ? "" : String.from_charlist([erlang.hd(string.next_codepoint(text))]);
+
+    function last(text: string): string {
+        const size = erlang.byte_size(text);
+        for (const n in 1..4) {
+            // A character is one to four bytes; those after its first are
+            // 128 to 191.
+            if (n <= size) {
+                const byte = binary.at(text, size - n);
+                if (byte < 128 || byte > 191) {
+                    return erlang.binary_part(text, size - n, n);
+                }
+            }
+        }
+        return "";
+    }
+
+    function from(text: string, start: int): string -> erlang.binary_part(text, start, erlang.byte_size(text) - start);
+
+    // At most `size` bytes of the text's start: a regex reads the whole text
+    // it is given, also where it matches only the start.
+    function head(text: string, size: int): string {
+        if (erlang.byte_size(text) <= size) {
+            return text;
+        }
+        return match (unicode.characters_to_binary(erlang.binary_part(text, 0, size))) {
+            (_, whole, _) -> whole,
+            whole: string -> whole,
+        };
+    }
+
+    // How many times the one-byte `mark` stands at the start of `text`.
+    function run_of(mark: string, text: string): int {
+        const byte = binary.at(mark, 0);
+        const size = erlang.byte_size(text);
+        let n = 0;
+        while (n < size && binary.at(text, n) == byte) {
+            n += 1;
+        }
+        return n;
+    }
+
+    // Where the next run of `n` backquotes after the first `n` starts.
+    function code_end(text: string, n: int): Option<int> {
+        let place = n;
+        while (true) {
+            match (binary.find(from(text, place), ["`"])) {
+                #nomatch -> { return #none; },
+                (at, _) -> {
+                    const size = run_of("`", from(text, place + at));
+                    if (size == n) {
+                        return Ok(place + at);
+                    }
+                    place += at + size;
+                },
+            }
+        }
+    }
+
+    // One space at both ends is not the code's: "`` `a` ``" is "`a`".
+    function code(text: string): string {
+        const line = String.join(String.split(text, "\n"), " ");
+        return match (Regex.captures(line, r"^ (.*[^ ].*) $")) {
+            Ok([inner]) -> inner,
+            _ -> line,
+        };
+    }
+
+    // `<https://...>` and `<ada@example.com>`: the text, and the URL.
+    function address_at(text: string): Option<(string, string)> {
+        if (!Regex.matches(head(text, 2), r"^<[a-zA-Z0-9]")) {
+            return #none;
+        }
+        const start = head(text, ADDRESS);
+        if (const Ok([url]) = Regex.captures(start, r"^<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*)>")) {
+            return Ok((url, url));
+        }
+        return match (Regex.captures(start, r"^<([a-zA-Z0-9.!#$%&'*+/=?^_{|}~-]+@[a-zA-Z0-9.-]+)>")) {
+            Ok([address]) -> Ok((address, "mailto:${address}")),
+            _ -> #none,
+        };
+    }
+
+    // `(url "title")` after `[text]`: the URL, the title or "", and how many
+    // bytes it takes.
+    function target_at(text: string): Option<(string, string, int)> {
+        const "(" + _ = text else {
+            return #none;
+        };
+        const Ok([all, angled, url, _, title]) = Regex.captures(head(text, ADDRESS), TARGET) else {
+            return #none;
+        };
+        const quoted = title == "" ? "" : erlang.binary_part(title, 1, erlang.byte_size(title) - 2);
+        return Ok((unescaped(angled == "" ? url : angled), unescaped(quoted), erlang.byte_size(all)));
+    }
+
+    // (`(?4)` is the group of parentheses in it, as a URL may have them.)
+    const TARGET = r"^(\([ \t\n]*(?:<((?:[^<>\n\\]|\\.)*)>|((?:[^\s()<\\]|\\.|(\((?:[^\s()\\]|\\.|(?4))*\)))(?:[^\s()\\]|\\.|(?4))*)?)(?:[ \t\n]+(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t\n]*\))"s;
+
+    // Without its backslashes, and with the characters that HTML must write
+    // as entities.
+    function unescaped(text: string): string {
+        return Regex.replace(text, r"\\([!-/:-@\[-`{-~])", "$1")
+            |> Regex.replace(r"&quot;", "\"")
+            |> Regex.replace(r"&lt;", "<")
+            |> Regex.replace(r"&gt;", ">")
+            |> Regex.replace(r"&amp;", "&");
+    }
+
+    // A run of `*` or `_`, and what stands before and after it: it opens
+    // when it leans on a word after it, and closes when on one before it.
+    // `_` does neither inside a word.
+    function delimiter(mark: string, n: int, before: string, after: string): Token {
+        const left = kind(before);
+        const right = kind(after);
+        const opens = right == #letter || right == #mark && left != #letter;
+        const closes = left == #letter || left == #mark && right != #letter;
+        if (mark == "*") {
+            return (#run, mark, n, opens, closes);
+        }
+        return (#run, mark, n, opens && (!closes || left == #mark), closes && (!opens || right == #mark));
+    }
+
+    function kind(character: string): #space | #mark | #letter {
+        return character == "" || Regex.matches(character, r"^[\s\p{Z}]") ? #space
+            : Regex.matches(character, r"^[\p{P}\p{S}]") ? #mark
+            : #letter;
+    }
+
+    // The pieces of `tokens` (last first), its runs of `*` and `_` paired.
+    function emphasis(tokens: list<Token>): list<Piece> {
+        let open: list<Opener> = [];
+        let now: list<Piece> = [];
+        for (const token in forwards(tokens, [])) {
+            match (token) {
+                (#run, mark, n, opens, closes) -> {
+                    let left = n;
+                    while (left > 0 && closes) {
+                        match (opener(open, mark, opens, n)) {
+                            #none -> { break; },
+                            Ok(depth) -> {
+                                // The openers after it are only text.
+                                now = [...as_text(List.take(open, depth), now)];
+                                open = List.drop(open, depth);
+                                const [(_, there, all, both, around), ...more] = open else { break; };
+                                const strong = left >= 2 && there >= 2;
+                                const inside = List.reverse(now);
+                                const piece: Piece = strong ? (#strong, inside) : (#emphasis, inside);
+                                const used = strong ? 2 : 1;
+                                left -= used;
+                                if (there > used) {
+                                    open = [(mark, there - used, all, both, around), ...more];
+                                    now = [piece];
+                                } else {
+                                    open = more;
+                                    now = [piece, ...around];
+                                }
+                            },
+                        }
+                    }
+                    if (left > 0 && opens) {
+                        open = [(mark, left, n, closes, now), ...open];
+                        now = [];
+                    } else if (left > 0) {
+                        now = [repeated(mark, left), ...now];
+                    }
+                },
+                (#all, _) -> {},
+                piece: Piece -> { now = [piece, ...now]; },
+            }
+        }
+        return List.reverse(as_text(open, now));
+    }
+
+    // First to last, those of `#all` in their place, then `after`.
+    function forwards(tokens: list<Token>, after: list<Token>): list<Token> {
+        let all = after;
+        for (const token in tokens) {
+            all = match (token) {
+                (#all, inner) -> forwards(inner, all),
+                _ -> [token, ...all],
+            };
+        }
+        return all;
+    }
+
+    // How many openers stand after the one that a run of `mark` closes.
+    function opener(open: list<Opener>, mark: string, opens: bool, n: int): Option<int> {
+        let depth = 0;
+        for (const (other, _, all, closes, _) in open) {
+            if (depth == OPENERS) {
+                return #none;
+            }
+            if (other == mark && !((opens || closes) && (all + n) % 3 == 0 && n % 3 != 0)) {
+                return Ok(depth);
+            }
+            depth += 1;
+        }
+        return #none;
+    }
+
+    // Openers that nothing closed, and `now` after them, last piece first.
+    function as_text(open: list<Opener>, now: list<Piece>): list<Piece> {
+        let parts = [now];
+        for (const (mark, left, _, _, around) in open) {
+            parts = [[repeated(mark, left), ...around], ...parts];
+        }
+        // `parts` is first to last, each last first.
+        return List.flat_map(List.reverse(parts), (part) -> part);
+    }
+
+    function repeated(mark: string, n: int): string -> String.join([_ in 1..n -> mark], "");
+
+    // As HTML.
+
+    function written(found: list<Block>, tight: bool): Html -> html"${[b in found -> html"${block(b, tight)}${"\n"}"]}";
+
+    function block(b: Block, tight: bool): Html {
+        return match (b) {
+            (#heading, level, text) -> titled(level, inline(text)),
+            (#paragraph, text) -> tight ? inline(text) : html"<p>${inline(text)}</p>",
+            (#code, "", code) -> html"<pre><code>${code}</code></pre>",
+            (#code, language, code) -> html"<pre><code class=\"language-${language}\">${code}</code></pre>",
+            (#quote, inside) -> html"<blockquote>${"\n"}${written(inside, false)}</blockquote>",
+            (#bullets, loose, all) -> html"<ul>${"\n"}${[i in all -> item(i, loose)]}</ul>",
+            (#numbers, first, loose, all) -> html"<ol start=${first == 1 ? #none : first}>${"\n"}${[i in all -> item(i, loose)]}</ol>",
+            (#table, marks, names, rows) -> table_of(marks, names, rows),
+            #rule -> html"<hr>",
+        };
+    }
+
+    function titled(level: int, text: Html): Html;
+    function titled(1, text) -> html"<h1>${text}</h1>";
+    function titled(2, text) -> html"<h2>${text}</h2>";
+    function titled(3, text) -> html"<h3>${text}</h3>";
+    function titled(4, text) -> html"<h4>${text}</h4>";
+    function titled(5, text) -> html"<h5>${text}</h5>";
+    function titled(_, text) -> html"<h6>${text}</h6>";
+
+    function item(parts: list<Block>, loose: bool): Html {
+        return match (parts) {
+            [] -> html"<li></li>${"\n"}",
+            [(#paragraph, text)] if !loose -> html"<li>${inline(text)}</li>${"\n"}",
+            [(#paragraph, text), ...rest] if !loose -> html"<li>${inline(text)}${"\n"}${written(rest, true)}</li>${"\n"}",
+            _ -> html"<li>${"\n"}${written(parts, !loose)}</li>${"\n"}",
+        };
+    }
+
+    function table_of(marks: list<Align>, names: list<string>, rows: list<list<string>>): Html {
+        const width = List.length(marks);
+        return html"<table><thead><tr>${[(m, c) in List.zip(marks, names) -> html"<th align=${m}>${inline(c)}</th>"]}</tr></thead><tbody>${"\n"}${[r in rows -> row(marks, width, r)]}</tbody></table>";
+    }
+
+    // The cells that a row lacks are one, as wide as they are.
+    function row(marks: list<Align>, width: int, texts: list<string>): Html {
+        const lacks = width - List.length(texts);
+        return html"<tr>${[(m, c) in List.zip(marks, texts) -> html"<td align=${m}>${inline(c)}</td>"]}${lacks > 0 ? html"<td colspan=${lacks}></td>" : #none}</tr>${"\n"}";
+    }
+
+    function inline(text: string): Html -> inside(pieces(text));
+
+    function inside(parts: list<Piece>): Html -> html"${[p in parts -> part(p)]}";
+
+    function part(p: Piece): Html {
+        return match (p) {
+            text: string -> html"${text}",
+            (#code, text) -> html"<code>${text}</code>",
+            // Checked by its pattern: letters and digits.
+            (#entity, entity) -> Html.raw(entity),
+            #break -> html"<br>",
+            (#emphasis, parts) -> html"<em>${inside(parts)}</em>",
+            (#strong, parts) -> html"<strong>${inside(parts)}</strong>",
+            (#link, url, title, parts) -> html"<a href=${url} title=${title == "" ? #none : title}>${inside(parts)}</a>",
+            (#image, url, title, parts) -> html"<img src=${url} alt=${words(parts)} title=${title == "" ? #none : title}>",
+        };
+    }
+
+    // Only the text of the pieces, for an attribute.
+    function words(parts: list<Piece>): string -> String.join(texts(parts, []), "") |> Regex.replace(r"\n", " ");
+
+    function texts(parts: list<Piece>, after: list<string>): list<string> ->
+        List.reduce(List.reverse(parts), after, (all, p) -> match (p) {
+            text: string -> [text, ...all],
+            (#code, text) -> [text, ...all],
+            (#entity, entity) -> [unescaped(entity), ...all],
+            #break -> [" ", ...all],
+            (#emphasis | #strong, inner) -> texts(inner, all),
+            (#link | #image, _, _, inner) -> texts(inner, all),
+        });
+}

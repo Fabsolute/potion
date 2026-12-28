@@ -23,6 +23,8 @@ pub const FILES: &[(&str, &str)] = &[
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
     ("Bytes.potion", include_str!("../lib/Bytes.potion")),
+    ("Command.potion", include_str!("../lib/Command.potion")),
+    ("Done.potion", include_str!("../lib/Done.potion")),
     ("Duration.potion", include_str!("../lib/Duration.potion")),
     ("Application.potion", include_str!("../lib/Application.potion")),
     ("Env.potion", include_str!("../lib/Env.potion")),
@@ -39,6 +41,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Node.potion", include_str!("../lib/Node.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
     ("Map.potion", include_str!("../lib/Map.potion")),
+    ("Markdown.potion", include_str!("../lib/Markdown.potion")),
     ("Math.potion", include_str!("../lib/Math.potion")),
     ("Option.potion", include_str!("../lib/Option.potion")),
     ("Path.potion", include_str!("../lib/Path.potion")),
@@ -226,7 +229,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "FileError", "Json", "SqlError"]);
+        assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "Json", "SqlError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

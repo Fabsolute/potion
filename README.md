@@ -168,6 +168,8 @@ repository that they were last tested with.
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
+| [examples/Commands.potion](examples/Commands.potion) | `Command.run`: other programs, their exit status and output, `input`, `dir`, `env`, `timeout`, `CommandError` values |
+| [examples/MarkdownPages.potion](examples/MarkdownPages.potion) | `Markdown.to_html`: a user's Markdown in a page, with lists, a table and code; HTML and unsafe links in it do nothing |
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |
 | [examples/Updates.potion](examples/Updates.potion) | assigning fields and keys (`user.age += 1`, `order.user.age = 37`, `prices["tea"] = 3`), copies left unchanged, server state |
 | [examples/Counting.potion](examples/Counting.potion) | `for (let i = 0; i < n; i++)`, `for (let x in xs)`, `while (let ...)` and `if (let ...)` with assignable names, `+=`/`-=`/`*=`/`/=`/`++`/`--`, `continue` running the step |

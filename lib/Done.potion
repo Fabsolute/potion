@@ -1,0 +1,7 @@
+namespace Command;
+
+/// What a program that has ended gave (see `Command.run`): its exit status,
+/// 0 for success (128 and the signal's number for one ended by a signal, as
+/// in a shell), and what it wrote, standard output and standard error in
+/// the order they came.
+struct Done(status: int, output: string);

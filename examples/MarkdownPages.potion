@@ -1,0 +1,36 @@
+// Markdown as a part of a page: `Markdown.to_html` gives a `Html`.
+// Run: potion run examples/MarkdownPages.potion demo
+
+module MarkdownPages {
+    // The text may be a visitor's: HTML in it is escaped, and a link to
+    // `javascript:...` leads nowhere.
+    export function comment(author: string, text: string): Html -> html"""
+        <article>
+          <h2>${author}</h2>
+          ${Markdown.to_html(text)}
+        </article>
+        """;
+
+    export function demo(): string {
+        return Html.to_string(comment("Ada", """
+            # Tea for *two*
+
+            Bring **both** cups, and see [the menu](/menu "Today").
+
+            1. Boil the water
+            2. Wait:
+               - green: 2 minutes
+               - black: 4 minutes
+
+            | Tea   | Price |
+            |-------|------:|
+            | green |   100 |
+
+            ```sh
+            brew --tea "green"
+            ```
+
+            <script>alert("no")</script> [free](javascript:alert)
+            """));
+    }
+}
