@@ -404,7 +404,7 @@ impl Type {
             Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
             Type::Server(m) => Type::Server(Box::new(m.resolve(lookup)?)),
             Type::Fn(ps, r) => Type::Fn(
-                ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?,
+                splice(ps, ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
                 Box::new(r.resolve(lookup)?),
             ),
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
@@ -427,7 +427,7 @@ impl Type {
             Type::List(e) => Type::list(e.subst(f)?),
             Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
             Type::Server(m) => Type::Server(Box::new(m.subst(f)?)),
-            Type::Fn(ps, r) => Type::Fn(ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?, Box::new(r.subst(f)?)),
+            Type::Fn(ps, r) => Type::Fn(splice(ps, ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?), Box::new(r.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
@@ -533,7 +533,28 @@ impl std::fmt::Display for Type {
 
 /// How many parameters `Fn` takes (lib/Core.potion): a function type with
 /// more is shown with an arrow.
-pub const MAX_FN_PARAMS: usize = 3;
+pub const MAX_FN_PARAMS: usize = 255;
+
+/// Whether a type parameter stands for any number of types: `...A`.
+pub fn many(name: &str) -> bool {
+    name.starts_with("...")
+}
+
+/// The types a `...A` stands for, as one: a tuple, or another `...B`.
+pub fn pack(ts: &[Type]) -> Type {
+    match ts {
+        [Type::Var(n)] if many(n) => ts[0].clone(),
+        _ => Type::Tuple(ts.to_vec()),
+    }
+}
+
+/// `...A` among types, once `A` is known, by the types of its tuple.
+fn splice(before: &[Type], after: Vec<Type>) -> Vec<Type> {
+    before.iter().zip(after).flat_map(|(b, a)| match (b, a) {
+        (Type::Var(n) | Type::Named(n, _), Type::Tuple(ts)) if many(n) => ts,
+        (_, a) => vec![a],
+    }).collect()
+}
 
 impl Type {
     /// A function type as `(int, string) -> bool`.
@@ -588,6 +609,9 @@ impl TypeDecl {
     /// `type Response<T, E = string>` takes 1 or 2. Declarations of one name
     /// are told apart by it.
     pub fn takes(&self) -> std::ops::RangeInclusive<usize> {
+        if self.params.iter().any(|p| many(p)) {
+            return self.params.len() - 1..=255;
+        }
         self.defaults.iter().position(Option::is_some).unwrap_or(self.params.len())..=self.params.len()
     }
 
@@ -595,6 +619,17 @@ impl TypeDecl {
     /// to itself (not only to another one of its name).
     pub fn refers_to_itself(&self, full: &str) -> bool {
         matches!(&self.ty, Type::Rec(n, args) if n == full && args.len() == self.params.len())
+    }
+
+    /// `args`, with those for a `...In` as one.
+    pub fn packed(&self, args: Vec<Type>) -> Vec<Type> {
+        let Some(at) = self.params.iter().position(|p| many(p)) else { return args };
+        let after = self.params.len() - at - 1;
+        if args.len() < at + after {
+            return args;
+        }
+        let end = args.len() - after;
+        [&args[..at], &[pack(&args[at..end])], &args[end..]].concat()
     }
 
     /// The first number of type arguments both this and `other`, of the same

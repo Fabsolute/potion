@@ -6132,6 +6132,18 @@ impl FnCtx<'_> {
                     ));
                 }
                 for (arg, pt) in args.iter_mut().zip(ps) {
+                    let any = matches!(pt, Type::Var(n) if many(n));
+                    if let ExprKind::NamedArg(n, inner) = &mut arg.kind {
+                        if n == "..." && any {
+                            let at = self.expr(inner, scopes)?;
+                            coerce(pt, inner, &at)?;
+                            arg.ty = Some(at);
+                            continue;
+                        }
+                    } 
+                    if any {
+                        return Err(CompileError::new(format!("`{name}` takes `{pt}` here: any number of values, as in `{name}(...args)`"), arg.span));
+                    }
                     let at = self.expr_expecting(arg, Some(pt), scopes)?;
                     coerce(pt, arg, &at)?;
                 }
@@ -9318,6 +9330,18 @@ impl FnCtx<'_> {
         while args.last().is_some_and(|a| matches!(&a.ty, Some(Type::Native(n, _)) if n == HIDDEN)) {
             args.pop();
         }
+        // `...args: A`: the arguments from there on, as one tuple (made
+        // before, when its place is the call's).
+        if matches!(sig.params.last(), Some(Type::Var(n)) if many(n)) {
+            let at = sig.params.len() - 1;
+            if args.len() == at + 1 && matches!(&args[at].kind, ExprKind::NamedArg(n, _) if n == "...") {
+                let ExprKind::NamedArg(_, inner) = args.pop().unwrap().kind else { unreachable!() };
+                args.push(*inner);
+            } else if args.len() >= at && !(args.len() == at + 1 && args[at].span == span) {
+                let rest = args.split_off(at);
+                args.push(Expr::new(ExprKind::Tuple(rest), span));
+            }
+        }
         self.arrange(name, sig, args, span)?;
         // A Rust function from code on the BEAM goes through a generated pure
         // function (see `rust_wrappers`).
@@ -9869,9 +9893,6 @@ impl FnCtx<'_> {
         }
         if args.len() != wanted {
             return wrong(format!("`with` gives a function all its parameters but the first: a `{t}` needs {wanted}, not {}", args.len()));
-        }
-        if wanted > 3 {
-            return wrong(format!("`with` gives a function at most 3 parameters, and a `{t}` needs {wanted}: write a lambda"));
         }
         e.kind = ExprKind::RemoteCall("Fn".into(), "with".into(), std::iter::once(function).chain(args).collect());
         self.expr(e, scopes)
@@ -10786,6 +10807,17 @@ fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool)
         // A list, a map or a stream given for an `Iterable`: its elements.
         (Type::Interface(pn, ps), a) if pn == ITERABLE && ps.len() == 1 && native_iterable(a).is_some() => {
             collect_exact(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
+        }
+        (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.iter().any(|p| matches!(p, Type::Var(n) if many(n) && vars.contains(n))) => {
+            let at = ps.iter().position(|p| matches!(p, Type::Var(n) if many(n))).unwrap();
+            let after = ps.len() - at - 1;
+            if az.len() >= at + after && !az.contains(&Type::Rest) {
+                let end = az.len() - after;
+                ps[..at].iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
+                ps[at + 1..].iter().zip(&az[end..]).for_each(|(p, a)| collect_exact(p, a, vars, out));
+                collect_exact(&ps[at], &pack(&az[at..end]), vars, out);
+            }
+            collect_exact(pr, ar, vars, out);
         }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));

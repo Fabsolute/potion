@@ -871,6 +871,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
                 args.push(t);
             }
         }
+        args = d.packed(args);
         if d.params.len() != args.len() {
             return Err(wrong_arity(&decls.iter().filter(|e| e.name == name).cloned().collect::<Vec<_>>(), name, &args));
         }
@@ -2953,7 +2954,7 @@ impl Parser {
                 }
                 // `function f(0) -> ...;` or `function f(x) -> ...;`: a clause
                 // with no signature above it.
-                let named = matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon);
+                let named = matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) || *self.peek() == Tok::Ellipsis;
                 if !named && !self.current_fn.is_empty() {
                     let f = &self.current_fn;
                     return Err(CompileError::new(
@@ -2964,9 +2965,10 @@ impl Parser {
                         self.span(),
                     ));
                 }
+                let any = self.eat(&Tok::Ellipsis);
                 let (pname, pspan) = self.ident()?;
                 self.expect(Tok::Colon)?;
-                let ty = self.ty()?;
+                let ty = if any { Type::Named(format!("...{}", self.ident()?.0), vec![]) } else { self.ty()? };
                 // `greeting: string = "Hello"`: defaults come last.
                 let default = if self.eat(&Tok::Assign) { Some(self.default_value(&ty)?) } else { None };
                 if default.is_none() {
@@ -3582,6 +3584,7 @@ impl Parser {
         let mut out: Vec<String> = Vec::new();
         let mut defaults: Vec<Option<Type>> = Vec::new();
         loop {
+            let any = self.eat(&Tok::Ellipsis);
             let (n, span) = self.ident().map_err(|_| self.unexpected("a type parameter name"))?;
             if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
                 return Err(CompileError::new(
@@ -3589,6 +3592,7 @@ impl Parser {
                     span,
                 ));
             }
+            let n = if any { format!("...{n}") } else { n };
             if out.contains(&n) {
                 return Err(CompileError::new(format!("type parameter `{n}` is listed twice"), span));
             }
@@ -3815,7 +3819,10 @@ impl Parser {
             let mut rest = None;
             while *self.peek() != Tok::RParen {
                 // `(..., Request) -> Reply`: any further parameters.
-                if *self.peek() == Tok::Ellipsis {
+                if *self.peek() == Tok::Ellipsis && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+                    self.advance();
+                    items.push(Type::Named(format!("...{}", self.ident()?.0), vec![]));
+                } else if *self.peek() == Tok::Ellipsis {
                     let at = self.advance().span;
                     if rest.is_some() {
                         return Err(CompileError::new("a function type has at most one `...`", at));
@@ -3969,7 +3976,7 @@ impl Parser {
                         if rest && args.contains(&Type::Rest) {
                             return Err(CompileError::new("a function type has at most one `...`", at));
                         }
-                        args.push(if rest { Type::Rest } else { self.ty()? });
+                        args.push(if rest && matches!(self.peek(), Tok::Ident(_)) { Type::Named(format!("...{}", self.ident()?.0), vec![]) } else if rest { Type::Rest } else { self.ty()? });
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -5308,7 +5315,10 @@ impl Parser {
                         continue;
                     }
                 }
-                args.push(self.expr()?);
+                let span = self.span();
+                let any = self.eat(&Tok::Ellipsis);
+                let value = self.expr()?;
+                args.push(if any { Expr::new(ExprKind::NamedArg("...".into(), Box::new(value)), span) } else { value });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }

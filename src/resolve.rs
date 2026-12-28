@@ -778,6 +778,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             args.push(t.subst(&|v| d.params[..i].iter().position(|p| p == v).map(|j| given[j].clone()))?);
         }
     }
+    args = d.packed(args);
     if d.params.len() != args.len() {
         // (Those that can be written here.)
         let forms: Vec<TypeDecl> = target.types.iter().filter(|e| e.name == d.name && (e.export || target.name == from.name)).cloned().collect();

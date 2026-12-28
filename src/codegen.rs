@@ -5277,6 +5277,21 @@ impl FnGen {
             }
             ExprKind::Apply(f, args) => {
                 let fc = self.expr(f, env);
+                // `f(x, ...args)`: erlang:apply(F, [X | tuple_to_list(Args)]).
+                if args.iter().any(|a| matches!(&a.kind, ExprKind::NamedArg(n, _) if n == "...")) {
+                    let mut list = format!("{{nil,{l}}}");
+                    for a in args.iter().rev() {
+                        list = match &a.kind {
+                            ExprKind::NamedArg(_, inner) => {
+                                let v = self.expr(inner, env);
+                                let ts = format!("{{call,{l},{{remote,{l},{{atom,{l},erlang}},{{atom,{l},tuple_to_list}}}},[{v}]}}");
+                                if list.starts_with("{nil") { ts } else { format!("{{op,{l},'++',{ts},{list}}}") }
+                            }
+                            _ => format!("{{cons,{l},{},{list}}}", self.expr(a, env)),
+                        };
+                    }
+                    return format!("{{call,{l},{{remote,{l},{{atom,{l},erlang}},{{atom,{l},apply}}}},[{fc},{list}]}}");
+                }
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
                 format!("{{call,{l},{fc},[{}]}}", args.join(","))
             }

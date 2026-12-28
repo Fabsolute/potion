@@ -42,10 +42,7 @@ module Core {
     /// string>` takes an `int` and gives a `string`, `Fn<int>` takes nothing.
     /// A type with more than three parameters is written with an arrow and
     /// gets a name: `type Handler = (int, string, bool, float) -> int;`.
-    export type Fn<Out> = () -> Out;
-    export type Fn<In, Out> = (In) -> Out;
-    export type Fn<In1, In2, Out> = (In1, In2) -> Out;
-    export type Fn<In1, In2, In3, Out> = (In1, In2, In3) -> Out;
+    export type Fn<...In, Out> = (...In) -> Out;
 
     /// A process that takes messages of type `T`: what `spawn f(...)` and
     /// `self()` give, and what `send(pid, message)` sends to. `pid<void>`
