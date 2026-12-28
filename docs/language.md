@@ -922,7 +922,7 @@ may be `raise "..."`. A type without `#none` is an error, and so is one with
 `Ok(...)`, whose value would stay wrapped:
 
 ```potion
-// error: `??=` gives a value to what is `#none`, and `(#ok, int) | #none` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`
+// error: `??=` gives a value to what is `#none`, and `Option<int>` keeps its value in `Ok(...)`: take it out with `??`, as in `const value = r ?? ...;`
 module Wrong {
     export function f(text: string): int {
         let r = Int.parse(text);

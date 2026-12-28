@@ -11110,7 +11110,7 @@ fn untestable_results(module: &Module) -> Result<()> {
 }
 
 /// "a" or "an", for a name written in backquotes.
-fn article(name: &str) -> &'static str {
+pub(crate) fn article(name: &str) -> &'static str {
     match name.chars().next() {
         Some(c) if "AEIOUaeiou".contains(c) => "an",
         _ => "a",
@@ -13265,7 +13265,7 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
             }
             _ => String::new(),
         };
-        Err(CompileError::new(format!("type mismatch: expected `{expected}`, found `{found}`{hint}"), span))
+        Err(CompileError::new(format!("type mismatch: expected {}, found `{found}`{hint}", expected.explained()), span))
     }
 }
 
@@ -13762,7 +13762,7 @@ mod tests {
         };
         // Unions and atom literal types.
         ok("function f(b: bool): R { if (b) { return (#error, \"no\"); } return (#ok, 1); }");
-        err("function f(): R { return (#okk, 1); }", "expected `(#error, string) | (#ok, int)`, found `(#okk, int)`");
+        err("function f(): R { return (#okk, 1); }", "expected `Result<int, string>`, found `(#okk, int)`");
         ok("function f(): R { let r = (#ok, 5); return r; }");
         ok("function f(x: int): int | #none { if (x > 0) { return x; } return #none; }");
         ok("function f(): (#ok, float) | #none { return (#ok, 1); }");
@@ -13865,7 +13865,7 @@ mod tests {
         ok(first);
         ok(&format!("{first} function f(): Option<int> {{ return first([1]); }}"));
         ok(&format!("{first} function f(): (#ok, float) | #none {{ return first([1, 2.5]); }}"));
-        err(&format!("{first} function f(): Option<string> {{ return first([1]); }}"), "expected `(#ok, string) | #none`, found `(#ok, int) | #none`");
+        err(&format!("{first} function f(): Option<string> {{ return first([1]); }}"), "expected `Option<string>`, found `Option<int>`");
         err(&format!("{first} function f(): int {{ return first([]); }}"), "cannot tell what `T` is");
         ok(&format!("{first} function f<U>(xs: list<U>): Option<U> {{ return first(xs); }}"));
         ok(&format!("{first} function f(xss: list<list<int>>): Option<int> {{ let xs = first(xss)?; return first(xs); }}"));
