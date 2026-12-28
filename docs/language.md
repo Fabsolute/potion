@@ -4945,6 +4945,7 @@ module LibTour {
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
+| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |

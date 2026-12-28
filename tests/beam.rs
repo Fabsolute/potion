@@ -18573,6 +18573,26 @@ module All {
     }
 }
 
+/// `Process.pid`: the pid of a server with a name, one of a key and one
+/// that does not run, and what is a pid already.
+#[test]
+fn process_pid() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("process_pid");
+    build("ServerPid.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.ServerPid':demo() =:= [none, {ok, 0}, {ok, 0}]",
+            "'Potion.Process':pid(self()) =:= {ok, self()}",
+            "'Potion.Process':pid({'Potion.Shop.Prices', 'nowhere@localhost'}) =:= none",
+        ],
+    );
+}
+
 /// `interface Card for T: Html.Renderable, Named`.
 #[test]
 fn interfaces_made_from_others() {

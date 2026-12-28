@@ -1248,7 +1248,7 @@ module "Potion.monitor@" {
         return #ok;
     }
 
-    function running(target: unknown): unknown {
+    export function running(target: unknown): unknown {
         return match (target) {
             (#via, via, name) -> erlang.apply(via, #"lookup@", [name]),
             name: atom -> erlang.whereis(name),
