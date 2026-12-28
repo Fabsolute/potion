@@ -7410,7 +7410,7 @@ impl FnCtx<'_> {
         }
         let mut node = args.pop().unwrap();
         let nt = self.expr(&mut node, scopes)?;
-        let want = Type::Native("node".into(), Vec::new());
+        let want = Type::Native("atom".into(), vec![Type::AtomLit("node".into())]);
         coerce(&want, &mut node, &nt).map_err(|err| CompileError::new(format!("`{sup}.on` takes a `node` (`Node.connect(...)`, `Node.list()`): {}", err.message), err.span))?;
         Ok(node)
     }
@@ -10960,6 +10960,7 @@ fn untestable_results(module: &Module) -> Result<()> {
             let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
             let why = match &r {
                 Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it".to_string(),
+                Type::Native(n, _) if n == "atom" => "only \"is an atom\" can be checked, not what made it".to_string(),
                 Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types".to_string(),
                 Type::Struct(n, _) => format!("only \"is a `{n}`\" can be checked for that one, as it sits inside a `{n}` with other type arguments"),
                 _ => "only \"is a process\" can be checked, not the messages it takes".to_string(),
@@ -10967,7 +10968,7 @@ fn untestable_results(module: &Module) -> Result<()> {
             // Found in a struct's fields, not written in the type itself.
             let gives = match within {
                 Some(s) => format!("{} `{s}`, which holds a `{r}`", article(&s.to_string())),
-                None => format!("a `{r}`"),
+                None => format!("{} `{r}`", article(&r.to_string())),
             };
             return Err(CompileError::new(
                 format!("`{}` gives {gives}: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
@@ -11007,7 +11008,7 @@ fn uses_params(t: &Type, params: &[String]) -> bool {
 }
 
 /// The first type in `t` whose type arguments a run-time check cannot see
-/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
+/// (`ref<T>`, `atom<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
 /// union, tuple, list, map, a recursive type, a struct's type arguments, the
 /// fields of an extern struct, the fields of a struct of the program that
 /// its type arguments choose (`Inbox<int>` of `struct Inbox<T>(to: pid<T>)`
@@ -11531,6 +11532,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
     let atomic = |m: &Type| matches!(m, Type::Atom | Type::AtomLit(_) | Type::Bool);
     match t {
         Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) => Ok(()),
+        Type::Native(n, _) if n == "atom" => Ok(()),
         Type::Union(ms) if ms.iter().all(atomic) => Ok(()),
         t if number_union(t) => Ok(()),
         Type::Union(ms) => {
@@ -12418,11 +12420,16 @@ fn common_type(types: &[Type]) -> Type {
         Type::Float
     } else if known.iter().all(|t| matches!(t, Type::Int | Type::Int64)) && known.iter().any(|t| **t == Type::Int) {
         Type::Int
+    } else if known.iter().any(|t| *t != known[0])
+        && known.iter().any(|t| matches!(t, Type::Native(n, _) if n == "atom"))
+        && known.iter().all(|t| **t == Type::Atom || list_widens(&Type::Atom, t))
+    {
+        // An `atom<#node>` next to an `atom` or an `atom<#table>`.
+        Type::Atom
     } else {
         known[0].clone()
     }
 }
-
 
 fn numeric(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Int64 | Type::Float) || number_var(t).is_some()
@@ -12609,7 +12616,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Pid(_) | Type::Server(_) => never(t),
         Type::Native(n, _) if n == "Sql" || n == "Html" => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
-        Type::Native(n, _) if n == "node" => not_yet(t),
+        Type::Native(n, _) if n == "atom" => not_yet(t),
         Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),
         Type::Native(n, _) if n != "regex" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
@@ -12865,6 +12872,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (u, f) if u.is_unknown() => *f != Type::Void,
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
+        // The tag is only for the compiler: `atom<#node>` is an atom.
+        (Type::Atom, Type::Native(n, _)) if n == "atom" => true,
         // A server that implements the interface.
         (Type::Interface(i, args), Type::Server(st)) if matches!(&**st, Type::Struct(s, sargs) if implemented(s, sargs, i).is_some_and(|zs| zs == *args)) => true,
         // A `T` of `<T: Money>` is a `Money`.
@@ -12940,7 +12949,7 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
     match t {
         Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
         Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
-        Type::Native(n, _) if n == "ref" || n == "task" || n == "stream" || n == "Topic" => Some(format!("what a `{n}` is about cannot be checked")),
+        Type::Native(n, _) if n == "ref" || n == "atom" || n == "task" || n == "stream" || n == "Topic" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
         Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is, or check a `{v}` itself in a function with `<{v}: json>`")),
         Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
         Type::List(e) => inner(e),

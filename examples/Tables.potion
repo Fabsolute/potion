@@ -1,0 +1,34 @@
+// Tagged atoms: `atom<#table>` is an atom tagged with what made it. The tag
+// is only known to the compiler: `ets.insert(#prices, ...)` does not
+// compile, as `#prices` is any atom, not a table that `ets.new` gave. A
+// `Table` is still an atom, so it goes where an `atom` is taken.
+// Run: potion run examples/Tables.potion demo
+
+extern module ets {
+    // At run time a tag cannot be checked, so the function is `unchecked`.
+    unchecked function new(name: atom, options: list<atom>): atom<#table>;
+    unchecked function insert(table: atom<#table>, row: (string, int)): bool;
+    unchecked function lookup(table: atom<#table>, key: string): list<(string, int)>;
+    unchecked function delete(table: atom<#table>): bool;
+}
+
+module Tables {
+    type Table = atom<#table>;
+
+    function price(table: Table, name: string): Option<int> {
+        return match (ets.lookup(table, name)) {
+            [(_, cents), ..._] -> Ok(cents),
+            [] -> #none,
+        };
+    }
+
+    // Takes any atom.
+    function label(name: atom): string -> "table ${name}";
+
+    export function demo(): (string, Option<int>, Option<int>) {
+        const prices = ets.new(#prices, [#set, #named_table]);
+        defer ets.delete(prices);
+        ets.insert(prices, ("tea", 450));
+        return (label(prices), price(prices, "tea"), price(prices, "milk"));
+    }
+}

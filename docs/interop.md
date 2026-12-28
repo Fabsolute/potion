@@ -66,7 +66,7 @@ module Interop {
 - A result with a part that a check cannot see into must be declared
   `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
   not the messages it takes), `ref<T>` (only "a reference", not what made
-  it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
+  it), `atom<T>` (only "an atom") and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
   recursive type, a field a generic struct's type arguments choose: with
   `struct Inbox<T>(to: pid<T>)`, an `Inbox<int>` holds a `pid<int>`). So
   must a generic struct that holds itself with other type arguments: with
@@ -412,7 +412,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
 | `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
-| `node` | the node's name, an atom (`'shop@10.0.0.5'`) | atom |
+| `atom<T>` | atom (`node`, which is `atom<#node>`: the node's name, `'shop@10.0.0.5'`) | atom |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, `{Name, Node}` for a supervisor's child (`{'Potion.App.Cache', node()}`; a registered name alone, an atom, is taken too), or `{via, 'Potion.keyed@', {Pool, Key, Node}}` for a server opened per key (`{Pool, Key}` without the node is taken too) | pid, `{name, node}`, atom or `{:via, :"Potion.keyed@", {pool, key, node}}` |
 | `server<Groups>` of an extern server | the atom the library's process is registered under (`'Potion.App.Groups'`, or `'Potion.Groups@'` when started on its own) | atom |

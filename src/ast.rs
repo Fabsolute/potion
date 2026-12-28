@@ -55,7 +55,7 @@ pub enum Type {
     Pattern(String, Vec<Type>),
     /// A type that lib/Core.potion declares `native` with a capitalised
     /// name, known by it, with its type arguments: `ref<#monitor>` (an Erlang
-    /// reference), `Topic<K, M>` (the atom it is registered under).
+    /// reference), `atom<#node>` (an atom), `Topic<K, M>` (the atom it is registered under).
     Native(String, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
     /// On the BEAM a native record of the struct's module,
@@ -175,8 +175,8 @@ fn tag(t: &Type) -> u8 {
         Type::Int | Type::Int64 => 0,
         Type::Float => 1,
         // A server may be a registered name, an atom (or a pid or a tuple:
-        // see `disjoint_at`). A node is its name.
-        Type::Native(n, _) if n == "node" => 2,
+        // see `disjoint_at`). `atom<#node>` is an atom.
+        Type::Native(n, _) if n == "atom" => 2,
         Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void | Type::Server(_) => 2,
         Type::String | Type::Bytes => 3,
         Type::List(_) => 4,
@@ -389,6 +389,8 @@ impl Type {
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(Type::widen).collect()),
+            // A tag stays: `atom<#node>` is no `atom<#table>`.
+            Type::Native(n, _) if n == "ref" || n == "atom" => self.clone(),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),

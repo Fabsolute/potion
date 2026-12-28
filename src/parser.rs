@@ -81,7 +81,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 21] = [
+pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -102,7 +102,6 @@ pub const NATIVE_TYPES: [(&str, usize); 21] = [
     ("unknown", 0),
     ("stream", 1),
     ("task", 1),
-    ("node", 0),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -801,7 +800,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 18] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task", "node"];
+const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -3870,11 +3869,10 @@ impl Parser {
             "bool" => Ok(Type::Bool),
             "void" => Ok(Type::Void),
             "int64" => Ok(Type::Int64),
-            "atom" => Ok(Type::Atom),
+            "atom" if *self.peek() != Tok::Lt => Ok(Type::Atom),
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
             "regex" => Ok(Type::Native("regex".into(), Vec::new())),
-            "node" => Ok(Type::Native("node".into(), Vec::new())),
             "unknown" => Ok(Type::unknown()),
             "list" => {
                 if !self.eat(&Tok::Lt) {
@@ -3894,15 +3892,16 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::Server(Box::new(state)))
             }
-            // `ref<#monitor>`: an Erlang reference, tagged by what made it.
-            "ref" if *self.peek() == Tok::Lt => {
+            // `ref<#monitor>`, `atom<#node>`: an Erlang reference, or an atom,
+            // tagged by what made it.
+            "ref" | "atom" if *self.peek() == Tok::Lt => {
                 self.advance();
                 let tag = self.ty()?;
                 if tag == Type::Void {
-                    return Err(CompileError::new("a `ref` is tagged with what made it, as in `ref<#timer>`, not `void`", span));
+                    return Err(CompileError::new(format!("the tag of `{name}<...>` says what made it, as in `{name}<#timer>`: it cannot be `void`"), span));
                 }
                 self.expect(Tok::Gt)?;
-                Ok(Type::Native("ref".into(), vec![tag]))
+                Ok(Type::Native(name, vec![tag]))
             }
             // `stream<int>`: `stream` is a type only before `<`.
             "stream" if *self.peek() == Tok::Lt => {

@@ -471,7 +471,7 @@ fn spec(f: &Function, name: &str) -> String {
 /// `list<T>` is `[T]`.
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
-        Type::Native(n, _) if n == "Topic" || n == "node" => format!("{{type,{l},atom,[]}}"),
+        Type::Native(n, _) if n == "Topic" || n == "atom" => format!("{{type,{l},atom,[]}}"),
         Type::Native(n, _) if n == "regex" || n == "Sql" || n == "Html" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
@@ -937,7 +937,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
+        Type::Native(n, _) if n == "Topic" || n == "atom" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
         Type::Native(n, _) if n == "Html" => html_test(l, &var_v),
@@ -1020,7 +1020,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" || n == "node" => bif("is_atom"),
+        Type::Native(n, _) if n == "Topic" || n == "atom" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, v),
         Type::Native(n, _) if n == "Html" => html_test(l, v),

@@ -29,6 +29,7 @@ Comments start with `//` and run to the end of the line.
 | `bool` | `true`, `false` | `true`, `false` atoms |
 | `void` | no value | the atom `ok` |
 | `atom` | `#ok`, `#"two words"` | atom |
+| `atom<#table>` | an atom of that tag, see [tagged atoms](#tagged-atoms) | atom |
 | `string` | `"text"`, UTF-8 | binary (the same as an Elixir string) |
 | `bytes` | `bytes[0x89, u16(n), ...rest]`, see [`bytes`](#bytes-binary-data) | binary |
 | `list<T>` | `[1, 2, 3]`, `[]` | list |
@@ -546,6 +547,39 @@ module Shapes {
   with `unchecked`); a struct inside is checked only for being that struct.
 - Values on the BEAM are the same as without the name. Pure functions do not
   take recursive types yet.
+
+## Tagged atoms
+
+`atom<#table>` is an atom tagged with what made it, for libraries that hand
+out names: only what `ets.new` gave goes to `ets.insert`. `ref<#timer>` is the
+same for [references](#timers-and-refs).
+
+```potion
+extern module ets {
+    unchecked function new(name: atom, options: list<atom>): atom<#table>;
+    unchecked function insert(table: atom<#table>, row: (string, int)): bool;
+}
+
+module Prices {
+    type Table = atom<#table>;
+
+    export function open(): Table -> ets.new(#prices, [#named_table]);
+
+    export function add(prices: Table, name: string, cents: int): bool {
+        return ets.insert(prices, (name, cents)); // ets.insert(#prices, ...) does not compile
+    }
+}
+```
+
+- The tag is only known to the compiler; at run time the value is a plain
+  atom. So `atom<#table> | #none` is not a valid union (`Option<Table>` is),
+  an extern function that gives a tagged atom must be declared `unchecked
+  function`, and `Unknown.to` cannot check one.
+- A tagged atom goes where an `atom` is taken, also in `${...}`. An `atom`, or
+  an atom of another tag, does not go where a tagged one is.
+- `node` ([Nodes](nodes.md)) is declared this way in lib/Core.potion:
+  `export type node = atom<#node>;`.
+- They are not usable in pure functions yet.
 
 ## `unknown`
 

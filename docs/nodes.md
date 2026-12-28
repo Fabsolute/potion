@@ -51,8 +51,8 @@ has:
 | `Node.list(): list<node>` | the nodes this one is connected to |
 | `Node.name(at: node): string` | the node's name |
 
-`node` is a word of the language, as `pid` is: a variable is named
-`at` or `there`, not `node`.
+`node` is `atom<#node>`, a [tagged atom](language.md#tagged-atoms): it
+goes where an `atom` is taken, but an `atom` is no `node`.
 
 ## Servers of another node
 

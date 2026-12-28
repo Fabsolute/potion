@@ -8957,13 +8957,69 @@ fn timers_and_refs() {
         ("module U { export function f() receives #t { let t = send_after(self(), #t, 10); demonitor(t); } }", "expected `ref<#monitor>`, found `ref<#timer>`"),
         ("module U { export function f(r: ref<#monitor>): bool { return cancel_timer(r); } }", "expected `ref<#timer>`, found `ref<#monitor>`"),
         ("module U { export function f(r: ref<#monitor> | ref<#timer>) {} }", "ref<#monitor>"),
-        ("module U { export function f(r: ref<void>) {} }", "not `void`"),
+        ("module U { export function f(r: ref<void>) {} }", "it cannot be `void`"),
         ("module U { export pure function f(): int64 { cancel_timer(5); return 1; } }", "`cancel_timer` can never be used in a pure function"),
         // A run-time check cannot see a ref's tag or a process's messages.
         ("extern module erlang { function make_ref(): ref<#mine>; } module U {}", "`make_ref` gives a `ref<#mine>`: at run time only \"is a reference\" can be checked, not what made it. Declare it `unchecked function make_ref(...)` to trust it"),
         ("extern module erlang { function f(): (#ok, list<ref<#a>>); } module U {}", "`f` gives a `ref<#a>`"),
         ("extern module erlang { function whereis(n: atom): pid<int> | #undefined; } module U {}", "`whereis` gives a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes"),
         ("module U { type P = map<string, pid<int>>; } extern module erlang { function f(): map<string, pid<int>>; }", "`f` gives a `pid<int>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}
+
+#[test]
+fn tagged_atoms() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Tables.potion");
+    let extra = r#"module N {
+    struct Place(at: node);
+    export function text(): string -> "at ${Node.self()}";
+    export function page(): string -> Html.to_string(html"<b>${Node.self()}</b>");
+    export function kind(x: atom | int): string -> match (x) { a: atom -> "${a}", n: int -> "${n}" };
+    export function both(): (string, bool, bool) -> (kind(Node.self()), Node.self() == Node.self(), Node.self() == #a);
+    export function place(): node -> Place(Node.self()).at;
+    // Next to other atoms the tag goes; alone it stays.
+    export function mixed(t: atom<#table>): list<atom> -> [t, #a, Node.self()];
+    export function either(t: atom<#table>): list<atom> { const xs = [t, Node.self()]; return xs; }
+    export function same(t: atom<#table>): list<atom<#table>> { const xs = [t, t]; return xs; }
+    // `node` is no word of the language.
+    export function named(node: string): string -> node;
+}"#;
+    let dir = out_dir("tagged_atoms");
+    build_files(&[("Tables.potion", &example), ("N.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "{<<\"table prices\">>, {ok, 450}, none} =:= 'Potion.Tables':demo()",
+            "<<\"at nonode@nohost\">> =:= 'Potion.N':text()",
+            "<<\"<b>nonode@nohost</b>\">> =:= 'Potion.N':page()",
+            "{<<\"nonode@nohost\">>, true, false} =:= 'Potion.N':both()",
+            "node() =:= 'Potion.N':place()",
+            "[t, a, node()] =:= 'Potion.N':mixed(t)",
+            "[t, node()] =:= 'Potion.N':either(t)",
+            "[t, t] =:= 'Potion.N':same(t)",
+            "<<\"x\">> =:= 'Potion.N':named(<<\"x\">>)",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { function g(t: atom<#table>) {} export function f() { g(#a); } }", "expected `atom<#table>`, found `#a`"),
+        ("module U { function g(t: atom<#table>) {} export function f(a: atom) { g(a); } }", "expected `atom<#table>`, found `atom`"),
+        ("module U { function g(t: atom<#table>) {} export function f() { g(Node.self()); } }", "expected `atom<#table>`, found `atom<#node>`"),
+        ("module U { export function f(a: atom): node -> a; }", "expected `atom<#node>`, found `atom`"),
+        ("module U { export function f(t: atom<#table>): bool -> t == Node.self(); }", "`==` cannot be applied to `atom<#table>` and `atom<#node>`"),
+        ("module U { export function f(a: ref<#a>, b: ref<#b>): bool -> a == b; }", "`==` cannot be applied to `ref<#a>` and `ref<#b>`"),
+        ("module U { export function f(x: node | #none) {} }", "cannot be told apart at run time"),
+        ("module U { export function f(x: atom<void>) {} }", "it cannot be `void`"),
+        ("module U { export pure function f(x: node): int -> 1; }", "cannot use `atom<#node>` in a pure function yet"),
+        ("module U { export function f(v: unknown): Result<node, string> -> Unknown.to<node>(v); }", "what an `atom` is about cannot be checked"),
+        ("extern module erlang { function node(): node; } module U {}", "`node` gives an `atom<#node>`: at run time only \"is an atom\" can be checked, not what made it. Declare it `unchecked function node(...)` to trust it"),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
