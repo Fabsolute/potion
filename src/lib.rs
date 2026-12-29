@@ -462,20 +462,38 @@ struct Whole<'a> {
 /// types are known by name), gives the i-th answer.
 ///
 /// Each call becomes a function of its own in the module it calls, so that a
-/// private function can be called too. Of a plain module only the functions
-/// that they may reach are kept.
+/// private function can be called too. Of the program only what they may
+/// reach is kept ([`embed::prune`]).
 fn compute(mut units: Vec<Unit>, whole: &Whole, calls: &[ast::Ask]) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
     let (roots, names) = match add_calls(&mut units, calls) {
         Ok(added) => added,
         Err(why) => return Ok(Err(why)),
     };
-    for u in units.iter_mut().filter(|u| roots.contains(&u.module.name)) {
-        keep_mentioned(&mut u.module);
+    let mut given = whole.given;
+    // (What a function of the lib is asked may name anything.)
+    if !units.iter().any(|u| u.lib && roots.contains(&u.module.name)) {
+        let mut own: Vec<&mut ast::Module> = units.iter_mut().filter(|u| !u.lib).map(|u| &mut u.module).collect();
+        let kept = embed::prune(&mut own);
+        given = keep(&mut units, kept, given);
     }
     for a in units.iter_mut().flat_map(|u| &mut u.module.annotations) {
         a.asks.clear();
     }
-    run_computed(units, whole, roots, &names)
+    run_computed(units, &Whole { given, roots: None, ..*whole }, roots, &names)
+}
+
+/// Leaves out the program's units that `kept` (of [`embed::prune`]) says go;
+/// how many of the first `given` are left.
+fn keep(units: &mut Vec<Unit>, kept: Vec<bool>, given: usize) -> usize {
+    let mut kept = kept.into_iter();
+    let (mut left, mut i) = (0, 0);
+    units.retain(|u| {
+        let keep = u.lib || kept.next().unwrap_or(false);
+        left += usize::from(keep && i < given);
+        i += 1;
+        keep
+    });
+    left
 }
 
 /// Adds a function for each call. Gives their modules, and the names of the
@@ -692,16 +710,7 @@ fn run_kept(
     roots: Vec<String>,
     names: &[(String, String)],
 ) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
-    let mut kept = kept.into_iter();
-    let given = whole.given;
-    let mut left = 0;
-    let mut i = 0;
-    copy.retain(|u| {
-        let keep = u.lib || kept.next().unwrap_or(false);
-        left += usize::from(keep && i < given);
-        i += 1;
-        keep
-    });
+    let left = keep(&mut copy, kept, whole.given);
     // The same code and texts as before (a file is checked again and again)
     // give the same values.
     let asked = {
@@ -814,40 +823,6 @@ fn validated(
         }
     }
     Ok(())
-}
-
-/// Leaves out a plain module's functions that its `computed@` ones cannot
-/// reach: those whose name is nowhere in the code that is kept.
-fn keep_mentioned(module: &mut ast::Module) {
-    if !module.is_module() || !module.implements.is_empty() {
-        return;
-    }
-    // (By every word of the syntax tree's text: more than are called, never
-    // fewer.)
-    let words = |text: String, out: &mut std::collections::HashSet<String>| {
-        out.extend(text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
-    };
-    let mut named = std::collections::HashSet::new();
-    words(format!("{:?} {:?}", module.consts, module.natives), &mut named);
-    let mut kept: Vec<bool> = module.functions.iter().map(|f| f.name.contains('@') || f.name.starts_with(ast::EXTERN_BODY_PREFIX)).collect();
-    let mut looked = vec![false; kept.len()];
-    while let Some(i) = (0..kept.len()).find(|&i| kept[i] && !looked[i]) {
-        looked[i] = true;
-        words(format!("{:?} {:?}", module.functions[i].body, module.functions[i].params), &mut named);
-        for (j, f) in module.functions.iter().enumerate() {
-            kept[j] |= named.contains(arity::plain(&f.name));
-        }
-    }
-    let mut i = 0;
-    module.functions.retain(|_| {
-        i += 1;
-        kept[i - 1]
-    });
-    let left: Vec<String> = module.functions.iter().map(|f| f.name.clone()).collect();
-    // (Nor `@validates`: the annotations it names may be left out.)
-    let drop: Vec<bool> = module.annotations.iter().map(|a| matches!(&a.target, ast::AnnotationTarget::Function(n) if !left.contains(n)) || consts::validates(module, a)).collect();
-    let mut drop = drop.into_iter();
-    module.annotations.retain(|_| !drop.next().unwrap_or_default());
 }
 
 fn compile_units(
