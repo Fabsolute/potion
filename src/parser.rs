@@ -1450,8 +1450,31 @@ impl Parser {
                 | Tok::Colon
                 | Tok::Atom(_)
                 | Tok::Try
-                | Tok::Match,
+                | Tok::Match
+                | Tok::Regex(..)
+                | Tok::LBrace,
             ) => true,
+            // `assert [x in xs -> x] == [1];` and `assert -1 == n;`, but not
+            // `assert["k"] = 3;`, `assert -= 1;` or `assert--;`.
+            Some(Tok::LBracket | Tok::Minus) => {
+                let mut depth = 0usize;
+                let mut k = 1;
+                while let Some(t) = self.tok_at(k) {
+                    match t {
+                        Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                        Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return true,
+                        Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                        Tok::Assign if depth == 0 => return false,
+                        Tok::Semi if depth == 0 => {
+                            return !matches!((self.tok_at(k - 2), self.tok_at(k - 1)), (Some(Tok::Plus), Some(Tok::Plus)) | (Some(Tok::Minus), Some(Tok::Minus)));
+                        }
+                        Tok::Eof => return true,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                true
+            }
             // `assert (a + b) == c;`, but not `assert(x);`.
             Some(Tok::LParen) => {
                 let mut depth = 0usize;

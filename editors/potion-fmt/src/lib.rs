@@ -522,33 +522,40 @@ enum Brace {
     InlineMatch,
 }
 
-/// Is the `(` at `idx` the start of an `assert` statement's value
-/// (`assert (a, b) == c;`)? The compiler's rule: `assert` starts a
-/// statement and the parenthesis does not close right before the `;`
-/// (`assert(x);` calls a function named `assert`).
+/// Does the token at `idx`, a bracket or a `-`, start the value of an
+/// `assert` statement (`assert (a, b) == c;`, `assert [x in xs -> x] == ys;`)?
+/// The compiler's rule: `assert` starts a statement, and it is no name
+/// (`assert(x);` calls a function named `assert`, `assert["k"] = 3;` and
+/// `assert--;` change a variable).
 fn assert_statement(tokens: &[Token], idx: usize) -> bool {
-    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
-    let Some(c) = code.iter().position(|&i| i == idx) else { return false };
-    if c == 0 || tokens[code[c - 1]].text != "assert" || tokens[code[c - 1]].kind != Kind::Word {
+    let first = tokens[idx].text.as_str();
+    if tokens[idx].kind != Kind::Punct || !matches!(first, "(" | "[" | "{" | "-") {
         return false;
     }
-    if c >= 2 && !matches!(tokens[code[c - 2]].text.as_str(), "{" | "}" | ";") {
+    let mut before = tokens[..idx].iter().rev().filter(|t| t.kind != Kind::Comment);
+    if !before.next().is_some_and(|t| t.text == "assert" && t.kind == Kind::Word) {
+        return false;
+    }
+    if before.next().is_some_and(|t| !matches!(t.text.as_str(), "{" | "}" | ";")) {
         return false;
     }
     let mut depth = 0usize;
-    for k in c..code.len() {
-        let t = &tokens[code[k]];
+    let mut code = tokens[idx..].iter().filter(|t| t.kind != Kind::Comment).peekable();
+    while let Some(t) = code.next() {
         if t.kind != Kind::Punct {
             continue;
         }
         match t.text.as_str() {
             "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" if depth == 0 => return true,
             ")" | "]" | "}" => {
                 depth -= 1;
-                if depth == 0 {
-                    return code.get(k + 1).is_some_and(|&n| tokens[n].text != ";");
+                if depth == 0 && first == "(" {
+                    return code.peek().is_some_and(|n| n.text != ";");
                 }
             }
+            "=" | "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=" | "++" | "--" if depth == 0 => return false,
+            ";" if depth == 0 => return true,
             _ => {}
         }
     }
@@ -1016,6 +1023,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             continue;
         }
 
+        let assert_value = assert_statement(&tokens, idx);
         let in_map = braces.last() == Some(&Brace::Map);
         // `match (x) {` and `receive {`: arms, one per line.
         let receive_open = t == "{"
@@ -1059,7 +1067,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             || t == "{"
             && !match_open
             // `c ? {a: 1} : {}`: a side's `{` is a map
-            && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || prev_cond || (arrow && map_after_arrow(&tokens, idx)));
+            && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || prev_cond || assert_value || (arrow && map_after_arrow(&tokens, idx)));
         let inline_close = t == "}" && braces.last() == Some(&Brace::InlineMatch);
         let map_close = t == "}" && (in_map || inline_close);
         let block_close = t == "}" && !map_close;
@@ -1184,7 +1192,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 } else if t == "(" && prev_kind == Some(Kind::Str) && idx >= 2 && tokens[idx - 2].text == "function" {
                     // `export function "get@"(pool: atom)` (lib only)
                     false
-                } else if t == "(" && assert_statement(&tokens, idx) {
+                } else if assert_value {
                     // `assert (a, b) == c;` is not a call `assert(a, b)`.
                     true
                 } else if matches!(t, "(" | "[") {
@@ -1195,7 +1203,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     true
                 };
                 // `-x`, and `==id` in patterns: `(:user, ==id)`.
-                if matches!(t, "-" | "==") && is_unary_minus(&tokens, idx) && !prev_expr_close {
+                if matches!(t, "-" | "==") && (assert_value || is_unary_minus(&tokens, idx)) && !prev_expr_close {
                     unary = true;
                 }
                 if t == "!" || t == "~" {
@@ -1968,6 +1976,13 @@ return n;
         }
         let squashed = "module Int {\nexport   portable  inline function abs(n: int): int -> n;\n}\n";
         assert_eq!(format(squashed).unwrap(), "module Int {\n    export portable inline function abs(n: int): int -> n;\n}\n");
+    }
+
+    #[test]
+    fn assert_of_any_value() {
+        let src = "module M {\n    test \"a\" {\n        assert [x in xs -> x] == [1];\n        assert {tea: 1} == m;\n        assert {x in xs -> [x]: 1} == m;\n        assert -1 == n;\n        assert -n > 0;\n        assert[\"k\"] = 3;\n        assert[\"k\"] += 1;\n        assert[\"k\"]++;\n        assert -= 1;\n        assert--;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("assert [", "assert[").replace("assert -", "assert - ").replace("- = 1", "-= 1").replace("assert - -;", "assert--;")).unwrap(), src);
     }
 
     #[test]

@@ -19359,3 +19359,50 @@ module Own {
     let out = Command::new("erl").args(["-noshell", "-pa"]).arg(&dir).args(["-eval", "io:format(\"~tp\", ['Potion.Own':demo()]), halt()."]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "{3,[<<\"q\">>],7}", "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// `assert` before a value of any kind, and as a variable's name.
+#[test]
+fn assert_of_any_value() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("assert-of-any-value");
+    std::fs::create_dir_all(dir.join("test")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("potion.toml"), "[project]\nname = \"values\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dir.join("src/Main.potion"), "module Main { export function main(): int -> 1; }\n").unwrap();
+    let tests = r##"module ATest {
+    test "values" {
+        const xs = [1, 2];
+        const n = -1;
+        assert [x in xs -> x + 1] == [2, 3];
+        assert [1, 2] == xs;
+        assert [] != xs;
+        assert xs == [1, 2];
+        assert [1, 2] |> List.length() == 2;
+        assert {tea: 1} == {tea: 1};
+        assert {x in xs -> [x]: true} == {1: true, 2: true};
+        assert -1 == n;
+        assert -n > 0;
+    }
+    test "a variable of that name" {
+        let assert = {"k": 1};
+        assert["k"] = 3;
+        assert["k"] += 1;
+        assert["k"]++;
+        assert {"k": 5} == assert;
+    }
+    test "a number" {
+        let assert = 5;
+        assert -= 1;
+        assert--;
+        assert 3 == assert;
+    }
+}
+"##;
+    std::fs::write(dir.join("test/A.test.potion"), tests).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("test").current_dir(&dir).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && out.contains("3 tests, all passed"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+}
