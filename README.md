@@ -33,7 +33,7 @@ is needed for Hex dependencies and for `.ex` files in a project. On macOS:
 
 ```bash
 brew install rust erlang elixir
-git clone https://github.com/potion-language/potion
+git clone https://github.com/potion-lang/potion
 cd potion
 cargo install --path .
 ```
@@ -74,13 +74,13 @@ cd ../application && potion repl             # the prompt, with the application 
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
 - [HTML](docs/html.md): `html"..."` with tags checked when the program is built, `${...}` escaped for its place (text, attributes, URLs), parts, lists and conditions, `Html.raw`
 - [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it, `extern sql` functions and types, running queries on a database (`App.Db.all<User>(sql"...")`, `one`, `run`, `transaction`, `SqlDatabase`)
-- [potion_postgres](https://github.com/potion-language/postgres): the Postgres package, a pool of connections for these queries
+- [potion_postgres](https://github.com/potion-lang/postgres): the Postgres package, a pool of connections for these queries
 - [Nodes](docs/nodes.md): one program on several Erlang nodes, `--name`, `Node.connect`, `App.on(node).Orders`
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
 - [Command line](docs/cli.md)
 - [How the compiler works](docs/internals.md)
 - [Known limitations](docs/limitations.md)
-- [Editor support](editors/README.md): the formatter and the language server; for Zed, [zed-potion](https://github.com/potion-language/zed-potion)
+- [Editor support](editors/README.md): the formatter and the language server; for Zed, [zed-potion](https://github.com/potion-lang/zed-potion)
 - [The language tour](https://tour.potion-lang.org): lessons in the browser, with programs that can be changed and run
 - [lib/](lib): the built-in modules (`Core` types, `List`, `Map`, `String`, `Int`, `Float`, `Atom`, `Option`), Potion source compiled into `potion`
 
@@ -90,12 +90,12 @@ Clone the ones you work on next to this one, in one folder: they find it as `../
 
 | Repository | What it is |
 |---|---|
-| [web](https://github.com/potion-language/web) | the package `potion_web`: JSON APIs, HTML pages, forms, logins, WebSockets |
-| [postgres](https://github.com/potion-language/postgres) | the package `potion_postgres`: a Postgres database for `sql"..."` queries |
-| [tour](https://github.com/potion-language/tour) | the language tour, a website |
-| [website](https://github.com/potion-language/website) | potion-lang.org; its `publish.sh` puts changes to this documentation online |
-| [tree-sitter-potion](https://github.com/potion-language/tree-sitter-potion) | the grammar, for editors |
-| [zed-potion](https://github.com/potion-language/zed-potion) | the extensions for the Zed editor |
+| [web](https://github.com/potion-lang/web) | the package `potion_web`: JSON APIs, HTML pages, forms, logins, WebSockets |
+| [postgres](https://github.com/potion-lang/postgres) | the package `potion_postgres`: a Postgres database for `sql"..."` queries |
+| [tour](https://github.com/potion-lang/tour) | the language tour, a website |
+| [website](https://github.com/potion-lang/website) | potion-lang.org; its `publish.sh` puts changes to this documentation online |
+| [tree-sitter-potion](https://github.com/potion-lang/tree-sitter-potion) | the grammar, for editors |
+| [zed-potion](https://github.com/potion-lang/zed-potion) | the extensions for the Zed editor |
 
 After a change to the language or `lib/`, run the tests of `web` and `postgres` and the tour's
 `check` too. Their `potion-commit` files (in `tour`, its `Dockerfile`) name the commit of this
@@ -161,11 +161,11 @@ repository that they were last tested with.
 | [examples/JsonBodies.potion](examples/JsonBodies.potion) | `<T: json>`: one `body<T>` reads a request's body as any type with a JSON form, `json<T>` writes one with a default status, `T` passed on, `Page<T>` and `Option<T>` of it |
 | [examples/nodes](examples/nodes) | One program on two nodes: `potion start --name shop@127.0.0.1`, then from a second node `Node.connect`, `App.on(node).Orders` (a call, casts and a `send_after` to the other node's server), `Node.name`, `Node.self()`, servers opened per key on the other node (`App.on(node).Basket("ada")`, `.keys()`, `.find(...)`), a topic on all nodes (`Topic<string, string>(all_nodes: true)`, heard from the other node), `try` around a call to a node that may be gone (`src/Office.potion`) |
 | [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); an extension's `similarity` and Postgres's `inet` declared in `extern sql` (`src/Sql.potion`); an `Email` struct stored as its text with `SqlValue<string>`; pgvector's `vector(3)` and a domain whose columns take structs, `type vector(3) as Taste;` and `type email_address as Email;` (`src/Profiles.potion`); `Sql.text`; running queries on a database, a stand-in for a package's extern server that implements `SqlDatabase`: `App.Db.all<Customer>(sql"...")` with its columns checked against the struct, `one<Option<int>>`, `run`, a `transaction` that rolls back on a `SqlError`, and a struct that takes any database, `Audit(db: SqlDatabase)` (`src/Accounts.potion`); `potion migrate` applying `migrations/` through that stand-in, a file per transaction in its `migration_transaction`; `Sql.declared_types()` |
-| [web/examples/site](https://github.com/potion-language/web/tree/main/examples/site) | a site on the `potion_web` package: a visitor's own orders remembered in a session (`Sessions<Visitor>` with `MemorySessions`), pages with `html"..."` and a layout, `Http.html`, `Http.redirect`, a form read as a struct (`Http.form<OrderInput>(req)`) and shown again with what was typed and what is wrong (`Form`), error pages for browsers (`Http.error_pages`), a cookie (`Http.cookie`, `with_cookie`), its tests |
-| [web/examples/login](https://github.com/potion-language/web/tree/main/examples/login) | accounts on the `potion_web` package: sign up, log in, a new password and log out, with `Password.hash` and `Password.matches`, the user in a session (`Auth.user(req)?`, a 401 for others), `stop_where` to log out everywhere, its tests |
-| [web/examples/oauth](https://github.com/potion-language/web/tree/main/examples/oauth) | login at another service on the `potion_web` package: `OAuth` with `start()` and `finish(req)?`, `GitHub.login`, the service's API called in the user's name (`account.get<list<string>>(url)`, `post`, `delete`, tokens in `MemoryTokens`), API keys for programs (`ApiKey.create`, `hash`, `of`), and the service itself, a small one, its tests |
-| [web/examples/chat](https://github.com/potion-language/web/tree/main/examples/chat) | chat rooms over WebSockets on the `potion_web` package: `Http.socket<Say | Typing, Said | Typist>` from a route behind `Auth.user(req)?`, one `server` per connection that implements `Socket<Say | Typing>`, `Client<Said | Typist>`, a `Topic` for the rooms, the page's script, its tests |
-| [web/examples/orders](https://github.com/potion-language/web/tree/main/examples/orders) | JSON APIs on the `potion_web` package ([web](https://github.com/potion-language/web)): a `Controller` struct per path name (`index`, `show`, `create`, `update`, `delete`, the others a 405), `Router.routes({"orders": Orders(store), ...})`, `Http.body<OrderInput>(req)?` (a 422 on bad JSON), `Http.json(order, status: 201)`, the user from `Auth.user(req)?`, middleware piped on (`|> Http.logged() |> Http.cors("*")`), `WebServer(port: ..., handler: ...) as Web` on Bandit under the supervisor; a test over real HTTP requests (`test/api.test.potion`) |
+| [web/examples/site](https://github.com/potion-lang/web/tree/main/examples/site) | a site on the `potion_web` package: a visitor's own orders remembered in a session (`Sessions<Visitor>` with `MemorySessions`), pages with `html"..."` and a layout, `Http.html`, `Http.redirect`, a form read as a struct (`Http.form<OrderInput>(req)`) and shown again with what was typed and what is wrong (`Form`), error pages for browsers (`Http.error_pages`), a cookie (`Http.cookie`, `with_cookie`), its tests |
+| [web/examples/login](https://github.com/potion-lang/web/tree/main/examples/login) | accounts on the `potion_web` package: sign up, log in, a new password and log out, with `Password.hash` and `Password.matches`, the user in a session (`Auth.user(req)?`, a 401 for others), `stop_where` to log out everywhere, its tests |
+| [web/examples/oauth](https://github.com/potion-lang/web/tree/main/examples/oauth) | login at another service on the `potion_web` package: `OAuth` with `start()` and `finish(req)?`, `GitHub.login`, the service's API called in the user's name (`account.get<list<string>>(url)`, `post`, `delete`, tokens in `MemoryTokens`), API keys for programs (`ApiKey.create`, `hash`, `of`), and the service itself, a small one, its tests |
+| [web/examples/chat](https://github.com/potion-lang/web/tree/main/examples/chat) | chat rooms over WebSockets on the `potion_web` package: `Http.socket<Say | Typing, Said | Typist>` from a route behind `Auth.user(req)?`, one `server` per connection that implements `Socket<Say | Typing>`, `Client<Said | Typist>`, a `Topic` for the rooms, the page's script, its tests |
+| [web/examples/orders](https://github.com/potion-lang/web/tree/main/examples/orders) | JSON APIs on the `potion_web` package ([web](https://github.com/potion-lang/web)): a `Controller` struct per path name (`index`, `show`, `create`, `update`, `delete`, the others a 405), `Router.routes({"orders": Orders(store), ...})`, `Http.body<OrderInput>(req)?` (a 422 on bad JSON), `Http.json(order, status: 201)`, the user from `Auth.user(req)?`, middleware piped on (`|> Http.logged() |> Http.cors("*")`), `WebServer(port: ..., handler: ...) as Web` on Bandit under the supervisor; a test over real HTTP requests (`test/api.test.potion`) |
 | [examples/TextBlocks.potion](examples/TextBlocks.potion) | `"""..."""`: text of several lines, `"` inside, the closing line's indentation taken off, `${...}` over several lines |
 | [examples/Pages.potion](examples/Pages.potion) | HTML: `html"""..."""`, a layout, lists and conditions, attributes (`disabled=${closed}`), URLs, escaping, `Html.raw`, `Html.to_string` |
 | [examples/Addresses.potion](examples/Addresses.potion) | `URI` and `MIME`: texts in a web address, its query, and the type of a file by its name |

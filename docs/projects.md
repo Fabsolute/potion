@@ -159,7 +159,7 @@ module Mail {
   project's modules, where only `Application.priv` finds them.)
 - `priv` is for "private to the application": nothing in it is sent to anyone
   unless the program does so, as with `Http.static` of
-  [potion_web](https://github.com/potion-language/web).
+  [potion_web](https://github.com/potion-lang/web).
 
 Example: [examples/geo_app](../examples/geo_app).
 
