@@ -3054,7 +3054,7 @@ fn bin_element(l: usize, kind: &SegKind, value: String, size: String) -> String 
         ),
         SegKind::Float { bits, little } => (format!("{{integer,{l},{bits}}}"), format!("[float,{}]", end(*little))),
         SegKind::Bytes(_) | SegKind::Rest => (if size.is_empty() { "default".into() } else { size }, "[binary]".into()),
-        SegKind::Byte | SegKind::Text => ("default".into(), "default".into()),
+        SegKind::Byte | SegKind::Text | SegKind::Raw(_) => ("default".into(), "default".into()),
     };
     format!("{{bin_element,{l},{value},{size},{types}}}")
 }
@@ -3097,6 +3097,10 @@ fn minus_one(n: &str) -> String {
 /// A byte (`0x89`) or a string's UTF-8 bytes (`"PNG"`) in `bytes[...]`.
 fn segment_literal(l: usize, kind: &SegKind, e: &Expr) -> String {
     match (kind, &e.kind) {
+        (SegKind::Raw(bytes), _) => {
+            let codes: Vec<String> = bytes.0.iter().map(|b| b.to_string()).collect();
+            format!("{{string,{l},[{}]}}", codes.join(","))
+        }
         (SegKind::Text, ExprKind::Str(text)) => {
             let codes: Vec<String> = text.bytes().map(|b| b.to_string()).collect();
             format!("{{string,{l},[{}]}}", codes.join(","))
@@ -4755,7 +4759,7 @@ impl FnGen {
                         _ => String::new(),
                     };
                     let value = match (&seg.kind, &seg.value) {
-                        (SegKind::Byte | SegKind::Text, Pattern::Literal(e)) => segment_literal(l, &seg.kind, e),
+                        (SegKind::Byte | SegKind::Text | SegKind::Raw(_), Pattern::Literal(e)) => segment_literal(l, &seg.kind, e),
                         (_, Pattern::Literal(e)) => match crate::typecheck::literal_value(e) {
                             Some(v) => int_lit(l, v),
                             None => self.expr(e, key_env),
@@ -5264,7 +5268,7 @@ impl FnGen {
                 let mut parts = Vec::new();
                 for seg in segs {
                     let value = match &seg.kind {
-                        SegKind::Byte | SegKind::Text => segment_literal(l, &seg.kind, &seg.value),
+                        SegKind::Byte | SegKind::Text | SegKind::Raw(_) => segment_literal(l, &seg.kind, &seg.value),
                         SegKind::Int { signed, bits, .. } if crate::typecheck::literal_value(&seg.value).is_none() => {
                             let code = self.expr(&seg.value, env);
                             self.fit_check(l, code, *signed, *bits)

@@ -552,7 +552,7 @@ geo_tools = { path = "../geo_tools" }
 `potion publish` uploads it:
 
 - the `.potion` files (not test files or `test/`), `potion.toml`, the
-  `priv/` folder, the README, LICENSE and CHANGELOG files, and the `.rs` files of `rust = true`;
+  `priv/` folder, the files that `@embed` reads, the README, LICENSE and CHANGELOG files, and the `.rs` files of `rust = true`;
 - the generated Erlang code in `src/` (with the Elixir bridges), pure
   functions as BEAM code, as with `no_nif`; an `extern rust` function needs
   a Potion body, or the package cannot be built;

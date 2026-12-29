@@ -119,9 +119,13 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
 /// [`parse_group`], for files in a project's `test/` folder if `in_test_dir`.
 pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test_dir: bool) -> Result<(Vec<Module>, Vec<Warning>)> {
     let mut per_file: Vec<Vec<Module>> = Vec::new();
-    for (k, (_, source)) in files.iter().enumerate() {
+    for (k, (path, source)) in files.iter().enumerate() {
         let tokens = crate::lexer::lex_in(source, k as u32)?;
-        per_file.push(crate::parser::parse_unresolved(tokens)?.split());
+        let mut decls = crate::parser::parse_unresolved(tokens)?.split();
+        for d in &mut decls {
+            crate::embed::read(d, path)?;
+        }
+        per_file.push(decls);
     }
     let main_name = files.first().map(|(p, _)| main_stem(p)).unwrap_or_default();
     let has_main = files.first().is_some_and(|(p, _)| !stem(p).contains('.'));

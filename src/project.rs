@@ -594,7 +594,9 @@ impl Project {
 
     /// Whether `path` is one of the project's source files.
     pub fn contains(&self, path: &Path) -> bool {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        // (One that is not on disk yet: by its folder.)
+        let folder = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+        let path = path.canonicalize().ok().or_else(folder).unwrap_or_else(|| path.to_path_buf());
         self.source.iter().any(|d| d.canonicalize().is_ok_and(|d| path.starts_with(d)))
     }
 }

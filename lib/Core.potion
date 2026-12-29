@@ -147,6 +147,16 @@ module Core {
     @annotation<Fn<..., unknown>>
     export native function deprecated(message: string): void;
 
+    /// Gives a constant without a value the content of a file, read while
+    /// compiling: the program needs the file no more. `path` starts at the
+    /// folder of the `.potion` file, and the file is in the project. The
+    /// constant's type is `string` (UTF-8 text) or `bytes`. It works only
+    /// after `@`.
+    ///
+    ///     @embed("welcome.txt")
+    ///     const WELCOME: string;
+    export native function embed(path: string): void;
+
     /// Sends `message` to the process `to`. The message must fit the type
     /// the process takes (checked at compile time).
     export native function send<T>(to: pid<T>, message: T): void;

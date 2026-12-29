@@ -1164,6 +1164,46 @@ module Disk {
 
 Example: [examples/Constants.potion](../examples/Constants.potion).
 
+### A file as a constant: `@embed(...)`
+
+`@embed` before a constant without a value gives it the content of a file,
+read while compiling. The program needs the file no more.
+
+```potion skip
+module Mail {
+    @embed("welcome.txt")
+    const WELCOME: string;
+
+    @embed("../assets/logo.png")
+    export const LOGO: bytes;
+
+    @embed("plans.json")
+    export const PLANS: list<Plan>;
+}
+```
+
+- The type is written. For a `string` the file is UTF-8 text, and `bytes`
+  holds any file; both are the content as it is, also of a `.json` file.
+- Any other type takes a `.json` file, and is read as
+  [`Json.decode<T>`](#json) reads it: structs with their defaults, lists,
+  maps, `Option`, `@Json.name`, and the checks (`@Json.min(0)`, a program's
+  own too). Text that does not fit is a compile error that says where:
+  `plans.json: [1].price: expected float, found string`. The compiler runs
+  the lib's `Json.decode` in Erlang for it, once for a build, with 5 seconds
+  and 512 MB of memory for each constant. A check that uses the constant
+  itself is an error.
+- The path is a plain text, starts at the folder of the `.potion` file, and
+  stays in the project (the folder with `potion.toml`; without one, the
+  file's own folder). A missing file is a compile error. So is a folder:
+  files that are many, large, or changed without a new build go in
+  [`priv/`](projects.md).
+- All else is as for any constant: it works in patterns, in other constants
+  and in pure functions, and its value is copied to where it is used.
+- `potion start --watch` builds again when the file changes, and
+  `potion package` puts it in the package.
+
+Example: [examples/Embedded.potion](../examples/Embedded.potion).
+
 ## `raise` and `try`
 
 ```potion
@@ -2907,12 +2947,16 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
   `Result<void, string>`. It need not be exported, may have several
   `@validates(...)`, and is left out of the output when nothing else calls
   it. An annotation that is on a field several times is validated for each.
-- It is computed while compiling, as a [constant](#constants) is, so it is
-  `pure` and its body is one expression: operators, `c ? a : b`, `"${...}"`,
-  `match` (with values, names, types, tuples and lists as patterns, and
-  guards), and calls of `pure` functions that are made of these too. Anything
-  else (a block with statements, a lambda, `String.length`) is an error at
-  the function. It only says whether they are fine, and never changes the program.
+- It runs while compiling and only says whether they are fine: it never
+  changes the program. It is any `pure` function: statements, loops, lambdas,
+  `match`, and calls of other `pure` functions and of the lib's that pure
+  code may call. One made of a single expression with operators and `match`
+  is computed by the compiler itself; for others it starts Erlang, once for a
+  build.
+- It has 5 seconds and 512 MB of memory for each use. Taking more, or
+  raising an error, is a compile error at the annotation. A function of
+  `extern rust` runs as its Potion body, and without one it cannot be called
+  here.
 
 ### Reading annotations: `annotations<V, Where>(value)`
 

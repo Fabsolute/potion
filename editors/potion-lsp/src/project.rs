@@ -117,6 +117,7 @@ pub fn by_content(path: &Path) -> bool {
 pub fn invalidate() {
     INDEXES.with(|c| c.borrow_mut().clear());
     PLAIN_MODULES.with(|c| c.borrow_mut().clear());
+    potion::forget_answers();
 }
 
 /// Every `.potion` file of the project of `path`.

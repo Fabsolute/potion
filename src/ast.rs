@@ -917,6 +917,8 @@ pub struct ConstDecl {
     pub export: bool,
     /// Used by code, or by a constant that is (set by [`crate::consts`]).
     pub used: bool,
+    /// `@embed("welcome.txt")` before it, which gives its value.
+    pub embed: Option<crate::embed::Embed>,
     pub span: Span,
 }
 
@@ -940,6 +942,20 @@ pub struct Annotation {
     /// What [`crate::consts`] found wrong with it by computing: told once the
     /// type checker is content with it.
     pub problem: Option<CompileError>,
+    /// The functions marked `@validates` that validate it (with those before
+    /// it) and that [`crate::consts`] cannot compute: they are run once the
+    /// program is checked (see [`crate::runner`]).
+    pub asks: Vec<Ask>,
+}
+
+/// A call to run while compiling.
+#[derive(Debug, Clone)]
+pub struct Ask {
+    /// The module of the function and its name.
+    pub module: String,
+    pub function: String,
+    /// Constants.
+    pub args: Vec<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -2015,6 +2031,18 @@ pub enum SegKind {
     Text,
     /// `...rest`: the bytes left (the last segment of a pattern).
     Rest,
+    /// The bytes of a file (`@embed`); the value is an empty text.
+    Raw(Raw),
+}
+
+/// See [`SegKind::Raw`].
+#[derive(Clone, PartialEq)]
+pub struct Raw(pub std::sync::Arc<[u8]>);
+
+impl std::fmt::Debug for Raw {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Raw({} bytes)", self.0.len())
+    }
 }
 
 impl SegKind {
@@ -2024,6 +2052,7 @@ impl SegKind {
             SegKind::Int { bits, .. } | SegKind::Float { bits, .. } => Some(*bits),
             SegKind::Byte => Some(8),
             SegKind::Text => Some(8 * value_len as u32),
+            SegKind::Raw(b) => Some(8 * b.0.len() as u32),
             SegKind::Bytes(_) | SegKind::Rest => None,
         }
     }

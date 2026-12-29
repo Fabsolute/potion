@@ -115,7 +115,7 @@ pub fn const_name(name: &str) -> bool {
 }
 
 /// Core's native functions that work only after `@`.
-pub const ANNOTATION_FUNCTIONS: [&str; 3] = ["annotation", "deprecated", "validates"];
+pub const ANNOTATION_FUNCTIONS: [&str; 4] = ["annotation", "deprecated", "validates", "embed"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
@@ -1626,9 +1626,67 @@ impl Parser {
             let (name, _) = self.path()?;
             let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
             let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
-            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span, key: None, problem: None });
+            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span, key: None, problem: None, asks: Vec::new() });
         }
         Ok(out)
+    }
+
+    fn at_const(&self) -> bool {
+        *self.peek() == Tok::Const || (*self.peek() == Tok::Export && self.tok_at(1) == Some(&Tok::Const))
+    }
+
+    /// `export const READ = 0b100;`, `const TIMEOUT: float = 5;`, and after
+    /// `@embed("welcome.txt")` `const WELCOME: string;`. (`earlier`: the
+    /// module's others.)
+    fn constant(&mut self, annotations: Vec<Annotation>, earlier: &[ConstDecl]) -> Result<ConstDecl> {
+        let mut embed = None;
+        for a in annotations {
+            if !matches!(a.name.as_str(), "embed" | "Core.embed") {
+                return Err(CompileError::new(format!("`@{}` does not go on a constant: only `@embed(\"file.txt\")` does", a.name), a.span));
+            }
+            let path = match a.args.as_slice() {
+                [Expr { kind: ExprKind::Str(path), span, .. }] => crate::embed::Embed { path: path.clone(), span: *span, json: None, problem: None },
+                _ => return Err(CompileError::new("`@embed` takes the path of a file as a plain text: `@embed(\"welcome.txt\")`", a.span)),
+            };
+            if embed.replace(path).is_some() {
+                return Err(CompileError::new("a constant has one `@embed`", a.span));
+            }
+        }
+        let export = self.eat(&Tok::Export);
+        self.advance();
+        let span = self.span();
+        let Tok::Ident(name) = self.peek().clone() else {
+            return Err(self.unexpected("the constant's name, in capitals: `const MAX_SIZE = 100;`"));
+        };
+        self.advance();
+        if !const_name(&name) {
+            return Err(CompileError::new(format!("a constant's name is in capitals, digits and `_`: `{}`", name.to_uppercase()), span));
+        }
+        if let Some(prev) = earlier.iter().find(|c| c.name == name) {
+            return Err(CompileError::new(format!("constant `{name}` is also at line {}", prev.span.line), span));
+        }
+        let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+        let value = match &embed {
+            Some(e) => {
+                if *self.peek() == Tok::Assign {
+                    return Err(CompileError::new(format!("the value of `{name}` is the file `{}`: write `const {name}: string;`, without `=`", e.path), self.span()));
+                }
+                if ty.is_none() {
+                    return Err(CompileError::new(format!("an embedded constant has a type, `string` or `bytes`: `const {name}: string;`"), span));
+                }
+                // (See `crate::embed`.)
+                Expr::new(ExprKind::Str(String::new()), e.span)
+            }
+            None => {
+                if ty.is_some() && *self.peek() == Tok::Semi {
+                    return Err(CompileError::new(format!("constant `{name}` has no value: write `= ...`, or `@embed(\"file.txt\")` before it for the content of a file"), span));
+                }
+                self.expect(Tok::Assign)?;
+                self.expr()?
+            }
+        };
+        self.expect(Tok::Semi)?;
+        Ok(ConstDecl { name, ty, value, export, used: true, embed, span })
     }
 
     /// `<T, U>` of a call.
@@ -2286,31 +2344,17 @@ impl Parser {
         let mut annotations: Vec<Annotation> = Vec::new();
         let mut consts: Vec<ConstDecl> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
-            // `export const READ = 0b100;`, `const TIMEOUT: float = 5;`.
-            if *self.peek() == Tok::Const || (*self.peek() == Tok::Export && self.tok_at(1) == Some(&Tok::Const)) {
-                let export = self.eat(&Tok::Export);
-                self.advance();
-                let span = self.span();
-                let Tok::Ident(cname) = self.peek().clone() else {
-                    return Err(self.unexpected("the constant's name, in capitals: `const MAX_SIZE = 100;`"));
-                };
-                self.advance();
-                if !const_name(&cname) {
-                    return Err(CompileError::new(format!("a constant's name is in capitals, digits and `_`: `{}`", cname.to_uppercase()), span));
-                }
-                if let Some(prev) = consts.iter().find(|c| c.name == cname) {
-                    return Err(CompileError::new(format!("constant `{cname}` is also at line {}", prev.span.line), span));
-                }
-                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
-                self.expect(Tok::Assign)?;
-                let value = self.expr()?;
-                self.expect(Tok::Semi)?;
-                consts.push(ConstDecl { name: cname, ty, value, export, used: true, span });
+            if self.at_const() {
+                consts.push(self.constant(Vec::new(), &consts)?);
                 continue;
             }
             // `@get("/orders")` above a function.
             if *self.peek() == Tok::At {
                 let mut anns = self.annotations()?;
+                if self.at_const() {
+                    consts.push(self.constant(anns, &consts)?);
+                    continue;
+                }
                 let k = usize::from(*self.peek() == Tok::Export);
                 let function = matches!(self.tok_at(k), Some(Tok::Function | Tok::Pure))
                     || ["native", "inline", "portable", "call", "cast"].iter().any(|w| self.word_at(k, w))

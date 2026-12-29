@@ -25,6 +25,8 @@ pub mod patterns;
 pub mod project;
 pub mod provide;
 pub mod regex;
+pub mod embed;
+pub mod runner;
 pub mod release;
 pub mod resolve;
 pub mod rustgen;
@@ -89,6 +91,15 @@ pub struct Options {
     /// "Potion.monitor@"`) kept even when nothing calls them (see
     /// [`runtime_modules`]).
     pub runtime: Vec<String>,
+    /// The code runs in the compiler itself (see [`runner`]). With `no_nif`
+    /// and `beam_fallback`.
+    pub computing: bool,
+    /// Only the constants read from JSON are wanted (see [`embed::found`]).
+    pub only_embedded: bool,
+    /// Only the answers of these calls are wanted (see [`embed::answered`]).
+    pub asked: Vec<ast::Ask>,
+    /// Texts that replace those of the project's files on disk.
+    pub texts: Vec<(PathBuf, String)>,
 }
 
 /// See [`Options::prompt`].
@@ -337,7 +348,17 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
     for p in &packages {
         files.extend(p.files().into_iter().filter(|f| !partial::is_test_file(f) && !p.in_test_dir(f)));
     }
+    // (An editor's file that is not saved yet.)
+    for (path, _) in &options.texts {
+        if project.contains(path) && !files.iter().any(|f| externs_same_path(f, path)) {
+            files.push(path.clone());
+        }
+    }
     for path in files {
+        if let Some((_, text)) = options.texts.iter().find(|(p, _)| externs_same_path(p, &path)) {
+            sources.push((path, text.clone()));
+            continue;
+        }
         let source = std::fs::read_to_string(&path).map_err(|e| FileError {
             path: path.clone(),
             source: String::new(),
@@ -360,6 +381,459 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
     })
 }
 
+/// A declaration that is compiled.
+#[derive(Clone)]
+struct Unit {
+    /// Which package it is from: 0 the program itself, `k` the package
+    /// `packages[k - 1]`.
+    package: usize,
+    /// The declaration's own file (its main file, for a `partial` one).
+    path: PathBuf,
+    source: String,
+    module: ast::Module,
+    /// A `lib` module: compiled only if called.
+    lib: bool,
+    /// The files of its group (see `partial`), when there are several.
+    parts: Vec<(PathBuf, String)>,
+    /// Which group it came from: declarations of one group share `use`
+    /// lines and extern blocks.
+    group: usize,
+    /// Warnings found while merging `partial` declarations.
+    notes: Vec<Warning>,
+}
+
+/// Gives every declaration of a file (of a group) a `use` line's `used` as
+/// any of them has it.
+fn share_uses(units: &mut [Unit]) {
+    let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+    for u in units.iter() {
+        for x in &u.module.uses {
+            *used.entry((u.group, x.span)).or_default() |= x.used;
+        }
+    }
+    for u in units.iter_mut() {
+        let group = u.group;
+        for x in &mut u.module.uses {
+            x.used = used[&(group, x.span)];
+        }
+    }
+}
+
+impl Unit {
+    /// The error, in the file of the part it is in.
+    fn err(&self, error: CompileError) -> FileError {
+        match self.parts.get(error.span.file as usize) {
+            Some((path, source)) => FileError { path: path.clone(), source: source.clone(), error },
+            None => FileError { path: self.path.clone(), source: self.source.clone(), error },
+        }
+    }
+}
+
+/// What [`finish`] knows of the whole program besides its units.
+struct Whole<'a> {
+    options: &'a Options,
+    project: Option<&'a project::Project>,
+    packages: &'a [project::Project],
+    /// How many units were given, the first ones; the others were found.
+    given: usize,
+    /// The names of all declarations, and those of the lib's.
+    names: &'a [String],
+    lib_names: &'a [String],
+    /// Whether the lib (`true`), or package `k`, sees a declaration.
+    sees: &'a dyn Fn(bool, usize, &str) -> bool,
+    /// The shared extern declarations of each package.
+    shareds: &'a [externs::Shared],
+    index: &'a externs::ExternIndex,
+    /// The declarations before `resolve::qualified_types`.
+    snapshot: &'a [ast::Module],
+    /// The program's modules are named like the lib's (see [`own`]).
+    marked: bool,
+    /// The only declarations to compile, with what they reach: those with
+    /// code to run while compiling (see [`compute`]).
+    roots: Option<Vec<String>>,
+}
+
+/// Runs calls while compiling: `calls[i]`, of functions of `units` (whose
+/// types are known by name), gives the i-th answer.
+///
+/// Each call becomes a function of its own in the module it calls, so that a
+/// private function can be called too. Of a plain module only the functions
+/// that they may reach are kept.
+fn compute(mut units: Vec<Unit>, whole: &Whole, calls: &[ast::Ask]) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
+    let (roots, names) = match add_calls(&mut units, calls) {
+        Ok(added) => added,
+        Err(why) => return Ok(Err(why)),
+    };
+    for u in units.iter_mut().filter(|u| roots.contains(&u.module.name)) {
+        keep_mentioned(&mut u.module);
+    }
+    for a in units.iter_mut().flat_map(|u| &mut u.module.annotations) {
+        a.asks.clear();
+    }
+    run_computed(units, whole, roots, &names)
+}
+
+/// Adds a function for each call. Gives their modules, and the names of the
+/// functions (Erlang module and function).
+#[allow(clippy::type_complexity)]
+fn add_calls(units: &mut [Unit], calls: &[ast::Ask]) -> Result<(Vec<String>, Vec<(String, String)>), runner::Failed> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut names = Vec::new();
+    for (i, c) in calls.iter().enumerate() {
+        let Some(u) = units.iter_mut().find(|u| u.module.name == c.module) else {
+            return Err(runner::Failed::Broken(format!("no module `{}`", c.module)));
+        };
+        let Some(f) = u.module.functions.iter().find(|f| f.name == c.function) else {
+            return Err(runner::Failed::Broken(format!("no function `{}`", c.function)));
+        };
+        let call = ast::Expr::new(ast::ExprKind::Call(arity::plain(&f.name).to_string(), c.args.clone()), f.span);
+        let asked = ast::Function {
+            visibility: ast::Visibility::Export,
+            pure: false,
+            portable: false,
+            inline: false,
+            name: format!("computed@{i}"),
+            params: Vec::new(),
+            clauses: ast::Clauses::None,
+            body: vec![ast::Stmt::Return { value: Some(call), span: f.span }],
+            ..f.clone()
+        };
+        u.module.functions.push(asked);
+        names.push((codegen::beam_module(&c.module), format!("computed@{i}")));
+        if !roots.contains(&c.module) {
+            roots.push(c.module.clone());
+        }
+    }
+    Ok((roots, names))
+}
+
+/// Runs the functions `names` (Erlang module and function) that `units` has
+/// for them; `roots` are their modules.
+fn run_computed(units: Vec<Unit>, whole: &Whole, roots: Vec<String>, names: &[(String, String)]) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
+    let options = Options {
+        no_nif: true,
+        beam_fallback: true,
+        tests: Tests::Leave,
+        keep_ast: false,
+        all_lib: false,
+        runtime: Vec::new(),
+        prompt: None,
+        computing: true,
+        ..whole.options.clone()
+    };
+    let outputs = finish(units, &Whole { options: &options, roots: Some(roots), ..*whole })?;
+    let forms: Vec<&str> = outputs.iter().filter(|o| !o.extern_only).map(|o| o.forms.as_str()).collect();
+    Ok(runner::run(&forms, names))
+}
+
+/// Gives the constants that `@embed` reads from JSON files their values: lib's
+/// `Json.decode<T>(text)`, for the constant's type `T`, runs in Erlang. Only
+/// what it reaches is compiled for that, so the rest of the program may use
+/// the constants anywhere.
+fn json_constants(units: &mut [Unit], whole: &Whole) -> Result<(), FileError> {
+    use runner::{Answer, Failed, Term};
+    let mut wanted: Vec<(usize, usize)> = Vec::new();
+    for (i, u) in units.iter().enumerate() {
+        wanted.extend(u.module.consts.iter().enumerate().filter(|(_, c)| c.embed.as_ref().is_some_and(|e| e.json.is_some())).map(|(k, _)| (i, k)));
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let mut copy = units.to_vec();
+    let mut names = Vec::new();
+    let mut roots: Vec<String> = Vec::new();
+    for (n, &(i, k)) in wanted.iter().enumerate() {
+        let c = &units[i].module.consts[k];
+        let e = c.embed.as_ref().expect("wanted");
+        let module = parser::parse_unresolved(lexer::lex("module M { export function f() -> Json.decode<int>(\"\"); }").expect("tokens")).expect("a module");
+        let mut f = module.functions.into_iter().next().expect("its function");
+        f.name = format!("computed@{n}");
+        let at = |x: &mut ast::Expr| x.span = c.span;
+        for x in f.body.iter_mut().flat_map(|s| s.exprs_mut()) {
+            at(x);
+            if let ast::ExprKind::TypeArgs(call, types) = &mut x.kind {
+                *types = vec![c.ty.clone().expect("has a type")];
+                at(call);
+                if let ast::ExprKind::RemoteCall(_, _, args) = &mut call.kind {
+                    args[0] = ast::Expr::new(ast::ExprKind::Str(e.json.as_ref().expect("wanted").0.to_string()), c.span);
+                }
+            }
+        }
+        f.span = c.span;
+        let m = &units[i].module.name;
+        names.push((codegen::beam_module(m), f.name.clone()));
+        if !roots.contains(m) {
+            roots.push(m.clone());
+        }
+        copy[i].module.functions.push(f);
+    }
+    let mut own: Vec<&mut ast::Module> = copy.iter_mut().filter(|u| !u.lib).map(|u| &mut u.module).collect();
+    // Code that is kept may use such a constant all the same: a function that
+    // raises stands in for it, since where that runs the value needs itself.
+    let itself = |name: &str| format!("`{name}` is read from JSON while compiling, and the code that reads it uses `{name}` itself");
+    let snippet = |text: &str| {
+        let module = parser::parse_unresolved(lexer::lex(&format!("module M {{ {text} }}")).expect("tokens")).expect("a module");
+        module.functions.into_iter().next().expect("its function")
+    };
+    let mut gone: Vec<(String, ast::ConstDecl)> = wanted.iter().map(|&(i, k)| (units[i].module.name.clone(), units[i].module.consts[k].clone())).collect();
+    let mut stand_ins: Vec<String> = Vec::new();
+    while let Some((home, c)) = gone.pop() {
+        let read = c.embed.as_ref().is_some_and(|e| e.json.is_some());
+        let stand_in = format!("stand_in@{}_", stand_ins.len());
+        let mut used = false;
+        for m in own.iter_mut() {
+            let from = m.name.clone();
+            for f in &mut m.functions {
+                used |= embed::replace(&mut f.body, &from, &home, &c.name, &stand_in);
+            }
+            // (A constant made of it is a function too.)
+            let mut i = 0;
+            while i < m.consts.len() {
+                let mut value = vec![ast::Stmt::Return { value: Some(m.consts[i].value.clone()), span: m.consts[i].span }];
+                if embed::replace(&mut value, &from, &home, &c.name, &stand_in) {
+                    used = true;
+                    let mut d = m.consts.remove(i);
+                    if let ast::Stmt::Return { value: Some(v), .. } = value.remove(0) {
+                        d.value = v;
+                    }
+                    gone.push((from.clone(), d));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        // (Also when only constants still to come use it.)
+        let Some(m) = own.iter_mut().find(|m| used && m.name == home) else { continue };
+        let mut f = if read { snippet("export function f(): int { raise \"\"; }") } else { snippet("export function f() -> 1;") };
+        for x in f.body.iter_mut().flat_map(|s| s.exprs_mut()) {
+            let text = || ast::Expr::new(ast::ExprKind::Str(itself(&c.name)), c.span);
+            match &mut x.kind {
+                _ if !read => *x = c.value.clone(),
+                ast::ExprKind::Raise(why) => **why = text(),
+                _ => *x = text(),
+            }
+        }
+        if let Some(t) = &c.ty {
+            (f.ret, f.found) = (t.clone(), false);
+        }
+        f.span = c.span;
+        f.name = stand_in.clone();
+        m.functions.push(f);
+        stand_ins.push(stand_in);
+    }
+    // Those that `pure` functions call are pure.
+    for _ in 0..stand_ins.len() {
+        let called: Vec<String> = stand_ins.iter().filter(|s| own.iter().flat_map(|m| &m.functions).any(|f| f.pure && format!("{:?}", f.body).contains(&format!("\"{s}\"")))).cloned().collect();
+        own.iter_mut().flat_map(|m| &mut m.functions).filter(|f| called.contains(&f.name)).for_each(|f| f.pure = true);
+    }
+    let kept = embed::prune(&mut own);
+    let structs: Vec<(String, String)> = units.iter().filter(|u| u.module.fields.is_some()).map(|u| (codegen::beam_module(&u.module.name), u.module.name.clone())).collect();
+    let answers = run_kept(copy, kept, whole, roots, &names).map_err(|e| {
+        // (In a pattern nothing stands in for it.)
+        match wanted.iter().map(|&(i, k)| (&units[i], &units[i].module.consts[k])).find(|(_, c)| e.error.message.contains(&format!("no constant `{}`", c.name))) {
+            Some((u, c)) => u.err(CompileError::new(format!("{} ({}:{})", itself(&c.name), e.path.display(), e.error.span.line), c.embed.as_ref().expect("wanted").span)),
+            None => e,
+        }
+    })?;
+    let answers = match answers {
+        Ok(answers) => answers,
+        Err(why) => {
+            let u = &units[wanted[0].0];
+            let e = u.module.consts[wanted[0].1].embed.as_ref().expect("wanted");
+            let message = match why {
+                Failed::NoErlang => format!("`{}` is read by Erlang while compiling, and `erl` could not be started: install Erlang/OTP", e.path),
+                Failed::Ended => format!("`{}` could not be read: Erlang ended before it gave the value (is there enough memory?)", e.path),
+                Failed::Broken(why) => format!("`{}` could not be read (this is a Potion compiler bug): {why}", e.path),
+            };
+            return Err(u.err(CompileError::new(message, e.span)));
+        }
+    };
+    let mut values = embed::Values::new();
+    for (&(i, k), answer) in wanted.iter().zip(answers) {
+        let u = &units[i];
+        let c = &u.module.consts[k];
+        let e = c.embed.as_ref().expect("wanted");
+        let struct_of = |beam: &str| structs.iter().find(|(b, _)| b == beam).map(|(_, n)| n.clone());
+        let value = match answer {
+            Answer::Value(Term::Tuple(ts)) => match ts.as_slice() {
+                [Term::Atom(ok), v] if ok == "ok" => embed::expr(v, &struct_of, e.span),
+                [_, why] => Err(why.text().unwrap_or_default()),
+                _ => Err("no value".into()),
+            },
+            Answer::Value(_) => Err("no value".into()),
+            Answer::Raised(why) if units.iter().flat_map(|u| &u.module.consts).any(|c| why == itself(&c.name)) => return Err(u.err(CompileError::new(why, e.span))),
+            Answer::Raised(why) => Err(format!("reading it raises an error: {why}")),
+            Answer::Late => Err(format!("reading it takes longer than {} seconds", runner::LIMIT.as_secs())),
+            Answer::Memory => Err(format!("reading it uses more than {} MB of memory", runner::MEMORY)),
+        };
+        let value = value.map_err(|why| u.err(CompileError::new(format!("{}: {why}", e.path), e.span)))?;
+        values.insert((u.module.name.clone(), c.name.clone()), value.clone());
+        let c = &mut units[i].module.consts[k];
+        c.value = value;
+        c.embed.as_mut().expect("wanted").json = None;
+    }
+    if whole.options.only_embedded {
+        embed::found(values);
+    }
+    Ok(())
+}
+
+/// [`run_computed`] with only the units that `kept` (of [`embed::prune`])
+/// says stay, whose types are not looked up yet.
+fn run_kept(
+    mut copy: Vec<Unit>,
+    kept: Vec<bool>,
+    whole: &Whole,
+    roots: Vec<String>,
+    names: &[(String, String)],
+) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
+    let mut kept = kept.into_iter();
+    let given = whole.given;
+    let mut left = 0;
+    let mut i = 0;
+    copy.retain(|u| {
+        let keep = u.lib || kept.next().unwrap_or(false);
+        left += usize::from(keep && i < given);
+        i += 1;
+        keep
+    });
+    // The same code and texts as before (a file is checked again and again)
+    // give the same values.
+    let asked = {
+        let mut hash = std::hash::DefaultHasher::new();
+        for u in copy.iter().filter(|u| !u.lib) {
+            std::hash::Hash::hash(&(&u.path, format!("{:?}", u.module)), &mut hash);
+        }
+        std::hash::Hasher::finish(&hash)
+    };
+    let known = embed::known().get(&asked).cloned();
+    if let Some(known) = known {
+        return Ok(Ok(known));
+    }
+    let snapshot: Vec<ast::Module> = copy.iter().map(|u| u.module.clone()).collect();
+    for u in &mut copy {
+        let (lib, package) = (u.lib, u.package);
+        let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && (whole.sees)(lib, package, n)).cloned());
+        if let Err(error) = result {
+            return Err(u.err(error));
+        }
+    }
+    let answers = run_computed(copy, &Whole { snapshot: &snapshot, given: left, roots: None, ..*whole }, roots, names)?;
+    if let Ok(answers) = &answers {
+        let mut known = embed::known();
+        if known.len() > 50 {
+            known.clear();
+        }
+        known.insert(asked, answers.clone());
+    }
+    Ok(answers)
+}
+
+/// What `calls` give, for a file that is checked alone (see [`Options::asked`]).
+fn answer(units: &[Unit], whole: &Whole, calls: &[ast::Ask]) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
+    let mut copy = units.to_vec();
+    let (roots, names) = match add_calls(&mut copy, calls) {
+        Ok(added) => added,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut own: Vec<&mut ast::Module> = copy.iter_mut().filter(|u| !u.lib).map(|u| &mut u.module).collect();
+    let kept = embed::prune(&mut own);
+    run_kept(copy, kept, whole, roots, &names)
+}
+
+/// "`order` of `Q`, which validates `@Q.to`,"
+fn who(ask: &ast::Ask, annotation: &str) -> String {
+    let short = own::shown(&ask.module);
+    format!("`{}` of `{}`, which validates `@{annotation}`,", arity::plain(&ask.function), short.rsplit('.').next().unwrap_or(&short))
+}
+
+/// What is wrong with an annotation, by the answer of a function that
+/// validates it.
+fn wrong(ask: &ast::Ask, annotation: &str, answer: runner::Answer) -> Option<String> {
+    use runner::{Answer, Term};
+    Some(match answer {
+        // `Error(text)`: `(#error, text)`.
+        Answer::Value(Term::Tuple(ts)) if ts.len() == 2 => ts[1].text().unwrap_or_default(),
+        Answer::Value(_) => return None,
+        Answer::Raised(why) => format!("{} raises an error: {why}", who(ask, annotation)),
+        Answer::Late => format!("{} takes longer than {} seconds", who(ask, annotation), runner::LIMIT.as_secs()),
+        Answer::Memory => format!("{} uses more than {} MB of memory", who(ask, annotation), runner::MEMORY),
+    })
+}
+
+/// Tells what the functions marked `@validates` said of the annotations: the
+/// first that is wrong is an error, with its unit's place in `units`.
+fn validated(
+    units: &mut [Unit],
+    asks: &[ast::Ask],
+    asked: &[(String, String, error::Span)],
+    answers: Result<Vec<runner::Answer>, runner::Failed>,
+) -> Result<(), (usize, CompileError)> {
+    use runner::Failed;
+    let place = |module: &str| units.iter().position(|u| u.module.name == module);
+    let answers = match answers {
+        Ok(answers) => answers,
+        // (A build fails on its own then.)
+        Err(Failed::NoErlang) => {
+            let (module, annotation, span) = &asked[0];
+            if let Some(k) = place(module) {
+                let text = format!("{} was not run: Erlang (`erl`) could not be started", who(&asks[0], annotation));
+                units[k].notes.push(Warning::new(text, *span));
+            }
+            return Ok(());
+        }
+        Err(why) => {
+            let (module, annotation, span) = &asked[0];
+            let why = match why {
+                Failed::Broken(why) => format!("(this is a Potion compiler bug): {why}"),
+                _ => "because Erlang ended before it answered (is there enough memory?)".into(),
+            };
+            let message = format!("{} could not be run {why}", who(&asks[0], annotation));
+            return Err((place(module).unwrap_or(0), CompileError::new(message, *span)));
+        }
+    };
+    for ((ask, (module, annotation, span)), answer) in asks.iter().zip(asked).zip(answers) {
+        if let Some(message) = wrong(ask, annotation, answer) {
+            return Err((place(module).unwrap_or(0), CompileError::new(message, *span)));
+        }
+    }
+    Ok(())
+}
+
+/// Leaves out a plain module's functions that its `computed@` ones cannot
+/// reach: those whose name is nowhere in the code that is kept.
+fn keep_mentioned(module: &mut ast::Module) {
+    if !module.is_module() || !module.implements.is_empty() {
+        return;
+    }
+    // (By every word of the syntax tree's text: more than are called, never
+    // fewer.)
+    let words = |text: String, out: &mut std::collections::HashSet<String>| {
+        out.extend(text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
+    };
+    let mut named = std::collections::HashSet::new();
+    words(format!("{:?} {:?}", module.consts, module.natives), &mut named);
+    let mut kept: Vec<bool> = module.functions.iter().map(|f| f.name.contains('@') || f.name.starts_with(ast::EXTERN_BODY_PREFIX)).collect();
+    let mut looked = vec![false; kept.len()];
+    while let Some(i) = (0..kept.len()).find(|&i| kept[i] && !looked[i]) {
+        looked[i] = true;
+        words(format!("{:?} {:?}", module.functions[i].body, module.functions[i].params), &mut named);
+        for (j, f) in module.functions.iter().enumerate() {
+            kept[j] |= named.contains(arity::plain(&f.name));
+        }
+    }
+    let mut i = 0;
+    module.functions.retain(|_| {
+        i += 1;
+        kept[i - 1]
+    });
+    let left: Vec<String> = module.functions.iter().map(|f| f.name.clone()).collect();
+    // (Nor `@validates`: the annotations it names may be left out.)
+    let drop: Vec<bool> = module.annotations.iter().map(|a| matches!(&a.target, ast::AnnotationTarget::Function(n) if !left.contains(n)) || consts::validates(module, a)).collect();
+    let mut drop = drop.into_iter();
+    module.annotations.retain(|_| !drop.next().unwrap_or_default());
+}
+
 fn compile_units(
     files: Vec<(PathBuf, String)>,
     search: &[PathBuf],
@@ -369,50 +843,6 @@ fn compile_units(
 ) -> Result<Vec<CompileOutput>, FileError> {
     // Not those of a program compiled before.
     ast::forget_type_names();
-    struct Unit {
-        /// Which package it is from: 0 the program itself, `k` the package
-        /// `packages[k - 1]`.
-        package: usize,
-        /// The declaration's own file (its main file, for a `partial` one).
-        path: PathBuf,
-        source: String,
-        module: ast::Module,
-        /// A `lib` module: compiled only if called.
-        lib: bool,
-        /// The files of its group (see `partial`), when there are several.
-        parts: Vec<(PathBuf, String)>,
-        /// Which group it came from: declarations of one group share `use`
-        /// lines and extern blocks.
-        group: usize,
-        /// Warnings found while merging `partial` declarations.
-        notes: Vec<Warning>,
-    }
-    /// Gives every declaration of a file (of a group) a `use` line's `used` as
-    /// any of them has it.
-    fn share_uses(units: &mut [Unit]) {
-        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
-        for u in units.iter() {
-            for x in &u.module.uses {
-                *used.entry((u.group, x.span)).or_default() |= x.used;
-            }
-        }
-        for u in units.iter_mut() {
-            let group = u.group;
-            for x in &mut u.module.uses {
-                x.used = used[&(group, x.span)];
-            }
-        }
-    }
-
-    impl Unit {
-        /// The error, in the file of the part it is in.
-        fn err(&self, error: CompileError) -> FileError {
-            match self.parts.get(error.span.file as usize) {
-                Some((path, source)) => FileError { path: path.clone(), source: source.clone(), error },
-                None => FileError { path: self.path.clone(), source: self.source.clone(), error },
-            }
-        }
-    }
     // The lib's recursive types are defined before the program's: a program
     // may have a `module Json` with a `type Json` of its own.
     builtin::modules();
@@ -815,6 +1245,27 @@ fn compile_units(
             u.module.tests.used = partial::test_file_calls(&u.path, &own::shown(&u.module.name));
         }
     }
+    let whole = Whole {
+        options,
+        project,
+        packages,
+        given,
+        names: &names,
+        lib_names: &lib_names,
+        sees: &sees,
+        shareds: &shareds,
+        index: &index,
+        snapshot: &[],
+        marked: !marked.is_empty(),
+        roots: None,
+    };
+    json_constants(&mut units, &whole)?;
+    if !options.asked.is_empty() {
+        embed::answered(answer(&units, &whole, &options.asked)?);
+    }
+    if options.only_embedded || !options.asked.is_empty() {
+        return Ok(Vec::new());
+    }
     // Other modules' types by their definitions.
     let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
     for u in &mut units {
@@ -824,6 +1275,30 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    let whole = Whole { snapshot: &snapshot, ..whole };
+    finish(units, &whole)
+}
+
+/// Checks the units, whose types are known by name, and generates their code.
+fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, FileError> {
+    let &Whole { options, project, packages, given, names, lib_names, sees, shareds, index, snapshot, marked, .. } = whole;
+    let shared = &shareds[0];
+    let is_package = project.is_some_and(|p| p.package.is_some());
+    let config = project.and_then(|p| p.config.as_ref()).filter(|_| whole.roots.is_none());
+    // The calls to run while compiling, once all is checked: each with the
+    // unit and the annotation it is about.
+    let mut asked: Vec<(usize, String, error::Span)> = Vec::new();
+    let mut asks: Vec<ast::Ask> = Vec::new();
+    for (k, u) in units.iter_mut().enumerate() {
+        for a in &mut u.module.annotations {
+            for ask in std::mem::take(&mut a.asks) {
+                asked.push((k, a.name.clone(), a.span));
+                asks.push(ask);
+            }
+        }
+    }
+    let asked: Vec<(String, String, error::Span)> = asked.into_iter().map(|(k, a, span)| (units[k].module.name.clone(), a, span)).collect();
+    let before = if asks.is_empty() { Vec::new() } else { units.clone() };
     // What `= provided` stands for, now that the types are known by name.
     let provision = {
         let mut parts: Vec<provide::Part> = units.iter_mut().map(|u| provide::Part { package: u.package, lib: u.lib, module: &mut u.module }).collect();
@@ -874,7 +1349,7 @@ fn compile_units(
     let on_demand: Vec<String>;
     let lib_mates: Vec<(usize, ast::Module)>;
     {
-        let roots = |k: usize, u: &Unit| provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
+        let roots = |k: usize, u: &Unit| if let Some(roots) = &whole.roots { roots.contains(&u.module.name) } else { provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given } };
         let reach = |mut reached: Vec<String>| {
             let mut k = 0;
             while k < reached.len() {
@@ -1105,7 +1580,7 @@ fn compile_units(
                     return Err(FileError { path: own.1.clone(), source: own.2.clone(), error: CompileError::new(message, own.3) });
                 }
             }
-            let error = with_skipped_note(error, &index);
+            let error = with_skipped_note(error, index);
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(u.err(error));
         }
@@ -1135,9 +1610,20 @@ fn compile_units(
     for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib) {
         literals.extend(regex::literals(&u.module).into_iter().map(|l| (k, l)));
     }
+    if options.computing {
+        literals.clear();
+    }
     let only: Vec<regex::Literal> = literals.iter().map(|(_, l)| l.clone()).collect();
     if let Err((i, error)) = regex::check(&only) {
         return Err(units[literals[i].0].err(error));
+    }
+    // What the functions marked `@validates` say.
+    // (Declarations the program does not reach are not checked.)
+    let reached = |module: &str| units.iter().any(|u| u.module.name == module);
+    let (asks, asked): (Vec<_>, Vec<_>) = asks.into_iter().zip(asked).filter(|(_, (module, ..))| reached(module)).unzip();
+    if !asks.is_empty() {
+        let answers = compute(before, whole, &asks)?;
+        validated(&mut units, &asks, &asked, answers).map_err(|(k, e)| units[k].err(e))?;
     }
     // The Potion bodies of a shared declaration file, on their own (they are
     // checked again in each module that calls them).
@@ -1150,7 +1636,7 @@ fn compile_units(
             &|c| names.iter().any(|n| n == c),
             &|c| lib_names.iter().any(|n| n == c),
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
-            project.is_some().then_some(names.as_slice()),
+            project.is_some().then_some(names),
         )
         .and_then(|_| {
             let load = |n: &str| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned();
@@ -1412,7 +1898,7 @@ fn compile_units(
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), options);
     let mut outputs: Vec<CompileOutput> = outputs.into_iter().chain(runtimes).collect();
-    if !marked.is_empty() {
+    if marked {
         own::finish(&mut outputs);
     }
     Ok(outputs)
@@ -1632,6 +2118,64 @@ pub fn check_file_with(
     check_file_open(path, source, &[], search, index)
 }
 
+/// Compiles the program that `path` is of, as far as `options` wants it, with
+/// the texts of open files in place of those on disk, and gives what `take`
+/// finds then. (In a thread of its own: this one is checking a file, and what
+/// it knows of types stays as it is.)
+fn compile_around<T: Send>(path: &Path, source: &str, open: &[(PathBuf, String)], search: &[PathBuf], options: Options, take: fn() -> T) -> Result<T, FileError> {
+    let mut texts = open.to_vec();
+    texts.retain(|(p, _)| !externs_same_path(p, path));
+    texts.push((path.to_path_buf(), source.to_string()));
+    let compile = move || -> Result<T, FileError> {
+        let options = Options { texts, ..options };
+        match project::Project::find(path) {
+            Some(Ok(project)) => compile_project(&project, &Options { tests: if partial::is_test_file(path) || project.in_test_dir(path) { Tests::Check } else { Tests::Leave }, ..options })?,
+            _ => compile_sources_with(vec![(path.to_path_buf(), source.to_string())], search, &options)?,
+        };
+        Ok(take())
+    };
+    let failed = || FileError { path: path.to_path_buf(), source: source.to_string(), error: CompileError::new("the compiler stopped", Default::default()) };
+    std::thread::scope(|s| std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, compile).ok()?.join().ok()).unwrap_or_else(|| Err(failed()))
+}
+
+/// What the functions marked `@validates` say of the annotations in `module`,
+/// the file `path` checked alone, where they have to run (the first that is
+/// wrong). Answers are kept until [`forget_answers`]. Nothing is said when
+/// they cannot run: a build does.
+fn validate_alone(module: &ast::Module, me: u32, path: &Path, source: &str, open: &[(PathBuf, String)], search: &[PathBuf]) -> Result<(), CompileError> {
+    let mut asks: Vec<(String, &ast::Ask, &ast::Annotation)> = Vec::new();
+    let mine: Vec<&str> = std::iter::once(module).chain(&module.structs).map(|m| m.name.as_str()).collect();
+    for m in std::iter::once(module).chain(&module.structs) {
+        for a in m.annotations.iter().filter(|a| a.span.file == me) {
+            for ask in &a.asks {
+                // (Without the places in the text. The function may be in this
+                // very text.)
+                let args = format!("{:?}", ask.args);
+                let args: String = args.split("Span {").enumerate().map(|(i, t)| if i == 0 { t } else { t.split_once('}').map_or("", |(_, rest)| rest) }).collect();
+                let text = if mine.contains(&ask.module.as_str()) { source } else { "" };
+                asks.push((format!("{} {} {} {args} {text}", path.parent().unwrap_or(path).display(), ask.module, ask.function), ask, a));
+            }
+        }
+    }
+    let unknown: Vec<&(String, &ast::Ask, &ast::Annotation)> = asks.iter().filter(|(key, ..)| embed::known_answer(key).is_none()).collect();
+    if !unknown.is_empty() {
+        let options = Options { asked: unknown.iter().map(|(_, ask, _)| (*ask).clone()).collect(), ..Default::default() };
+        let Ok(answers) = compile_around(path, source, open, search, options, embed::take_answers) else { return Ok(()) };
+        embed::keep_answers(unknown.iter().map(|(key, ..)| key.clone()).zip(answers));
+    }
+    for (key, ask, a) in &asks {
+        if let Some(message) = embed::known_answer(key).and_then(|answer| wrong(ask, &a.name, answer)) {
+            return Err(CompileError::new(message, a.span));
+        }
+    }
+    Ok(())
+}
+
+/// Forgets what functions marked `@validates` said (another file changed).
+pub fn forget_answers() {
+    embed::forget();
+}
+
 /// [`check_file_with`] where `open` holds the texts of files an editor has
 /// open (and maybe not saved): for the other parts of a `partial`
 /// declaration they replace the text on disk. Other entries are ignored.
@@ -1644,6 +2188,12 @@ pub fn check_file_open(
 ) -> Result<ast::Module, CompileError> {
     // The lib's recursive types are defined before the program's.
     builtin::modules();
+    let _reading = {
+        let (path, source, open, search) = (path.to_path_buf(), source.to_string(), open.to_vec(), search.to_vec());
+        embed::Checking::new(Box::new(move || {
+            compile_around(&path, &source, &open, &search, Options { only_embedded: true, ..Default::default() }, embed::take_found)
+        }))
+    };
     // The other files of its group, for `partial` declarations.
     let group: Vec<(PathBuf, String)> = {
         let mut g: Vec<(PathBuf, String)> = partial::group_on_disk(path)
@@ -1683,6 +2233,7 @@ pub fn check_file_open(
     } else {
         let mut decls = parser::parse(lexer::lex(source)?)?.split();
         for d in &mut decls {
+            embed::read(d, path)?;
             d.tests.dir = test_dir;
         }
         (decls, Vec::new())
@@ -1754,6 +2305,7 @@ pub fn check_file_open(
         }
     }
     main.structs = checked;
+    validate_alone(&main, me, path, source, open, search).map_err(here)?;
     Ok(main)
 }
 
@@ -3165,6 +3717,9 @@ fn lower_rust_calls(
                             ),
                             e.span,
                         ));
+                    }
+                    if self.options.computing {
+                        return Err(CompileError::new(format!("`{path}` is a Rust function, and only Potion code runs while compiling, as this does: {add_body}"), e.span));
                     }
                     return Err(CompileError::new(
                         format!("`{path}` is a Rust function, which runs only in the NIF, and {setting} is on: {add_body}, or turn {setting} off"),

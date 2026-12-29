@@ -232,6 +232,7 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
     std::fs::write(dir.join(crate::project::FILE), packaged_toml(&toml)).map_err(io(&dir))?;
     let mut sources = project.files();
     sources.retain(|f| !crate::partial::is_test_file(f) && !project.in_test_dir(f));
+    sources.extend(crate::embed::files(&sources));
     if project.rust {
         sources.extend(project.files_with(".rs"));
     }
