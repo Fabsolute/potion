@@ -637,6 +637,80 @@ module Main {{
     assert_eq!((first, second), (Some(1), Some(2)));
 }
 
+/// A changed struct whose `provided` field nothing provides, then a new
+/// `provided` field: the server keeps its state, and what is provided is
+/// asked for only when a value needs it.
+#[test]
+fn provided_fields_in_an_update() {
+    if !have_erlang() {
+        return eprintln!("skipping: erl not found");
+    }
+    use std::io::BufRead;
+    let main = |orders: &str, text: &str| {
+        format!(
+            r#"
+provide {{ Settings: once Main.load() }}
+struct Letters(mail: Mail = provided) {{ export function name(l: Letters): string -> "{}"; }}
+struct Orders({orders}) {{ export function text(o: Orders): string -> {text}; }}
+server Ticker(orders: Orders = Orders("tea"), left: int = 1000) {{
+    function init(t: Ticker): Ticker {{
+        send_after(self(), #tick, 50);
+        return {{...t, left: t.left - 1}};
+    }}
+    receive(t: Ticker, message: #tick): Ticker {{
+        send_after(self(), #tick, 50);
+        IO.println("${{t.left}} ${{t.orders.text()}}");
+        return t;
+    }}
+}}
+supervisor App {{ Ticker(left: 8); }}
+module Main {{
+    export function load(): Settings {{
+        IO.println("loading");
+        return Settings("shop");
+    }}
+}}
+"#,
+            text.len()
+        )
+    };
+    let p = Project::new("fields_watch", &[("src/Stores.potion", STORES), ("src/Main.potion", &main("name: string", "\"one\""))]);
+    p.write("potion.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[application]\nsupervisor = \"App\"\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["start", "--watch"])
+        .current_dir(&p.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut said = Vec::new();
+    let mut wait = |text: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while let Ok(line) = rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+            said.push(line.clone());
+            if line == text {
+                return Some(said.iter().filter(|l| *l == "loading").count());
+            }
+        }
+        None
+    };
+    let first = wait("7 one");
+    p.write("src/Main.potion", &main("name: string", "\"two\""));
+    let second = wait("7 two");
+    p.write("src/Main.potion", &main("name: string, settings: Settings = provided", "\"${o.name} ${o.settings.name}\""));
+    let third = wait("7 tea shop");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((first, second, third), (Some(0), Some(0), Some(1)), "{said:?}");
+}
+
 /// The message of the error, for `body` in place of `BODY`.
 fn error_of(extra: &str) -> String {
     let sources = vec![(PathBuf::from("Main.potion"), format!("{STORES}\n{extra}"))];
