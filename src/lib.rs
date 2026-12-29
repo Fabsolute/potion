@@ -44,6 +44,7 @@ pub mod repl;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 pub use error::{CompileError, Warning};
 
@@ -94,6 +95,10 @@ pub struct Options {
     /// The code runs in the compiler itself (see [`runner`]). With `no_nif`
     /// and `beam_fallback`.
     pub computing: bool,
+    /// How long one call that runs while compiling may take, in milliseconds
+    /// (`compile_timeout`; `None`: [`runner::LIMIT`]). [`compile_project`]
+    /// reads the project's.
+    pub compile_timeout: Option<u32>,
     /// Only the constants read from JSON are wanted (see [`embed::found`]).
     pub only_embedded: bool,
     /// Only the answers of these calls are wanted (see [`embed::answered`]).
@@ -371,7 +376,7 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         Some(s) => Some(s.clone()),
         None => project.sql_setup().map_err(|e| FileError { path: project.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?,
     };
-    let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), sql, ..options.clone() };
+    let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), sql, compile_timeout: options.compile_timeout.or(project.compile_timeout), ..options.clone() };
     compile_units(sources, &[], &options, Some(project), &packages).map_err(|mut e| {
         // A Potion package from Hex is read from where `potion deps` puts it.
         if e.error.message.starts_with("unknown module") && !project.dependencies.is_empty() && !deps::dir(project).join("deps").is_dir() {
@@ -445,7 +450,7 @@ struct Whole<'a> {
     shareds: &'a [externs::Shared],
     index: &'a externs::ExternIndex,
     /// The declarations before `resolve::qualified_types`.
-    snapshot: &'a [ast::Module],
+    snapshot: &'a [Rc<ast::Module>],
     /// The program's modules are named like the lib's (see [`own`]).
     marked: bool,
     /// The only declarations to compile, with what they reach: those with
@@ -523,7 +528,7 @@ fn run_computed(units: Vec<Unit>, whole: &Whole, roots: Vec<String>, names: &[(S
     };
     let outputs = finish(units, &Whole { options: &options, roots: Some(roots), ..*whole })?;
     let forms: Vec<&str> = outputs.iter().filter(|o| !o.extern_only).map(|o| o.forms.as_str()).collect();
-    Ok(runner::run(&forms, names))
+    Ok(runner::run(&forms, names, whole.options.compile_timeout.unwrap_or(runner::LIMIT)))
 }
 
 /// Gives the constants that `@embed` reads from JSON files their values: lib's
@@ -663,7 +668,7 @@ fn json_constants(units: &mut [Unit], whole: &Whole) -> Result<(), FileError> {
             Answer::Value(_) => Err("no value".into()),
             Answer::Raised(why) if units.iter().flat_map(|u| &u.module.consts).any(|c| why == itself(&c.name)) => return Err(u.err(CompileError::new(why, e.span))),
             Answer::Raised(why) => Err(format!("reading it raises an error: {why}")),
-            Answer::Late => Err(format!("reading it takes longer than {} seconds", runner::LIMIT.as_secs())),
+            Answer::Late(limit) => Err(format!("reading it takes {}", longer(limit))),
             Answer::Memory => Err(format!("reading it uses more than {} MB of memory", runner::MEMORY)),
         };
         let value = value.map_err(|why| u.err(CompileError::new(format!("{}: {why}", e.path), e.span)))?;
@@ -701,6 +706,7 @@ fn run_kept(
     // give the same values.
     let asked = {
         let mut hash = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&whole.options.compile_timeout, &mut hash);
         for u in copy.iter().filter(|u| !u.lib) {
             std::hash::Hash::hash(&(&u.path, format!("{:?}", u.module)), &mut hash);
         }
@@ -710,7 +716,7 @@ fn run_kept(
     if let Some(known) = known {
         return Ok(Ok(known));
     }
-    let snapshot: Vec<ast::Module> = copy.iter().map(|u| u.module.clone()).collect();
+    let snapshot: Vec<Rc<ast::Module>> = copy.iter().map(|u| Rc::new(u.module.clone())).collect();
     for u in &mut copy {
         let (lib, package) = (u.lib, u.package);
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && (whole.sees)(lib, package, n)).cloned());
@@ -741,6 +747,16 @@ fn answer(units: &[Unit], whole: &Whole, calls: &[ast::Ask]) -> Result<Result<Ve
     run_kept(copy, kept, whole, roots, &names)
 }
 
+/// "longer than 1 second", and how to give it more.
+fn longer(limit: u32) -> String {
+    let time = match limit {
+        1000 => "1 second".to_string(),
+        _ if limit % 1000 == 0 => format!("{} seconds", limit / 1000),
+        _ => format!("{limit} ms"),
+    };
+    format!("longer than {time} (potion.toml can allow more: `compile_timeout`, in milliseconds, under `[build]`)")
+}
+
 /// "`order` of `Q`, which validates `@Q.to`,"
 fn who(ask: &ast::Ask, annotation: &str) -> String {
     let short = own::shown(&ask.module);
@@ -756,7 +772,7 @@ fn wrong(ask: &ast::Ask, annotation: &str, answer: runner::Answer) -> Option<Str
         Answer::Value(Term::Tuple(ts)) if ts.len() == 2 => ts[1].text().unwrap_or_default(),
         Answer::Value(_) => return None,
         Answer::Raised(why) => format!("{} raises an error: {why}", who(ask, annotation)),
-        Answer::Late => format!("{} takes longer than {} seconds", who(ask, annotation), runner::LIMIT.as_secs()),
+        Answer::Late(limit) => format!("{} takes {}", who(ask, annotation), longer(limit)),
         Answer::Memory => format!("{} uses more than {} MB of memory", who(ask, annotation), runner::MEMORY),
     })
 }
@@ -1267,7 +1283,7 @@ fn compile_units(
         return Ok(Vec::new());
     }
     // Other modules' types by their definitions.
-    let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
+    let snapshot: Vec<Rc<ast::Module>> = units.iter().map(|u| Rc::new(u.module.clone())).collect();
     for u in &mut units {
         let (lib, package) = (u.lib, u.package);
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
@@ -2071,7 +2087,7 @@ pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
             Ok(m)
         })
         .collect::<Result<_, CompileError>>()?;
-    let load = |n: &str| resolved.iter().find(|m| m.name == n).cloned();
+    let load = |n: &str| resolved.iter().find(|m| m.name == n).map(|m| Rc::new(m.clone()));
     let locals: Vec<String> = module.externs.iter().map(|e| e.name.clone()).collect();
     resolve::resolve(&mut module, &|c| names.iter().any(|n| n == c), &|_| true, &|n| locals.iter().any(|l| l == n), None)?;
     resolve::qualified_types(&mut module, &load)?;
@@ -2427,10 +2443,12 @@ fn find_open_returns(main: &mut Ready, path: &Path, source: &str, search: &[Path
     let all: Vec<(String, typecheck::Interface)> =
         others.iter().flat_map(|r| r.interfaces.iter().filter(|(n, _)| !main.interfaces.contains_key(*n))).map(|(n, i)| (n.clone(), i.clone())).collect();
     for (n, i) in all {
-        main.interfaces.entry(n).or_insert(i);
+        if !main.interfaces.contains_key(&n) {
+            main.interfaces.insert(n, i);
+        }
     }
     for r in &mut others {
-        for (n, i) in &main.interfaces {
+        for (n, i) in main.interfaces.iter() {
             if !r.interfaces.contains_key(n) {
                 r.interfaces.insert(n.clone(), i.clone());
             }
@@ -2605,18 +2623,18 @@ fn ready_declaration(
             }
         })
     };
-    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<ast::Module>>> = Default::default();
-    let load = |name: &str| -> Option<ast::Module> {
+    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<ast::Module>>>> = Default::default();
+    let load = |name: &str| -> Option<Rc<ast::Module>> {
         if let Some(m) = cache.borrow().get(name) {
             return m.clone();
         }
         if let Some(m) = sibling(name) {
-            return Some(m);
+            return Some(Rc::new(m));
         }
         // The declaration being checked, for another one of its file that
         // names its types (`Topic<string, Rooms.ChatMsg>` next to `Rooms`).
         if name == own_name {
-            return Some(me.clone());
+            return Some(Rc::new(me.clone()));
         }
         let m = match file_of(name) {
             Some(f) => {
@@ -2628,7 +2646,7 @@ fn ready_declaration(
                 // (`supervisor Payments` next to `supervisor App`), as a
                 // whole-folder build finds them.
                 for d in &decls {
-                    cache.borrow_mut().entry(d.name.clone()).or_insert_with(|| Some(d.clone()));
+                    cache.borrow_mut().entry(d.name.clone()).or_insert_with(|| Some(Rc::new(d.clone())));
                 }
                 decls.into_iter().find(|d| d.name == name)
             }
@@ -2638,12 +2656,13 @@ fn ready_declaration(
                 None => builtin::modules().iter().find(|m| m.name == name && name != me.name).cloned(),
             }
             .map(|m| ast::Module { replaced: replaced.clone(), ..m }),
-        };
+        }
+        .map(Rc::new);
         cache.borrow_mut().insert(name.to_string(), m.clone());
         m
     };
     let modules = |name: &str| -> Option<ast::Module> {
-        let mut m = load(name)?;
+        let mut m = (*load(name)?).clone();
         // What is checked in the declaration being checked, by full name, as
         // written in the module's namespace and `use` lines (`Router` is
         // `Web.Router`): an interface's default bodies, and the defaults of
@@ -3462,7 +3481,7 @@ const BODIES_MODULE: &str = "ExternBodies@";
 /// stays the type of the values the lib's other functions give.
 fn hide_lib_module(interfaces: &mut typecheck::Interfaces, name: &str, lib: typecheck::Interface) {
     for (key, sig) in lib.into_iter().filter(|(key, _)| key.starts_with(' ')) {
-        interfaces.entry(name.to_string()).or_default().entry(key).or_insert(sig);
+        interfaces.at(name).entry(key).or_insert(sig);
     }
 }
 
@@ -3497,7 +3516,7 @@ fn extern_types(module: &ast::Module, block: &str, function: &str, params: usize
 /// function, parameters)`, those of a file compiled here, else resolved here as a file
 /// of only extern declarations means them (no `namespace`, no `use`). A
 /// type that does not resolve stays as written.
-fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str, usize) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<ast::Module>) {
+fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str, usize) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<Rc<ast::Module>>) {
     fn named(t: &ast::Type) -> bool {
         let found = std::cell::Cell::new(false);
         let _ = t.resolve(&|n, a| {

@@ -14,6 +14,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Span};
+use std::rc::Rc;
 
 /// The full names `reference` may mean in `module`, most specific first,
 /// without duplicates.
@@ -403,7 +404,7 @@ pub(crate) fn note_use(from: &Module, found: &str, short: &str) {
 /// module part follows the rules of calls (see [`candidates`]); the type must
 /// be `export type`. `modules` gives a module by its full name. A `use` line
 /// that a type name needed is marked used.
-pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<Module>>) -> Result<(), CompileError> {
     TYPE_USES.with(|t| t.borrow_mut().clear());
     qualified_types_in(module, modules)?;
     let noted = TYPE_USES.with(|t| std::mem::take(&mut *t.borrow_mut()));
@@ -415,7 +416,7 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
     Ok(())
 }
 
-fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<Module>>) -> Result<(), CompileError> {
     supervisor_children(module, modules)?;
     // Patterns by their shapes, in values, patterns and types.
     crate::patterns::expand(module, modules)?;
@@ -432,12 +433,10 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
     }
     // A `partial` declaration: a type written in one of its files sees
     // that file's `use` lines only.
-    let views: Vec<Module> = (0..me.parts.len().max(1))
+    let views: Vec<Module> = (0..me.parts.len())
         .map(|k| {
             let mut v = me.clone();
-            if !me.parts.is_empty() {
-                v.uses.retain(|u| u.span.file == k as u32);
-            }
+            v.uses.retain(|u| u.span.file == k as u32);
             v
         })
         .collect();
@@ -477,7 +476,7 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
 
 /// A supervisor's children that are supervisors (`Payments();`): marks them
 /// and drops their `child@` functions, which only servers need.
-fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<Module>>) -> Result<(), CompileError> {
     if module.supervisor.is_none() {
         return Ok(());
     }
@@ -658,18 +657,18 @@ fn has_qualified(t: &Type) -> bool {
 
 /// `t`, written in module `from`, with other modules' types (and patterns)
 /// replaced by their definitions.
-pub(crate) fn expand_types(from: &Module, t: &Type, modules: &dyn Fn(&str) -> Option<Module>) -> Result<Type, String> {
+pub(crate) fn expand_types(from: &Module, t: &Type, modules: &dyn Fn(&str) -> Option<Rc<Module>>) -> Result<Type, String> {
     let t = if crate::patterns::has_pattern(t) { crate::patterns::type_shapes(from, t, modules)? } else { t.clone() };
     t.resolve(&|n, a| expand(from, n, a, modules, &mut Vec::new())).and_then(|t| recheck(&t))
 }
 
 /// `name` (written in module `from`, with type arguments `args`) as its
 /// definition.
-fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> Option<Module>, stack: &mut Vec<(String, Vec<Type>)>) -> Result<Type, String> {
+fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> Option<Rc<Module>>, stack: &mut Vec<(String, Vec<Type>)>) -> Result<Type, String> {
 
     // A struct: `User`, `Shop.Item`.
-    let lookup = |c: &str| if c == from.name { Some(from.clone()) } else { modules(c) };
-    let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some() || m.interface.is_some()).collect();
+    let lookup = |c: &str| if c == from.name { Some(Rc::new(from.clone())) } else { modules(c) };
+    let mut structs: Vec<Rc<Module>> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some() || m.interface.is_some()).collect();
     // An extern struct: its name is global, as an extern module's is, so a
     // struct of a namespace that the name could mean too makes it ambiguous.
     if let Some(ext) = from.extern_struct(name) {
@@ -718,9 +717,9 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             return Err(format!("{} {}", s.kind(), crate::parser::arity_error(name, &s.type_params, &s.type_defaults)));
         }
         if s.interface.is_some() {
-            return Ok(Type::Interface(s.name, args));
+            return Ok(Type::Interface(s.name.clone(), args));
         }
-        return Ok(Type::Struct(s.name, args));
+        return Ok(Type::Struct(s.name.clone(), args));
     }
     let Some((mref, tname)) = name.rsplit_once('.') else {
         // A native type of lib/Core.potion with a capitalised name: `Topic`.
@@ -732,9 +731,9 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         }
         return Err(crate::parser::unknown_type(name));
     };
-    let mut found: Vec<Module> = Vec::new();
+    let mut found: Vec<Rc<Module>> = Vec::new();
     for c in candidates(from, mref) {
-        let m = if c == from.name { Some(from.clone()) } else { modules(&c) };
+        let m = if c == from.name { Some(Rc::new(from.clone())) } else { modules(&c) };
         if let Some(m) = m {
             found.push(m);
         }

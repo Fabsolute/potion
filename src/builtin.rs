@@ -184,6 +184,14 @@ pub fn modules() -> &'static [Module] {
     modules
 }
 
+/// The lib's `Core`, one for all who keep it.
+pub fn core() -> std::rc::Rc<Module> {
+    thread_local! {
+        static CORE: std::rc::Rc<Module> = std::rc::Rc::new(modules().iter().find(|m| m.name == "Core").expect("lib/Core.potion").clone());
+    }
+    CORE.with(|c| c.clone())
+}
+
 /// Makes the lib's recursive types known again, after a program defined one
 /// of the same name (a module `Json` with a recursive `type Json`).
 pub fn define_recursive_types() {

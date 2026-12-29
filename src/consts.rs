@@ -36,7 +36,7 @@ use crate::parser::const_name;
 use crate::resolve::{candidates_in, upper};
 
 /// A module by its full name (see `resolve::qualified_types`).
-type Loader<'a> = &'a dyn Fn(&str) -> Option<Module>;
+type Loader<'a> = &'a dyn Fn(&str) -> Option<Rc<Module>>;
 
 type Result<T> = std::result::Result<T, CompileError>;
 
@@ -516,8 +516,10 @@ impl Folder<'_> {
         }
         let m = (self.loader)(name).map(|mut m| {
             // Errors in its patterns are given where it is compiled.
-            let _ = crate::patterns::expand_consts(&mut m, self.loader);
-            Rc::new(m)
+            if !m.consts.is_empty() {
+                let _ = crate::patterns::expand_consts(Rc::make_mut(&mut m), self.loader);
+            }
+            m
         });
         self.homes.borrow_mut().insert(name.to_string(), m.clone());
         m
