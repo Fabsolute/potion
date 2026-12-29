@@ -65,26 +65,18 @@ pub fn early(module: &mut Module) -> Result<(), CompileError> {
         return Ok(());
     }
     let finder = Finder::new(None, module);
-    let fix = |t: &mut Type, span: Span| -> Result<(), CompileError> {
-        if !has_pattern(t) {
-            return Ok(());
-        }
-        match finder.type_of(&finder.me, t, None) {
-            Ok(new) => *t = new,
-            Err(m) if m == LATER => {}
-            Err(m) => return Err(CompileError::new(m, span)),
-        }
-        Ok(())
-    };
-    crate::parser::each_type(module, &mut |t: &mut Type, span: Span, _: &[String]| fix(t, span))?;
-    for d in module.types.iter_mut() {
-        let span = d.span;
-        fix(&mut d.ty, span)?;
-        for t in d.defaults.iter_mut().flatten() {
-            fix(t, span)?;
-        }
+    crate::parser::each_type(module, &mut |t: &mut Type, span: Span, _: &[String]| finder.early(t, span))?;
+    module.types.iter_mut().try_for_each(|d| finder.early_type(d))
+}
+
+/// The types of `module` as [`early`] leaves them.
+pub fn early_types(module: &Module) -> Result<Vec<TypeDecl>, CompileError> {
+    let mut types = module.types.clone();
+    if types.iter().any(|d| has_pattern(&d.ty) || d.defaults.iter().flatten().any(has_pattern)) {
+        let finder = Finder::new(None, module);
+        types.iter_mut().try_for_each(|d| finder.early_type(d))?;
     }
-    Ok(())
+    Ok(types)
 }
 
 /// `t`, a type written in module `from`, with each pattern in it replaced by
@@ -206,6 +198,24 @@ struct Finder<'a> {
 }
 
 impl<'a> Finder<'a> {
+    /// For [`early`]: `t` with its patterns replaced, if they are known then.
+    fn early(&self, t: &mut Type, span: Span) -> Result<(), CompileError> {
+        if !has_pattern(t) {
+            return Ok(());
+        }
+        match self.type_of(&self.me, t, None) {
+            Ok(new) => *t = new,
+            Err(m) if m == LATER => {}
+            Err(m) => return Err(CompileError::new(m, span)),
+        }
+        Ok(())
+    }
+
+    fn early_type(&self, d: &mut TypeDecl) -> Result<(), CompileError> {
+        self.early(&mut d.ty, d.span)?;
+        d.defaults.iter_mut().flatten().try_for_each(|t| self.early(t, d.span))
+    }
+
     fn new(loader: Option<Loader<'a>>, me: &Module) -> Self {
         Finder { me: Rc::new(me.clone()), loader, loaded: Default::default(), core: Default::default(), stack: Default::default() }
     }
@@ -229,7 +239,7 @@ impl<'a> Finder<'a> {
         let c = if self.loader.is_some() {
             crate::builtin::core()
         } else {
-            Rc::new(crate::builtin::core_unresolved().clone())
+            crate::builtin::core_as_written()
         };
         *self.core.borrow_mut() = Some(c.clone());
         c
