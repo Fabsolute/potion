@@ -8,6 +8,8 @@
 //! same name replaces the lib module, in the program only (see [`crate::own`]).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::ast::{Module, TypeDecl};
@@ -136,12 +138,45 @@ pub fn source_of(name: &str) -> Option<(&'static str, &'static str)> {
 /// [`crate::patterns::early`], which runs while the lib's types are being
 /// resolved.
 pub fn core_unresolved() -> &'static Module {
-    static CORE: OnceLock<Module> = OnceLock::new();
-    CORE.get_or_init(|| {
-        let (file, text) = FILES.iter().find(|(f, _)| *f == "Core.potion").expect("lib/Core.potion");
-        crate::lexer::lex(text)
-            .and_then(|t| crate::parser::parse_lib(t, false))
-            .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
+    parsed().iter().find(|m| m.name == "Core").expect("lib/Core.potion")
+}
+
+/// [`core_unresolved`], one for all who keep it.
+pub fn core_as_written() -> Rc<Module> {
+    thread_local! {
+        static CORE: Rc<Module> = Rc::new(core_unresolved().clone());
+    }
+    CORE.with(|c| c.clone())
+}
+
+/// The lib as written (types not resolved), in [`FILES`] order. Every start
+/// of the compiler reads all of it, so several threads share the work.
+fn parsed() -> &'static [Module] {
+    static PARSED: OnceLock<Vec<Module>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            while let Some((file, text)) = FILES.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let module = crate::lexer::lex(text)
+                    .and_then(|t| crate::parser::parse_lib(t, false))
+                    .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
+                done.push((*file, module));
+            }
+            done
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let mut all = std::thread::scope(|scope| {
+            // (Where no thread can be started, this one does it all.)
+            let others: Vec<_> = (1..threads).map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+            let mut all = work();
+            for other in others {
+                all.extend(other.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+            }
+            all
+        });
+        all.sort_by_key(|(file, _)| FILES.iter().position(|(f, _)| f == file));
+        all.into_iter().map(|(_, m)| m).collect()
     })
 }
 
@@ -154,10 +189,11 @@ fn lib() -> &'static Lib {
         let before = crate::ast::recursive_names();
         let modules = FILES
             .iter()
-            .map(|(file, text)| {
-                crate::lexer::lex(text)
-                    .and_then(|t| crate::parser::parse_lib(t, true))
-                    .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
+            .zip(parsed())
+            .map(|((file, text), m)| {
+                let mut m = m.clone();
+                crate::parser::resolve_types(&mut m, prelude()).unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
+                m
             })
             .collect();
         let recursive = crate::ast::recursive_names()
@@ -188,9 +224,9 @@ pub fn modules() -> &'static [Module] {
 }
 
 /// The lib's `Core`, one for all who keep it.
-pub fn core() -> std::rc::Rc<Module> {
+pub fn core() -> Rc<Module> {
     thread_local! {
-        static CORE: std::rc::Rc<Module> = std::rc::Rc::new(modules().iter().find(|m| m.name == "Core").expect("lib/Core.potion").clone());
+        static CORE: Rc<Module> = Rc::new(modules().iter().find(|m| m.name == "Core").expect("lib/Core.potion").clone());
     }
     CORE.with(|c| c.clone())
 }
@@ -231,17 +267,14 @@ pub fn prelude() -> &'static [TypeDecl] {
     static PRELUDE: OnceLock<Vec<TypeDecl>> = OnceLock::new();
     PRELUDE.get_or_init(|| {
         let mut out: Vec<TypeDecl> = Vec::new();
-        for (file, text) in FILES {
+        for ((file, text), m) in FILES.iter().zip(parsed()) {
             // Its patterns in its types replaced (`Result` is `Ok(T) | Error(E)`).
-            let m = crate::lexer::lex(text)
-                .and_then(|t| crate::parser::parse_lib(t, false))
-                .and_then(|mut m| crate::patterns::early(&mut m).map(|_| m))
-                .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
+            let types = crate::patterns::early_types(m).unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
             // Native types are known to the parser by name, but for the
             // capitalised ones (`Topic`), which a module may also define.
             // `Json.Check` has a name a program may well use: only by its
             // full name.
-            for d in m.types.into_iter().filter(|d| (m.name.as_str(), d.name.as_str()) != ("Json", "Check") && d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
+            for d in types.into_iter().filter(|d| (m.name.as_str(), d.name.as_str()) != ("Json", "Check") && d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
                 assert!(!out.iter().any(|o| o.clash(&d).is_some()), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }
