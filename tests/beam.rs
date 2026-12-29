@@ -14360,6 +14360,27 @@ fn validating_functions_run_in() {
             const size = String.length(String.join(texts, ""));
             return size == 0 ? Ok() : Error("${List.length(texts)} parts, ${size}");
         }
+        @annotation<Fn<..., int>> export function near(t: Template): Template -> t;
+        @validates(near) pure function ends(t: Template): Result<void, string> -> match (t.parts) {
+            ["/a/", Param(_), "/" + _] -> Ok(),
+            parts -> Error(shown(parts)),
+        };
+        pure function shown(parts: list<string | Param>): string -> match (parts) {
+            [] -> "",
+            [Param(name: n), ...rest] -> "[${n}]${shown(rest)}",
+            [(text: string), ...rest] -> "[${listed(String.split(text, "/"))}]${shown(rest)}",
+        };
+        pure function listed(texts: list<string>): string -> match (texts) {
+            [last] -> last,
+            ["", ...rest] -> listed(rest),
+            [first, ...rest] -> "${first},${listed(rest)}",
+            [] -> "",
+        };
+        @annotation<Field> export function far(b: Box): Box -> b;
+        @validates(far) pure function named(b: Box): Result<void, string> -> match (b) {
+            Box("to " + place, wide) -> Error("${place}, ${wide} wide, ${b.high} high"),
+            Box(wide: w) -> Error("${b.name}: ${w}"),
+        };
         export function z(): int -> 0;
     }
     struct Box(name: string, wide: int, high: int = 2);"#;
@@ -14379,11 +14400,17 @@ fn validating_functions_run_in() {
         ("@Q.path(\"/a/${b}/c\")", "3 parts, 6"),
         ("@Q.path(\"/a\")", "1 parts, 2"),
         ("@Q.path(\"\")", ""),
+        // (These the compiler computes itself.)
+        ("@Q.near(\"/a/${b}/c\")", ""),
+        ("@Q.near(\"/a/x${b}.js\")", "[a,x][b][.js]"),
+        ("@Q.near(\"${b}\")", "[b]"),
+        ("@Q.far(Box(\"to b\", 7))", "b, 7 wide, 2 high"),
+        ("@Q.far(Box(high: 1, name: \"by c\", wide: 3))", "by c: 3"),
         // Each use is looked at.
         ("@Q.word(\"tea\") @Q.hours(1, 2) @Q.word(\"no\")", "`no` is short"),
     ];
     for (annotation, expected) in cases {
-        let src = match annotation.starts_with("@Q.path") {
+        let src = match annotation.starts_with("@Q.path") || annotation.starts_with("@Q.near") {
             true if !annotation.contains('$') => format!("struct S(a: int) {{ {annotation} export function f(s: S): int -> s.a; }}\n{decl}"),
             true => format!("struct S(a: int) {{ {annotation} export function f(s: S, b: int): int -> s.a + b; }}\n{decl}"),
             false => format!("struct S({annotation} a: int);\n{decl}"),
@@ -14400,6 +14427,26 @@ fn validating_functions_run_in() {
                 assert_eq!(e.error.span.line, 1, "{annotation}");
             }
         }
+    }
+    // Modules that need each other's types, and call each other.
+    let page = "struct Page(text: string, form: Option<Form> = #none);
+        module Pages {
+            @annotation<Fn<..., int>> export function at(t: Template): Template -> t;
+            @validates(at) pure function long(t: Template): Result<void, string> {
+                const size = List.length(t.parts);
+                return size > 1 ? Error(\"${size} parts\") : Ok();
+            }
+            // (Kept, as `long` has its name.)
+            export function size(p: Page): int -> String.length(p.text);
+            export function title(p: Page): string -> p.text;
+            export function open(p: Page): Form -> p.form ?? Form.of(p);
+        }";
+    let form = "struct Form(title: string) { export function of(p: Page): Form -> Form(Pages.title(p)); }";
+    for (path, expected) in [("/a", None), ("/a/${b}", Some("2 parts"))] {
+        let used = format!("module Used {{ @Pages.at(\"{path}\") export function f({}): int -> 1; }}", if expected.is_some() { "b: int" } else { "" });
+        let files = [("Pages.potion", page), ("Form.potion", form), ("Used.potion", &used)].map(|(n, t)| (PathBuf::from(n), t.to_string())).to_vec();
+        let result = potion::compile_sources_with(files, &[], &potion::Options::default());
+        assert_eq!(result.err().map(|e| e.error.message).as_deref(), expected);
     }
     // A file checked alone, as the editor does, with a function of another
     // file, and one of its own that changes.
@@ -15341,8 +15388,46 @@ fn server_interfaces() {
     let outs = build_bodies(&[("Shop.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(&dir2, &["'Potion.Shop':demo() =:= [2, 20, 40]"]);
+    // A function that gives nothing is a server's `cast`.
+    let src = r#"
+interface Logger for T { function log(l: T, line: string): void; function name(l: T): string; }
+struct Console(at: pid<string>): Logger {
+    export function log(c: Console, line: string): void { send(c.at, line); }
+    export function name(c: Console): string -> "console";
+}
+server LogStore(lines: list<string> = []): Logger {
+    export cast log(state: LogStore, line: string): LogStore -> {...state, lines: [line, ...state.lines]};
+    export call name(state: LogStore): string -> "store";
+    export call lines(state: LogStore): list<string> -> state.lines;
+}
+supervisor App { LogStore(); LogStore(lines: _) as Keyed; }
+module Logs {
+    function twice<T: Logger>(l: T): string { l.log("bound"); T.log(l, "type"); return l.name(); }
+    function each(ls: list<Logger>): void { for (const l in ls) { l.log("a"); Logger.log(l, "b"); } }
+    export function main(): (list<string>, list<string>, list<string>, list<string>, list<string>) receives string {
+        App.start();
+        const s = LogStore.start();
+        const console = Console(self());
+        each([console, s, App.LogStore, App.Keyed(["k"])]);
+        const names = [twice(console), twice(s)];
+        const f = Logger.log;
+        f(s, "value");
+        const sent = [_ in 1..4 -> receive { line -> line, after 1000 -> "none" }];
+        return (names, sent, s.lines(), App.LogStore.lines(), App.Keyed(["k"]).lines());
+    }
+}
+"#;
+    let dir3 = out_dir("server_interfaces_casts");
+    let outs = build_bodies(&[("Logs.potion", src)], &potion::Options::default(), &dir3);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir3,
+        &[r#"'Potion.Logs':main() =:= {[<<"console">>, <<"store">>], [<<"a">>, <<"b">>, <<"bound">>, <<"type">>], [<<"value">>, <<"type">>, <<"bound">>, <<"b">>, <<"a">>], [<<"b">>, <<"a">>], [<<"b">>, <<"a">>, <<"k">>]}"#],
+    );
     let example = read_example("ServerInterfaces.potion");
     let errors = [
+        ("interface I for T { function f(t: T): void; }\nserver X(a: int): I { export call f(state: X): int -> 1; }\nmodule Q { export function f(): int -> 0; }", "`f` implements `I`, so it is `export cast f(state: X): X`"),
+        ("interface I<R> for T { function f(t: T): R; }\nserver X(a: int): I<void> { export cast f(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server cannot implement `I` here"),
         ("struct X(a: int): Store { }\nmodule Q { export function f(): int -> 0; }", "`Store` is an interface `for server`: only a server implements it, and `X` is a struct"),
         ("interface Money for T { function empty(): T; }\nserver X(a: int): Money { export call empty(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server implements `Money` only if each of its functions takes the `T` first and only there"),
         ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> #none; export cast put(state: X, key: string, value: string): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`X` implements `Store`, so it writes `export call size(state: X): int`"),

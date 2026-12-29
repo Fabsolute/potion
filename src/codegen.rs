@@ -569,7 +569,7 @@ fn interface_forms(module: &Module, source: &str) -> String {
         let call = match &f.handler {
             Some(Handler::Call { timeout }) => remote(l, IFACE_MODULE, "server_call", &[vars[0].clone(), name, list_of(l, &vars[1..]), int_lit(l, *timeout as i128)]),
             Some(Handler::Cast) => remote(l, IFACE_MODULE, "server_cast", &[vars[0].clone(), name, list_of(l, &vars[1..])]),
-            _ => remote(l, IFACE_MODULE, "call", &[vars[0].clone(), name, list_of(l, &vars[1..])]),
+            _ => remote(l, IFACE_MODULE, iface_send(&f.ret), &[vars[0].clone(), name, list_of(l, &vars[1..])]),
         };
         forms.push(format!("{{function,{l},{},{},[{{clause,{l},[{}],[],[{call}]}}]}}", atom(&f.name), f.params.len(), vars.join(",")));
     }
@@ -1859,6 +1859,13 @@ pub const TEST_FORMS: &str = include_str!("runtime/test.forms");
 /// The runtime of `<T: number>` arithmetic (`module
 /// "Potion.num@"` in lib/Int.potion).
 pub const NUM_MODULE: &str = "Potion.num@";
+/// The function of [`IFACE_MODULE`] that calls an interface's function whose
+/// declared result is `ret`: a server takes one that gives nothing as a
+/// `cast`.
+pub fn iface_send(ret: &Type) -> &'static str {
+    if *ret == Type::Void { "tell" } else { "call" }
+}
+
 /// The runtime of interface calls (`module "Potion.iface@"` in
 /// lib/Core.potion).
 pub const IFACE_MODULE: &str = "Potion.iface@";

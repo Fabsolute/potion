@@ -1756,7 +1756,11 @@ module Stores {
   servers implement it, and it has no default bodies.
 - A server implements an ordinary interface too, with `call`s, if each of
   its functions takes the `T` first and nowhere else (not as a result, not
-  as another parameter, no `empty(): T`). It writes every function itself.
+  as another parameter, no `empty(): T`). It writes every function itself. A
+  function that gives nothing (`function log(l: T, line: string): void`) is
+  a `cast` in the server, `export cast log(state: LogStore, line: string):
+  LogStore`: through the interface, `l.log("x")` returns when a struct's
+  function has ended, and at once for a server.
 - A `server<MemoryStore>` converts to `Store` and `Describe`, and a
   `list<Describe>` may hold structs and servers. A call through the
   interface is a `gen_server:call` (or `cast`), so it works on a started
@@ -2950,9 +2954,10 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
 - It runs while compiling and only says whether they are fine: it never
   changes the program. It is any `pure` function: statements, loops, lambdas,
   `match`, and calls of other `pure` functions and of the lib's that pure
-  code may call. One made of a single expression with operators and `match`
-  is computed by the compiler itself; for others it starts Erlang, once for a
-  build.
+  code may call. One made of a single expression with operators, `match`,
+  fields of structs and `String.split`, and that calls only such functions, is
+  computed by the compiler itself; for others it starts Erlang, once for a
+  build, which takes about half a second.
 - It has 1 second and 512 MB of memory for each use. `compile_timeout = 5_000`
   under `[build]` in `potion.toml` gives it 5 seconds. Taking more, or raising
   an error, is a compile error at the annotation. A function of

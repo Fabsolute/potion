@@ -1168,6 +1168,12 @@ module "Potion.iface@" {
         return server_call(value, name, args, 5000);
     }
 
+    // As `call`, for a function that gives nothing: a server takes it as a
+    // `cast`.
+    export function tell(value: unknown, name: atom, args: list<unknown>): unknown {
+        return erlang.is_record(value) ? erlang.apply(records.get_module(value), name, [value, ...args]) : server_cast(value, name, args);
+    }
+
     function iterable(value: unknown): bool {
         return match (value) {
             items: list<unknown> -> true,

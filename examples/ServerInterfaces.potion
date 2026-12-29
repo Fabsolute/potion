@@ -2,7 +2,7 @@
 // `cast`s (without the state), and any server that takes them implements
 // it. A server also implements an ordinary interface whose functions take
 // the `T` first and only there, with `call`s; a `list<Describe>` may then
-// hold structs and servers.
+// hold structs and servers. A function that gives nothing is a `cast` there.
 // Run: potion run examples/ServerInterfaces.potion demo
 
 interface Store for server {
