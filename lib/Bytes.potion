@@ -66,4 +66,19 @@ module Bytes {
             s: string -> Ok(s),
         };
     }
+
+    /// The text, with a `�` for each byte that is not valid UTF-8.
+    export function to_string_lossy(b: bytes): string {
+        let parts: list<string> = [];
+        let rest = b;
+        while (true) {
+            match (unicode.characters_to_binary(rest)) {
+                (_, good, bad) -> {
+                    parts = ["�", good, ...parts];
+                    rest = slice(bad, 1, size(bad));
+                },
+                last: string -> { return String.join(List.reverse([last, ...parts]), ""); },
+            }
+        }
+    }
 }

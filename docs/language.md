@@ -4934,18 +4934,18 @@ module LibTour {
 | `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)`; `sum(xs)`; `min(xs)`, `max(xs)`: `Option<T>` |
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)`, `to_charlist(s)` and `from_charlist(characters)` for [Erlang's own strings](interop.md#erlangs-strings) |
-| `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
+| `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>`; `to_string_lossy(b)`: `string` |
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
-| `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
+| `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
 | `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
@@ -5020,7 +5020,8 @@ module LibTour {
   [namespaces](#namespaces-and-use)).
 - `String.to_bytes` gives the text's UTF-8 bytes (no copy);
   `Bytes.to_string` gives them back as text, or `#none` when they are not
-  valid UTF-8. `Bytes.slice` counts from 0 and leaves out what is past the
+  valid UTF-8, and `Bytes.to_string_lossy` puts a `�` for each byte that is
+  not. `Bytes.slice` counts from 0 and leaves out what is past the
   end. `Bytes.to_hex` writes lowercase; `Bytes.from_hex` reads either case
   and gives `#none` for an odd number of digits or another character.
 
@@ -5057,7 +5058,7 @@ module Notes {
   already (`#exists` when a file is). `delete` deletes files only
   (`#is_directory` for a folder); there is no recursive delete. `copy`
   replaces `to`; `rename` moves files and folders.
-- `exists` is true for files and folders. `list` gives the names in a
+- `exists` is true for files and folders, `is_directory` for folders. `list` gives the names in a
   folder (not their paths), sorted.
 - File names may have any letters and spaces: they are UTF-8 strings,
   in paths and in what `list` gives.
@@ -5065,7 +5066,9 @@ module Notes {
   `"docs/a.txt"` (a second path starting with `/` wins), `name` is the
   last part, `extension` is `".txt"` (`""` when there is none, also for
   `".bashrc"`; for `"a.tar.gz"` it is `".gz"`), and `parent` is the folder
-  part (`"."` for a bare name).
+  part (`"."` for a bare name). `absolute("a.txt", "/srv")` is
+  `"/srv/a.txt"`; without a folder it starts from the one the program runs
+  in.
 - Reading a big file in parts (line by line) is not there yet. Pure
   functions cannot use `File` or `Path`.
 

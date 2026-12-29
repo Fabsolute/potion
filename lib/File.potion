@@ -96,6 +96,11 @@ module File {
         return filelib.is_file(path);
     }
 
+    /// Whether there is a folder at `path`.
+    export inline function is_directory(path: string): bool {
+        return filelib.is_dir(path);
+    }
+
     /// The names in a folder (not their paths), sorted.
     export function list(path: string): Result<list<string>, FileError> {
         return match (file.list_dir(path)) {

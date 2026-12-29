@@ -11101,7 +11101,7 @@ fn release_nodes() {
     );
     // var/node is written once the node is up.
     for _ in 0..100 {
-        if pkg.join("var/node").exists() {
+        if std::fs::read_to_string(pkg.join("var/node")).is_ok_and(|n| n.ends_with('\n')) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -15378,12 +15378,16 @@ fn file_and_path() {
                 rb == (#ok, bytes[0xff, 0xfe]), no_dir == (#error, #not_found), over_file == (#error, #exists),\n\
                 not_dir == (#error, #not_directory), read_dir == (#error, #is_directory), del == #ok,\n\
                 del_again == (#error, #not_found), !File.exists(p), File.exists(dir),\n\
+                File.is_directory(dir), !File.is_directory(Path.join(dir, \"b.txt\")), !File.is_directory(p),\n\
                 File.list(Path.join(root, \"none\")) == (#error, #not_found)];\n\
         }\n\
         export function paths(): list<bool> {\n\
             return [Path.join(\"docs\", \"a.txt\") == \"docs/a.txt\", Path.join(\"docs\", \"/tmp\") == \"/tmp\",\n\
                 Path.name(\"docs/ğ ü.txt\") == \"ğ ü.txt\", Path.extension(\"a/b.tar.gz\") == \".gz\", Path.extension(\"Makefile\") == \"\",\n\
                 Path.extension(\".bashrc\") == \"\", Path.parent(\"docs/a.txt\") == \"docs\", Path.parent(\"a.txt\") == \".\",\n\
+                Path.absolute(\"a.txt\", \"/srv\") == \"/srv/a.txt\", Path.absolute(\"/a.txt\", \"/srv\") == \"/a.txt\",\n\
+                Path.absolute(\"b/a.txt\") == Path.join(Path.absolute(\"b\"), \"a.txt\"), Path.absolute(\"a\") != \"a\",\n\
+                Bytes.to_string_lossy(bytes[97, 0xff, 0xc3, 98, 0xe2, 0x82]) == \"a��b��\", Bytes.to_string_lossy(bytes[]) == \"\",\n\
                 \"docs\" |> Path.join(\"a.txt\") |> Path.extension() == \".txt\"];\n\
         }\n\
     }\n";

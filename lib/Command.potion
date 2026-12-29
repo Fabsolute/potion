@@ -1,5 +1,16 @@
-extern module "Potion.command@" as Runner {
-    unchecked function run(program: string, dir: string, args: list<string>, input: string, env: map<string, string>, timeout: int, max: int): (#ended, int, string) | (#failed, CommandError);
+extern module os {
+    unchecked function find_executable(name: list<int>): list<int> | #false;
+    unchecked function find_executable(name: list<int>, path: list<int>): list<int> | #false;
+}
+extern module erlang {
+    unchecked function open_port(name: (atom, string), options: list<unknown>): unknown;
+    unchecked function port_info(port: unknown, item: atom): unknown;
+    unchecked function port_command(port: unknown, data: string): bool;
+}
+// How the caller waits for its keeper (see `keep`).
+extern module gen_server {
+    unchecked function call(keeper: unknown, request: #run, timeout: #infinity): Result<Command.Done, CommandError>;
+    unchecked function reply(caller: (unknown, unknown), result: Result<Command.Done, CommandError>): void;
 }
 
 /// Other programs: `Command.run("git", ["status"])` starts one, waits for
@@ -27,53 +38,22 @@ module Command {
     /// killed, with the programs it started; so it is when the process that
     /// runs it ends.
     export function run(program: string, args: list<string> = [], input: string = "", dir: string = ".", env: map<string, string> = {}, timeout: int = 60_000, max_output: int = 10_000_000): Result<Command.Done, CommandError> {
-        const result = Task.await(Task.start(() -> Runner.run(program, dir, args, input, env, timeout, max_output)));
-        return match (result) {
-            (#ended, status, output) -> Ok(Command.Done(status, output)),
-            (#failed, why) -> Error(why),
+        if (!File.is_directory(dir)) {
+            return Error(#no_directory);
+        }
+        const path = find(program, dir, env)?;
+        const keeper = spawn keep(port_options(path, dir, args, input, env), input, timeout, max_output);
+        return match (try gen_server.call(keeper, #run, #infinity)) {
+            Ok(result) -> result,
+            // Its port broke, and it was linked to it.
+            Error((_, why)) -> Error((#other, why)),
         };
     }
-}
 
-extern module os {
-    unchecked function find_executable(name: list<int>): list<int> | #false;
-    unchecked function find_executable(name: list<int>, path: list<int>): list<int> | #false;
-}
-extern module filename {
-    unchecked function absname(name: string, dir: string): string;
-    unchecked function absname as here(name: string): string;
-}
-extern module filelib {
-    unchecked function is_dir(path: string): bool;
-    unchecked function is_regular(path: string): bool;
-}
-extern module unicode {
-    unchecked function characters_to_binary(data: bytes): string | (#error, string, bytes) | (#incomplete, string, bytes);
-}
-extern module unicode as Text {
-    unchecked function characters_to_binary(text: unknown): string;
-}
-extern module io_lib {
-    unchecked function format(format: string, args: list<unknown>): unknown;
-}
-extern module erlang {
-    unchecked function open_port(name: (atom, string), options: list<unknown>): unknown;
-    unchecked function port_info(port: unknown, item: atom): unknown;
-    unchecked function port_command(port: unknown, data: string): bool;
-    unchecked function process_flag(flag: atom, value: bool): bool;
-    unchecked function monitor as watch(kind: atom, process: unknown): unknown;
-    unchecked function self as me(): unknown;
-    unchecked function send as tell(to: unknown, message: unknown): unknown;
-    unchecked function monotonic_time(unit: atom): int;
-    unchecked function byte_size(text: string): int;
-}
+    // What the keeper gets: the caller's request, and its port's messages,
+    // which have the port in front.
+    type Message = (#"$gen_call", (unknown, unknown), #run) | (unknown, (#data, bytes) | (#exit_status, int)) | #time_up | Down<#caller>;
 
-// The run-time part of `Command.run`. The function `run` is called in a
-// task's process, so no message here comes to the caller's mailbox. The
-// program belongs to one more process, the keeper, which nothing kills: it
-// sees the task end (with the caller) and then ends the program, as a
-// closed port alone would not.
-module "Potion.command@" {
     // The program's standard input is what the port gets. A port cannot
     // close only that, so `head` gives the program the `$0` bytes of input
     // and then the end. What the program leaves is read by `cat`: a port
@@ -82,46 +62,27 @@ module "Potion.command@" {
     const WITH_INPUT = "exec 3>&2 2>/dev/null; \"$1\" -c \"$0\" | { _potion_cat=$2; shift 2; (exec \"$@\" 2>&3 3>&-); _potion_status=$?; \"$_potion_cat\" >/dev/null; exit $_potion_status; }";
     const WITHOUT_INPUT = "exec \"$@\" </dev/null";
 
-    // The longest that `after` can wait, in milliseconds.
+    // The longest that a timer can wait, in milliseconds.
     const LONGEST = 4_294_967_295;
 
-    export function run(program: string, dir: string, args: list<string>, input: string, env: map<string, string>, timeout: int, max: int): unknown receives unknown {
-        if (!filelib.is_dir(dir)) {
-            return failed(#no_directory);
-        }
-        const path = match (find(program, dir, env)) {
-            Ok(path) -> path,
-            Error(why) -> { return failed(why); },
-        };
-        const task = erlang.me();
-        const keeper = spawn keep(task, port_options(path, dir, args, input, env), input, timeout, max);
-        erlang.watch(#process, keeper);
-        return receive {
-            (#"Potion.command@", result) -> result,
-            message -> failed((#other, written(message))),
-        };
-    }
-
-    function failed(why: unknown): unknown -> (#failed, why);
-
     // The program's path. A name is looked for in the `PATH` it will see.
-    function find(program: string, dir: string, env: map<string, string>): Result<string, unknown> {
+    function find(program: string, dir: string, env: map<string, string>): Result<string, CommandError> {
         const is_path = String.contains(program, "/");
-        const name = String.to_charlist(is_path ? filename.absname(program, filename.here(dir)) : program);
+        const name = is_path ? Path.absolute(program, dir) : program;
         const file = match (Map.get(env, "PATH")) {
-            Ok(path) if !is_path -> os.find_executable(name, String.to_charlist(path)),
-            _ -> os.find_executable(name),
+            Ok(path) if !is_path -> os.find_executable(String.to_charlist(name), String.to_charlist(path)),
+            _ -> os.find_executable(String.to_charlist(name)),
         };
         return match (file) {
-            #false -> Error(is_path && filelib.is_regular(String.from_charlist(name)) ? #no_access : #not_found),
-            found: list<int> -> Ok(filename.here(String.from_charlist(found))),
+            #false -> Error(is_path && File.exists(name) && !File.is_directory(name) ? #no_access : #not_found),
+            found: list<int> -> Ok(Path.absolute(String.from_charlist(found))),
         };
     }
 
     function port_options(path: string, dir: string, args: list<string>, input: string, env: map<string, string>): list<unknown> {
         const script = match (input) {
             "" -> ["-c", WITHOUT_INPUT, "sh"],
-            _ -> ["-c", WITH_INPUT, "${erlang.byte_size(input)}", tool("head"), tool("cat")],
+            _ -> ["-c", WITH_INPUT, "${Bytes.size(String.to_bytes(input))}", tool("head"), tool("cat")],
         };
         const variables = [(name, value) in env -> (String.to_charlist(name), String.to_charlist(value))];
         return [(#args, [...script, path, ...args]), (#cd, String.to_charlist(dir)), (#env, variables), #binary, #exit_status, #use_stdio, #stderr_to_stdout, #hide];
@@ -134,18 +95,30 @@ module "Potion.command@" {
         };
     }
 
-    function keep(task: unknown, options: list<unknown>, input: string, timeout: int, max: int): void receives unknown {
-        erlang.process_flag(#trap_exit, true);
-        erlang.watch(#process, task);
-        const end = erlang.monotonic_time(#millisecond) + timeout;
-        const result = match (try erlang.open_port((#spawn_executable, "/bin/sh"), options)) {
-            Ok(port) -> gather(port, input, end, max),
-            Error((_, why)) -> failed((#other, why)),
-        };
-        erlang.tell(task, (#"Potion.command@", result));
+    // The process that the program belongs to, which nothing kills: it sees
+    // the caller end and then ends the program, as a closed port alone would
+    // not. Its messages never come to the caller's mailbox.
+    function keep(options: list<unknown>, input: string, timeout: int, max: int): void receives Message {
+        receive {
+            (#"$gen_call", (caller, tag), #run) -> {
+                if (const Ok(process) = Process.pid(caller)) {
+                    monitor(process, #caller);
+                }
+                send_after(self(), #time_up, Int.min(Int.max(timeout, 0), LONGEST));
+                const result = match (try erlang.open_port((#spawn_executable, "/bin/sh"), options)) {
+                    Ok(port) -> gather(port, input, max),
+                    Error((_, why)) -> Error((#other, why)),
+                };
+                gen_server.reply((caller, tag), result);
+            },
+            // Nothing else comes before the port is open.
+            _ -> {},
+            // The caller ended before it asked.
+            after 60_000 -> {},
+        }
     }
 
-    function gather(port: unknown, input: string, end: int, max: int): unknown receives unknown {
+    function gather(port: unknown, input: string, max: int): Result<Command.Done, CommandError> receives Message {
         const process = erlang.port_info(port, #os_pid);
         if (input != "") {
             erlang.port_command(port, input);
@@ -153,32 +126,27 @@ module "Potion.command@" {
         let parts: list<bytes> = [];
         let size = 0;
         while (true) {
-            const left = Int.min(Int.max(end - erlang.monotonic_time(#millisecond), 0), LONGEST);
             receive {
                 (from, (#data, data: bytes)) if from == port -> {
                     parts = [data, ...parts];
                     size += Bytes.size(data);
                     if (size > max) {
                         kill(process);
-                        return failed((#too_much_output, text(Bytes.slice(joined(parts), 0, max))));
+                        return Error((#too_much_output, Bytes.to_string_lossy(Bytes.slice(joined(parts), 0, max))));
                     }
                 },
                 (from, (#exit_status, status: int)) if from == port -> {
-                    return (#ended, status, text(joined(parts)));
+                    return Ok(Command.Done(status, Bytes.to_string_lossy(joined(parts))));
                 },
-                (#"EXIT", from, why) if from == port -> {
-                    return failed((#other, written(why)));
-                },
-                // The task, and with it the caller, is gone.
-                (#"DOWN", _, _, _, _) -> {
+                Down(#caller, _) -> {
                     kill(process);
-                    return #none;
+                    return Error((#other, "its caller ended"));
+                },
+                #time_up -> {
+                    kill(process);
+                    return Error((#timeout, Bytes.to_string_lossy(joined(parts))));
                 },
                 _ -> {},
-                after left -> {
-                    kill(process);
-                    return failed((#timeout, text(joined(parts))));
-                },
             }
         }
     }
@@ -188,34 +156,17 @@ module "Potion.command@" {
     // The program and those it started: a port's program leads a process
     // group of its own. Nothing in Erlang sends a signal, but every shell has
     // `kill`.
-    function kill(process: unknown): void receives unknown {
+    function kill(process: unknown): void receives Message {
         if (const (#os_pid, id: int) = process) {
             const port = erlang.open_port((#spawn_executable, "/bin/sh"), [(#args, ["-c", "kill -s KILL -- -$0 2>/dev/null", "${id}"]), #exit_status, #hide]);
             ended(port);
         }
     }
 
-    function ended(port: unknown): void receives unknown {
+    function ended(port: unknown): void receives Message {
         receive {
             (from, (#exit_status, _)) if from == port -> {},
             _ -> ended(port),
         }
     }
-
-    // As UTF-8, with a `�` for each byte that is none.
-    function text(data: bytes): string {
-        let parts: list<string> = [];
-        let rest = data;
-        while (true) {
-            match (unicode.characters_to_binary(rest)) {
-                last: string -> { return String.join(List.reverse([last, ...parts]), ""); },
-                (_, good, bad) -> {
-                    parts = ["�", good, ...parts];
-                    rest = Bytes.slice(bad, 1, Bytes.size(bad));
-                },
-            }
-        }
-    }
-
-    function written(why: unknown): string -> Text.characters_to_binary(io_lib.format("~0tp", [why]));
 }

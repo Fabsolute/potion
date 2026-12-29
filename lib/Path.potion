@@ -3,6 +3,8 @@ extern module filename {
     unchecked function basename(p: string): string;
     unchecked function extension(p: string): string;
     unchecked function dirname(p: string): string;
+    unchecked function absname(p: string): string;
+    unchecked function absname as absname_from(p: string, dir: string): string;
 }
 
 /// File paths as strings, taken apart and put together with `/`. Nothing
@@ -29,5 +31,12 @@ module Path {
     /// `parent("a.txt")` is `"."`.
     export inline function parent(p: string): string {
         return filename.dirname(p);
+    }
+
+    /// The path from `/` on: `absolute("a.txt", "/srv")` is `"/srv/a.txt"`,
+    /// and without a folder it starts from the one the program runs in. One
+    /// that starts with `/` stays as it is.
+    export function absolute(p: string, from: string = "."): string {
+        return from == "." ? filename.absname(p) : filename.absname_from(p, filename.absname(from));
     }
 }

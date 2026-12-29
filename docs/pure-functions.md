@@ -86,7 +86,7 @@ module Impure {
 | Lib `Result` | `unwrap_or`, `map`, `map_error` | | |
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | `sum` | |
 | Lib `String` | `length`, `split`, `join`, `contains`, `to_bytes` | `upper`, `lower`, `trim` | |
-| Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
+| Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | `to_string_lossy` | |
 | Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
 | Lib `Json` | `decode`, `encode`, and the checks `min`, `max`, `min_length`, `max_length` | of maps, `Json`, `Date`, `DateTime` | |
 | Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `Application`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
