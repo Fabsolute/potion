@@ -31,7 +31,7 @@ struct Page<T>(
     items: list<T>,
     next: int = 0,
 ) {
-    export function size<T>(page: Page<T>): int {
+    export function size(page: Page<T>): int {
         return List.length(page.items);
     }
 }

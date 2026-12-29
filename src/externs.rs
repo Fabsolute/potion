@@ -334,6 +334,7 @@ impl Shared {
                 for (f, path) in &m.functions {
                     let sig = Sig {
                         type_params: f.type_params.clone(),
+                        header_params: Vec::new(),
                         params: f.params.iter().map(|p| self.with_structs(&p.ty)).collect(),
                         ret: self.with_structs(&f.ret),
                         pure: m.beam.starts_with(crate::ast::RUST_PREFIX),

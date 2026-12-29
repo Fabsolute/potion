@@ -1484,7 +1484,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         let opens = match kind {
             // `partial struct User { ... }`: another part, no fields
             DeclKind::Struct => matches!(txt(i + 2), "(" | "<" | "{"),
-            DeclKind::Server => matches!(txt(i + 2), "(" | "{"),
+            DeclKind::Server => matches!(txt(i + 2), "(" | "<" | "{"),
             DeclKind::Supervisor => matches!(txt(i + 2), "(" | "{"),
             DeclKind::Interface => matches!(txt(i + 2), "<" | "for"),
         };
@@ -1563,8 +1563,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     ty.push('.');
                     p += 2;
                 }
-                // `Topic<string, Rooms.ChatMsg>()`: the arguments up to `(`.
-                let topic_args = if ty == "Topic" && txt(p + 1) == "<" {
+                // `Topic<string, Rooms.ChatMsg>()`, `Cache<int, User>()`: the
+                // type arguments up to `(`.
+                let args = if !ty.is_empty() && txt(p + 1) == "<" {
                     let mut d = 0usize;
                     let mut q = p + 1;
                     while q < stop {
@@ -1584,8 +1585,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 } else {
                     p
                 };
-                if !ty.is_empty() && topic_args != p && txt(topic_args + 1) == "(" {
-                    let close = scan_to(&tokens, topic_args + 2, &[]);
+                if ty == "Topic" && args != p && txt(args + 1) == "(" {
+                    let close = scan_to(&tokens, args + 2, &[]);
                     let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
                     let def = if named { close + 2 } else { p };
                     let id = symbols.len();
@@ -1595,11 +1596,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                     fields.push((tokens[def].text.clone(), id));
                     children.push(Child { name: tokens[def].text.clone(), field: id, ty, named, keys: Vec::new() });
-                } else if !ty.is_empty() && txt(p + 1) == "(" {
-                    let close = scan_to(&tokens, p + 2, &[]);
+                } else if !ty.is_empty() && txt(args + 1) == "(" {
+                    let close = scan_to(&tokens, args + 2, &[]);
                     let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
                     // `user_id: _`
-                    let keys: Vec<String> = (p + 2..close)
+                    let keys: Vec<String> = (args + 2..close)
                         .filter(|&a| txt(a) == "_" && txt(a - 1) == ":" && matches!(txt(a + 1), "," | ")"))
                         .map(|a| txt(a - 2).to_string())
                         .collect();
@@ -1613,7 +1614,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     children.push(Child { name: tokens[def].text.clone(), field: id, ty, named, keys });
                     // `Database(password: Env.require("DB_PASSWORD"))`: calls
                     // of other modules in the arguments.
-                    let mut a = p + 2;
+                    let mut a = args + 2;
                     while a < close {
                         if tokens.get(a).is_some_and(is_ident) && txt(a).starts_with(|c: char| c.is_ascii_uppercase()) && txt(a + 1) == "." && (a == 0 || txt(a - 1) != ".") {
                             let mut segs = vec![a];
@@ -1736,7 +1737,23 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                     o -= 1;
                 }
-                o - 1
+                // (`Cache<int, User>() as Users`: before the `<`)
+                if txt(o - 1) == ">" {
+                    let mut d = 0i32;
+                    o -= 1;
+                    loop {
+                        match txt(o) {
+                            ">" => d += 1,
+                            "<" => d -= 1,
+                            _ => {}
+                        }
+                        if d == 0 || o == 0 {
+                            break;
+                        }
+                        o -= 1;
+                    }
+                }
+                o.saturating_sub(1)
             } else {
                 def
             };

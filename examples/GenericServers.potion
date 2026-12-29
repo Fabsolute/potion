@@ -1,0 +1,95 @@
+// Servers with type parameters: one `Cache` for any keys and values, and a
+// `Queue` that lets who takes from it wait. The types after the server's name
+// are known in its whole body; a struct's are too (`Batch` below).
+// Run: potion run examples/GenericServers.potion demo
+
+struct User(name: string);
+
+interface Store<K, V> for server {
+    call get(key: K): Option<V>;
+    cast put(key: K, value: V);
+}
+
+server Cache<K, V>(items: map<K, V> = {}, limit: int = 100): Store<K, V> {
+    export call get(state: Cache<K, V>, key: K): Option<V> -> Map.get(state.items, key);
+
+    export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V> {
+        if (Map.size(state.items) < state.limit) {
+            state.items = {...state.items, [key]: value};
+        }
+        return state;
+    }
+
+    receive(state: Cache<K, V>, message: #clear | (#drop, K)): Cache<K, V> -> match (message) {
+        #clear -> {...state, items: {}},
+        (#drop, key) -> {...state, items: without(state.items, key)},
+    };
+
+    function without(items: map<K, V>, key: K): map<K, V> -> Map.filter(items, (k, _) -> k != key);
+}
+
+server Queue<T>(items: list<T> = [], waiting: list<Caller<T>> = []) {
+    /// The first item, or the next one that is added.
+    export call take(state: Queue<T>, caller: Caller<T>): Queue<T> {
+        match (state.items) {
+            [first, ...rest] -> {
+                caller.reply(first);
+                state.items = rest;
+            },
+            [] -> { state.waiting = [...state.waiting, caller]; },
+        }
+        return state;
+    }
+
+    export cast add(state: Queue<T>, item: T): Queue<T> {
+        match (state.waiting) {
+            [next, ...rest] -> {
+                next.reply(item);
+                state.waiting = rest;
+            },
+            [] -> { state.items = [...state.items, item]; },
+        }
+        return state;
+    }
+}
+
+// `size` and `map` know `T` too: only `map`'s own `U` is written.
+struct Batch<T>(items: list<T>) {
+    export function size(b: Batch<T>): int -> List.length(b.items);
+    export function map<U>(b: Batch<T>, change: Fn<T, U>): Batch<U> -> Batch(List.map(b.items, change));
+    export function total(b: Batch<int>): int -> List.sum(b.items);     // only a `Batch<int>`
+}
+
+supervisor App {
+    Cache<int, User>() as Users;
+    Cache<string, int>(limit: 2) as Counts;
+    Queue<string>() as Jobs;
+}
+
+module GenericServers {
+    // Any store with these types.
+    function fill(store: Store<string, int>): Option<int> {
+        store.put("tea", 3);
+        return store.get("tea");
+    }
+
+    export function demo(): (Option<User>, Option<int>, string, list<Option<float>>, (int, int)) {
+        App.start();
+        App.Users.put(1, User("Ada"));
+
+        spawn {
+            sleep(20);
+            App.Jobs.add("send the mail");
+        }
+        const job = App.Jobs.take();        // waits for it: a `string`
+
+        // Started by hand: the types come from the values, or are written.
+        const prices = Cache.start({"tea": 2.5});
+        const empty = Cache.start<string, float>();
+        empty.put("tea", 1.5);
+        send(empty, (#drop, "tea"));
+
+        const batch = Batch(["a", "bcd"]).map(text -> String.length(text));
+        return (App.Users.get(1), fill(App.Counts), job, [prices.get("tea"), empty.get("tea")], (batch.size(), batch.total()));
+    }
+}
