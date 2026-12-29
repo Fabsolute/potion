@@ -1,0 +1,212 @@
+extern module "Potion.log@" as Lines {
+    unchecked function ready(): void;
+}
+extern module logger {
+    unchecked function log(level: atom, format: string, args: list<string>, meta: map<atom, unknown>): #ok;
+    unchecked function get_process_metadata(): #undefined | map<atom, map<atom, unknown>>;
+    unchecked function update_process_metadata(meta: map<atom, unknown>): #ok;
+    unchecked function set_primary_config(key: atom, value: atom): #ok;
+    unchecked function get_primary_config(): map<atom, atom>;
+    unchecked function remove_handler(id: atom): unknown;
+    unchecked function add_handler(id: atom, kind: atom, config: map<atom, unknown>): #ok | (#error, unknown);
+}
+extern module logger_formatter {
+    unchecked function format as text_of(event: map<atom, unknown>, config: map<atom, unknown>): unknown;
+}
+extern module erlang as Funs {
+    unchecked function make_fun(owner: atom, name: atom, arity: int): unknown;
+}
+extern module maps {
+    unchecked function get as time_of(key: #time, meta: map<atom, unknown>): int;
+    unchecked function get as level_of(key: #level, event: map<atom, unknown>): atom;
+    unchecked function get as meta_of(key: #meta, event: map<atom, unknown>): map<atom, unknown>;
+    unchecked function get as fields_of(key: #fields, meta: map<atom, unknown>, other: map<atom, unknown>): map<atom, unknown>;
+    unchecked function to_list as entries(m: map<unknown, unknown>): list<(unknown, unknown)>;
+    unchecked function to_list as settings(m: map<atom, unknown>): list<(atom, unknown)>;
+    unchecked function from_list(entries: list<(string, unknown)>): map<string, unknown>;
+}
+extern module json {
+    unchecked function encode(value: unknown): unknown;
+}
+extern module io_lib {
+    unchecked function format(format: string, args: list<unknown>): unknown;
+}
+extern module unicode {
+    unchecked function characters_to_binary(text: unknown): string;
+}
+extern module application {
+    unchecked function set_env(app: atom, key: atom, value: unknown, options: list<(atom, bool)>): #ok;
+}
+extern module persistent_term {
+    unchecked function get(key: atom, other: atom): atom;
+    unchecked function put(key: atom, value: atom): #ok;
+}
+
+/// The program's log: a line for each event, with its time, its level and
+/// its fields.
+///
+///     Log.info("order paid", {id: order.id, total: 4.5});
+///     // 2026-12-29T03:34:20.154Z info order paid id=3 total=4.5
+///
+/// The lines go to the standard error, or to a file; the settings are
+/// `level`, `format` and `file` of `logger` (see
+/// [the log](language.md#the-log)).
+module Log {
+    /// What helps to find a fault. Not written unless the level is `#debug`.
+    export function debug(text: string, fields: map<atom, unknown> = {}): void -> write(#debug, text, fields);
+
+    /// What the program did.
+    export function info(text: string, fields: map<atom, unknown> = {}): void -> write(#info, text, fields);
+
+    /// What is wrong, while the program goes on as it should.
+    export function warning(text: string, fields: map<atom, unknown> = {}): void -> write(#warning, text, fields);
+
+    /// What failed.
+    export function error(text: string, fields: map<atom, unknown> = {}): void -> write(#error, text, fields);
+
+    /// Adds `fields` to every later line of this process, those of Erlang's
+    /// `logger` too: `Log.context({request: id})`. A process it starts does
+    /// not have them.
+    export function context(fields: map<atom, unknown>): void {
+        logger.update_process_metadata({fields: {...current(), ...fields}});
+    }
+
+    function write(level: atom, text: string, fields: map<atom, unknown>): void {
+        Lines.ready();
+        logger.log(level, "~ts", [text], {fields: {...current(), ...fields}});
+    }
+
+    function current(): map<atom, unknown> {
+        const meta = logger.get_process_metadata();
+        return meta == #undefined ? {} : Map.get(meta, #fields) ?? {};
+    }
+}
+
+// What stands behind `Log`: the handler of Erlang's `logger`, whose formatter
+// this module is, so that all lines look the same, those of a server that
+// crashed and of Erlang and Elixir libraries too.
+//
+// A Potion program calls `start` as it starts (see `log_call` in src/lib.rs
+// and src/release/potion_env.erl), after its settings and before its
+// dependencies. One that has no `Log` yet, but may get it as it runs (`potion
+// repl`, new code), says `#later`. An Erlang or Elixir program that uses a
+// Potion package does neither: its log stays as it is.
+module "Potion.log@" {
+    type Level = #all | #debug | #info | #notice | #warning | #error | #critical | #alert | #emergency | #none;
+
+    export function ready(): void {
+        if (persistent_term.get(#"Potion.log@", #none) == #later) {
+            start();
+        }
+    }
+
+    export function start(): void {
+        persistent_term.put(#"Potion.log@", #started);
+        const level = Application.get<Level>(#logger, #level) ?? booted();
+        const format = Application.get<#text | #json>(#logger, #format) ?? #text;
+        const file = Application.get<string>(#logger, #file);
+        const handler: map<atom, unknown> = {
+            config: {
+                ...target(file),
+                // By default Erlang drops the lines after 500 in a second,
+                // and those after 200 that wait. (Whoever logs waits for the
+                // handler once 10 do.)
+                burst_limit_enable: false,
+                drop_mode_qlen: 10_000,
+                flush_qlen: 20_000,
+            },
+            formatter: (#"Potion.log@", {format}),
+            filter_default: #log,
+            // Erlang logs each server that starts, as `info`.
+            filters: [(#progress, (Funs.make_fun(#logger_filters, #progress, 2), #stop))],
+        };
+        // Elixir's Logger, which some libraries start, puts a handler of its
+        // own in place of the default one: this one, then.
+        application.set_env(#logger, #default_handler, maps.settings(handler), [(#persistent, true)]);
+        application.set_env(#logger, #level, level, [(#persistent, true)]);
+        logger.set_primary_config(#level, level);
+        logger.remove_handler(#default);
+        if (const (#error, why) = logger.add_handler(#default, #logger_std_h, handler)) {
+            raise match (file) {
+                Ok(path) -> "cannot write to the file ${path} (`file` of `logger`): ${shown(why)}",
+                #none -> shown(why),
+            };
+        }
+    }
+
+    // The level the VM booted with (`kernel`'s `logger_level`); Erlang's own
+    // default, `#notice`, would hide `Log.info`.
+    function booted(): atom {
+        const level = unchecked logger.get_primary_config()[#level];
+        return level == #notice ? #info : level;
+    }
+
+    function target(file: Option<string>): map<atom, unknown> {
+        return match (file) {
+            #none -> {type: #standard_error},
+            // In a release, a path starts at its folder.
+            Ok(path) -> {
+                file: String.to_charlist(Path.absolute(path, Env.get("POTION_ROOT") ?? ".")),
+                max_no_bytes: 10_000_000,
+                max_no_files: 5,
+            },
+        };
+    }
+
+    // `logger` calls it for each line.
+    export function format(event: map<atom, unknown>, config: map<atom, unknown>): string {
+        const meta = maps.meta_of(#meta, event);
+        const time = DateTime(maps.time_of(#time, meta) / 1000).to_string();
+        const level = maps.level_of(#level, event);
+        const text = String.trim(unicode.characters_to_binary(logger_formatter.text_of(event, {template: [#msg], single_line: false})));
+        const fields = List.sort([(name, value) in maps.entries(maps.fields_of(#fields, meta, {})) -> (key(name), plain(value))]);
+        return config == {format: #json}
+            ? json_line([("time", time), ("level", level), ("message", text)], fields)
+            : text_line("${time} ${level} ", text, String.join([(name, value) in fields -> " ${name}=${short(value)}"], ""));
+    }
+
+    // The fields end the first line; the text's other lines are indented, so
+    // that a user's text cannot look like a line of the log.
+    function text_line(start: string, text: string, fields: string): string {
+        return match (String.split(text, "\n")) {
+            [first, ...rest] -> "${start}${first}${fields}\n${String.join([line in rest -> "    ${line}\n"], "")}",
+            [] -> "${start}${fields}\n",
+        };
+    }
+
+    // `own` comes first, for who reads it, and wins over a field of its name.
+    function json_line(own: list<(string, unknown)>, fields: list<(string, unknown)>): string {
+        const taken = [(name, _) in own -> name];
+        const others = [(name, value) in fields if (!List.contains(taken, name)) -> (name, value)];
+        return "{${String.join([(name, value) in [...own, ...others] -> "${encoded(name)}:${encoded(value)}"], ",")}}\n";
+    }
+
+    function encoded(value: unknown): string -> unicode.characters_to_binary(json.encode(value));
+
+    // `green` as it is, `"green tea"` in quotes, a list or a map as JSON.
+    function short(value: unknown): string -> match (value) {
+        text: string -> Regex.matches(text, r"^[^\s\"=]+$") ? text : encoded(text),
+        other -> encoded(other),
+    };
+
+    // `value` as JSON has it. What JSON has no form for (a struct, a tuple, a
+    // pid) is Erlang's text of it.
+    function plain(value: unknown): unknown -> match (value) {
+        text: string -> Bytes.to_string_lossy(String.to_bytes(text)),
+        n: int -> n,
+        x: float -> x,
+        flag: bool -> flag,
+        #null -> #null,
+        a: atom -> Atom.to_string(a),
+        items: list<unknown> -> [item in items -> plain(item)],
+        entries: map<unknown, unknown> -> maps.from_list([(k, v) in maps.entries(entries) -> (key(k), plain(v))]),
+        other -> shown(other),
+    };
+
+    function key(name: unknown): string -> match (name) {
+        text: string -> Bytes.to_string_lossy(String.to_bytes(text)),
+        other -> shown(other),
+    };
+
+    function shown(value: unknown): string -> unicode.characters_to_binary(io_lib.format("~0tp", [value]));
+}

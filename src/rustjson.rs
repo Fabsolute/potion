@@ -200,6 +200,7 @@ fn spec(e: &Expr) -> Result<Spec, String> {
             Spec::Check(Box::new(spec(&items[1])?), checks.clone())
         }
         ("ref", 2) => Spec::Ref(format!("{:?}", items[1].kind), Vec::new(), String::new()),
+        ("as", 3) => return Err("cannot use a struct that implements `JsonValue` in JSON in a pure function yet".into()),
         ("map", 2) => return Err("cannot use a `map` in a pure function yet".into()),
         _ => return bad(),
     })

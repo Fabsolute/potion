@@ -28,6 +28,8 @@ main(Tests, Limit) ->
     %% comes late and could land in the middle of a later test's output.
     logger:add_primary_filter(potion_test_emulator, {fun emulator/2, []}),
     lists:foldl(fun(T, I) -> run(T, I, Limit), I + 1 end, 1, Tests),
+    %% The last lines of the log, too.
+    logger_std_h:filesync(default),
     halt(0).
 
 emulator(#{meta := #{error_logger := #{emulator := true}}}, _) -> stop;

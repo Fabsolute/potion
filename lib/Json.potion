@@ -190,6 +190,8 @@ module Json {
 //   {union, [D]}                          members of different JSON kinds
 //   {check, D, [{Test, Message}]}         a field with checks (`Json.Check`);
 //                                         writing makes none
+//   {as, Module, D}                       a struct that gives its own JSON
+//                                         (`JsonValue`), a value of D
 //   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
 //   {direct, [Module], D | none}          only at the top, for a `T` of
 //                                         `<T: json | Binary>`: structs that
@@ -348,6 +350,16 @@ module "Potion.json@" {
     function one_text(d: unknown): bool {
         return match (d) {
             #int | #int64 | #float | #bool | #string | #date | #datetime | (#atoms, _) -> true,
+            // A struct that gives its own JSON, if that is made from one text.
+            (#rec, _, (#as, _, inner)) -> one_text(inner) || or_string(inner),
+            _ -> false,
+        };
+    }
+
+    // `number | string` and the like, which a text always is one of.
+    function or_string(d: unknown): bool {
+        return match (d) {
+            (#union, ds: list<unknown>) -> lists.member(#string, ds),
             _ -> false,
         };
     }
@@ -387,7 +399,7 @@ module "Potion.json@" {
             (#required, _) -> false,
             (_, #none) -> true,
             (_, Ok(text)) -> is_blank(text) && match (d) {
-                #int | #int64 | #float -> true,
+                #int | #int64 | #float | (#rec, _, _) -> true,
                 _ -> false,
             },
         };
@@ -422,6 +434,10 @@ module "Potion.json@" {
     function from_text(text: string, d: unknown): unknown {
         const trimmed = String.trim(text);
         return match (d) {
+            (#rec, _, (#as, struct_module: atom, inner)) -> match (or_string(inner) ? (#ok, trimmed) : from_text(text, inner)) {
+                (#ok, raw) -> erlang.apply(struct_module, #from_json, [raw]),
+                wrong -> wrong,
+            },
             #string -> (#ok, text),
             #int -> or_wrong(Int.parse(trimmed), "must be a whole number"),
             #int64 -> match (Int.parse(trimmed)) {
@@ -539,6 +555,7 @@ module "Potion.json@" {
             (#union, ds: list<unknown>) -> lists.join(" or ", expecteds(ds, env)),
             (#rec, _, inner) -> expected(inner, env),
             (#check, inner, _) -> expected(inner, env),
+            (#as, _, inner) -> expected(inner, env),
             (#ref, id) -> expected(maps.get(id, env), env),
             _ -> erlang.error(#function_clause),
         };
@@ -594,6 +611,13 @@ module "Potion.json@" {
             (_, (#union, _)) -> read_union(v, looked_up(d, env), env, path),
             (_, (#rec, id, inner)) -> read(v, inner, maps.put(id, inner, env), path),
             (_, (#ref, id)) -> read(v, maps.get(id, env), env, path),
+            (_, (#as, struct_module: atom, inner)) -> match (read(v, inner, env, path)) {
+                (#ok, raw) -> match (erlang.apply(struct_module, #from_json, [raw])) {
+                    (#error, why) -> (#error, path, why, #broken),
+                    made -> made,
+                },
+                wrong -> wrong,
+            },
             (_, (#check, inner, checks: list<unknown>)) -> checked(read(v, inner, env, path), checks, inner, path),
             _ -> fail(v, d, env, path),
         };
@@ -789,6 +813,7 @@ module "Potion.json@" {
             (#list, _) -> [#array],
             (#map, _) -> [#object],
             (#struct, _, _) -> [#object],
+            (#as, _, inner) -> kinds(inner),
             (#tagged, _, _) -> [#object],
             (#option, inner) -> lists.append(kinds(inner), [#null]),
             (#union, ds: list<unknown>) -> all_kinds(ds),
@@ -890,6 +915,7 @@ module "Potion.json@" {
             },
             (_, (#rec, id, inner)) -> write(v, inner, maps.put(id, inner, env)),
             (_, (#ref, id)) -> write(v, maps.get(id, env), env),
+            (_, (#as, struct_module: atom, inner)) -> write(erlang.apply(struct_module, #to_json, [v]), inner, env),
             (_, (#check, inner, _)) -> write(v, inner, env),
             _ -> erlang.error(#function_clause),
         };
@@ -933,6 +959,7 @@ module "Potion.json@" {
             (items: list<unknown>, (#list, _)) -> true,
             (entries: map<unknown, unknown>, (#map, _)) -> true,
             (_, (#struct, struct_module, _)) -> erlang.is_record(v) && records.get_module(v) == struct_module,
+            (_, (#as, struct_module, _)) -> erlang.is_record(v) && records.get_module(v) == struct_module,
             (#none, (#option, _)) -> true,
             ((#ok, _), (#option, _)) -> true,
             (name: atom, (#atoms, pairs: list<unknown>)) -> lists.keymember(name, 2, pairs),

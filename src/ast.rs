@@ -1468,6 +1468,9 @@ pub const ITERABLE: &str = "Core.Iterable";
 /// (lib/Core/SqlValue.potion): `interface SqlValue<Raw> for T`.
 pub const SQL_VALUE: &str = "Core.SqlValue";
 
+/// The lib's interface of the structs that give their own JSON.
+pub const JSON_VALUE: &str = "Core.JsonValue";
+
 /// The lib's interface of a database, which a package's extern server
 /// implements (lib/Core/SqlDatabase.potion), and what its `query` gives
 /// (lib/Core/SqlRows.potion).

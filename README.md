@@ -141,6 +141,7 @@ repository that they were last tested with.
 | [examples/SameNames.potion](examples/SameNames.potion) | functions of one name, told apart by their number of arguments: `factorial(n)` and a private `factorial(n, acc)`, in structs, servers, pure functions and extern blocks |
 | [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> #zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
 | [examples/Dates.potion](examples/Dates.potion) | `Date`, `DateTime` and `Duration`: parsing, adding days and durations, offsets, comparing |
+| [examples/Decimals.potion](examples/Decimals.potion) | `Decimal`: exact numbers for money, `add`, `multiply`, `divide(3, 2)`, `round`, `format(2)`, `compare`; `JsonValue<string>`: a struct that gives its own JSON |
 | [examples/Interfaces.potion](examples/Interfaces.potion) | Interfaces: `interface Shape for T { ... }`, structs that implement them (`struct Circle(...): Shape`), default bodies, `list<Shape>`, `Shape.describe` as a value, `match` on struct types, generic `Bag<Item>` |
 | [examples/Fields.potion](examples/Fields.potion) | `fields<T>()`: an interface that writes a schema, a row and a text from the fields of any struct, and builds the struct back |
 | [examples/Iterables.potion](examples/Iterables.potion) | `Iterable<Item>`: `for`, `[x in page -> v]` and `{x in page -> k: v}` over structs that implement it (`iterate` gives a stream), an endless one with `break`, `xs: Iterable<int>` taking lists, streams and structs, `<T: Iterable<int>>`, a map's pairs |
@@ -174,6 +175,7 @@ repository that they were last tested with.
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
 | [examples/Commands.potion](examples/Commands.potion) | `Command.run`: other programs, their exit status and output, `input`, `dir`, `env`, `timeout`, `CommandError` values |
+| [examples/Logging.potion](examples/Logging.potion) | `Log`: `info`, `warning`, `error` and `debug` lines with fields, `Log.context` for all lines of a process |
 | [examples/MarkdownPages.potion](examples/MarkdownPages.potion) | `Markdown.to_html`: a user's Markdown in a page, with lists, a table and code; HTML and unsafe links in it do nothing |
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |
 | [examples/Updates.potion](examples/Updates.potion) | assigning fields and keys (`user.age += 1`, `order.user.age = 37`, `prices["tea"] = 3`), copies left unchanged, server state |

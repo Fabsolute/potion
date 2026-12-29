@@ -7207,7 +7207,7 @@ mod tests {
     #[test]
     fn types_of_namespace_core() {
         // Their short names work everywhere: go to definition, hover, completion.
-        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows, c: Caller<int>): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
+        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows, c: Caller<int>, j: JsonValue<string>): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
         assert!(diagnostics(src).is_empty(), "{:?}", diagnostics(src));
         let line = src.lines().nth(1).unwrap();
         for word in potion::builtin::core_names().filter(|n| *n != "Field") {

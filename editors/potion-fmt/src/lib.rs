@@ -667,6 +667,29 @@ fn one_line_body(tokens: &[Token], idx: usize) -> bool {
     false
 }
 
+/// Is the `{` at `idx` a block of one statement closed on the same line,
+/// with no `{` in it, and `after` right after it (an arm's
+/// `[] -> { state.free += 1; },`)?
+fn one_line_statement(tokens: &[Token], idx: usize, after: &str) -> bool {
+    let mut depth = 0i32;
+    let mut prev = "";
+    for (i, t) in tokens.iter().enumerate().skip(idx + 1) {
+        if t.newlines_before > 0 || t.kind == Kind::Comment || t.text == "{" {
+            return false;
+        }
+        match t.text.as_str() {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            ";" if depth == 0 && prev == ";" => return false,
+            "}" => return prev == ";" && tokens.get(i + 1).is_some_and(|n| n.text == after && n.kind == Kind::Punct),
+            _ if depth == 0 && prev == ";" => return false,
+            _ => {}
+        }
+        prev = t.text.as_str();
+    }
+    false
+}
+
 /// Like [`one_line_body`], but the arms may be several (`,` between them).
 fn one_line_arms(tokens: &[Token], idx: usize) -> bool {
     for t in &tokens[idx + 1..] {
@@ -1058,11 +1081,20 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         // A function's `match` body (`: atom match { 0 -> :zero, _ -> :other }`)
         // written on one line stays so, with several arms too.
         let fn_match_body = match_open && prev_code.is_some_and(|p| p.text == "match" && p.kind == Kind::Word);
-        let inline_match = match_open && !provide_top && (one_line_body(&tokens, idx) || ((fn_match_body || provide_stmt) && one_line_arms(&tokens, idx)));
-        // `{}`: an empty block stays on one line.
-        let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
         let arrow = prev_code.is_some_and(|p| p.kind == Kind::Punct && matches!(p.text.as_str(), "->" | "=>"));
+        // An arm's block of one statement written on one line stays so:
+        // `[] -> { state.free += 1; },`
+        let arm_block = t == "{"
+            && arrow
+            && !in_map
+            && braces.last() == Some(&Brace::Match)
+            && brackets.is_empty()
+            && !map_after_arrow(&tokens, idx)
+            && one_line_statement(&tokens, idx, ",");
+        let inline_match = arm_block || (match_open && !provide_top && (one_line_body(&tokens, idx) || ((fn_match_body || provide_stmt) && one_line_arms(&tokens, idx))));
+        // `{}`: an empty block stays on one line.
+        let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         let map_open = inline_match
             || t == "{"
             && !match_open
@@ -1475,6 +1507,17 @@ module I {
         let src = "extern module binary {\nfunction match(s:string):atom;\n}\nmodule M {\ntype R=(:ok,int)|:none;\nfunction f((a,b):(int,int)):int|:none {\nlet x=binary.match(\"a\");\nlet y=g(h(x)?)?;\nlet half=match(x%2){\n0->x/2,\n{tea,...rest}->1,\n-9..-1 if y>0->({tea:3}),\n\"a\"+_ -> {\nreturn -1;\n}\n_->f(match (y) {n: int -> n, _ -> 0})\n};\nmatch (x) {\n_ -> 1\n}\nlet [(:ok,n),..._]=xs else {\nreturn -1;\n};\nreturn n;\n}\n}\n";
         let out = format(src).unwrap();
         let want = "extern module binary {\n    function match(s: string): atom;\n}\nmodule M {\n    type R = (#ok, int) | #none;\n    function f((a, b): (int, int)): int | #none {\n        let x = binary.match(\"a\");\n        let y = g(h(x)?)?;\n        let half = match (x % 2) {\n            0 -> x / 2,\n            {tea, ...rest} -> 1,\n            -9..-1 if y > 0 -> ({tea: 3}),\n            \"a\" + _ -> {\n                return -1;\n            }\n            _ -> f(match (y) {\n                n: int -> n,\n                _ -> 0\n            })\n        };\n        match (x) {\n            _ -> 1\n        }\n        let [(#ok, n), ..._] = xs else {\n            return -1;\n        };\n        return n;\n    }\n}\n";
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn one_line_arm_blocks() {
+        // An arm's block of one statement written on one line stays so;
+        // written over lines, or with more statements, it is laid out.
+        let src = "module M {\nfunction f(xs: list<int>): int {\nmatch (xs) {\n[x, ...rest] -> {\nn += x;\nm = rest;\n},\n[] -> {   n+=1;   },\n[_] -> { a(); b(); },\n}\nreturn match (n) {\n0 -> { return 1; },\n_ -> 2,\n};\n}\n}\n";
+        let out = format(src).unwrap();
+        let want = "module M {\n    function f(xs: list<int>): int {\n        match (xs) {\n            [x, ...rest] -> {\n                n += x;\n                m = rest;\n            },\n            [] -> { n += 1; },\n            [_] -> {\n                a();\n                b();\n            },\n        }\n        return match (n) {\n            0 -> { return 1; },\n            _ -> 2,\n        };\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }

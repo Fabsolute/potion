@@ -8,7 +8,7 @@
 %%
 %% Then it sets what the program's `[application] config` function gives
 %% (module 'Potion.Config@', if the program has one), so that the settings are there before the
-%% dependencies start.
+%% dependencies start. And it starts the program's log.
 -module(potion_env).
 -behaviour(application).
 -behaviour(supervisor).
@@ -26,6 +26,7 @@ start(_Type, _Args) ->
             end
     end,
     config(),
+    log(),
     supervisor:start_link(?MODULE, []).
 
 %% The `config` function's settings, as `potion run` sets them.
@@ -43,6 +44,22 @@ config() ->
                 erlang:halt(1)
             end;
         _ -> ok
+    end.
+
+%% The log, if the program uses `Log` (see `log_call` in src/lib.rs).
+log() ->
+    case code:ensure_loaded('Potion.log@') of
+        {module, _} ->
+            try 'Potion.log@':start()
+            catch _:Why ->
+                Text = case Why of
+                           B when is_binary(B) -> B;
+                           _ -> io_lib:format("~tp", [Why])
+                       end,
+                io:format(standard_error, "error: the log did not start: ~ts~n", [Text]),
+                erlang:halt(1)
+            end;
+        _ -> persistent_term:put('Potion.log@', later)
     end.
 
 stop(_State) -> ok.

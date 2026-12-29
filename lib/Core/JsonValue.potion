@@ -1,0 +1,22 @@
+namespace Core;
+
+/// A struct that is written to JSON as another value, not as an object of
+/// its fields: `to_json` gives that value, `Raw` (any type with a JSON
+/// form), and `from_json` reads one back, or says why it cannot.
+///
+///     struct Email(text: string): JsonValue<string> {
+///         export function to_json(e: Email): string -> e.text;
+///         export function from_json(raw: string): Result<Email, string> ->
+///             String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+///     }
+///
+///     Json.encode([Email("ada@example.com")])     // ["ada@example.com"]
+///
+/// The error of `from_json` is that of `Json.decode`, after its place:
+/// `customer.email: not an email: ada`.
+interface JsonValue<Raw> for T {
+    /// The value to write to JSON in its place.
+    function to_json(value: T): Raw;
+    /// A value read from JSON, as the struct, or why it is not one.
+    function from_json(raw: Raw): Result<T, string>;
+}

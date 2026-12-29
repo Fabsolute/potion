@@ -1473,6 +1473,20 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                 span,
             ));
         }
+        if iname == crate::ast::JSON_VALUE {
+            if module.server {
+                return Err(CompileError::new(
+                    format!("a server cannot implement `JsonValue`: JSON holds a value, and `{mine}`'s state is in its process. Give a struct the state to write"),
+                    span,
+                ));
+            }
+            if module.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) if n == crate::ast::JSON_TAGGED)) {
+                return Err(CompileError::new(
+                    format!("`{mine}` cannot be both a `JsonValue`, which gives its whole JSON, and a `Json.Tagged`, an object of its fields: leave one out"),
+                    span,
+                ));
+            }
+        }
         if info.server && !module.server {
             return Err(CompileError::new(format!("`{short}` is an interface `for server`: only a server implements it, and `{mine}` is a {kind}"), span));
         }
@@ -10554,25 +10568,19 @@ impl FnCtx<'_> {
         };
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
         let Some(sig) = iface.and_then(|i| i.get(STRUCT)) else { return Ok(()) };
-        let one = |t: &Type| match t {
-            Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::String | Type::AtomLit(_) | Type::Var(_) => true,
-            Type::Struct(n, _) => n == "Date" || n == "DateTime",
-            Type::Union(ms) => ms.iter().all(|m| matches!(m, Type::AtomLit(_))),
-            _ => false,
-        };
         for f in sig.fields.as_deref().unwrap_or_default() {
             let some = f.ty.members().into_iter().find_map(|m| match m {
                 Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
                 _ => None,
             });
             let fits = match (&f.ty, some) {
-                (Type::List(e), _) => one(e),
-                (_, Some(inner)) => one(&inner),
-                (t, None) => one(t),
+                (Type::List(e), _) => one_text(e),
+                (_, Some(inner)) => one_text(&inner),
+                (t, None) => one_text(t),
             };
             if !fits {
                 return Err(CompileError::new(
-                    format!("`Json.decode_texts` cannot read the field `{}` of `{name}`, a `{}`: a text gives a `string`, a number, a `bool`, a `Date`, a `DateTime` or an atom literal, or an `Option` or a list of one", f.name, f.ty),
+                    format!("`Json.decode_texts` cannot read the field `{}` of `{name}`, a `{}`: a text gives a `string`, a number, a `bool`, a `Date`, a `DateTime`, an atom literal or a struct that is a `JsonValue`, or an `Option` or a list of one", f.name, f.ty),
                     span,
                 ));
             }
@@ -10665,6 +10673,19 @@ impl FnCtx<'_> {
                 if stack.contains(&id) {
                     return Ok(tuple(vec![atom("ref"), text(&id)]));
                 }
+                // A struct that gives its own JSON.
+                if let Some(raw) = json_raw(t) {
+                    if json_endless(t) {
+                        return none(&format!("its `to_json` gives a `{raw}`, whose own JSON is a `{t}` again"));
+                    }
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    stack.push(id.clone());
+                    let inner = self.json_spec(&raw, stack, what, span);
+                    stack.pop();
+                    let inner = inner.map_err(|e| CompileError::new(format!("{} (what the `to_json` of `{short}` gives)", e.message), e.span))?;
+                    let own = tuple(vec![atom("as"), atom(&crate::codegen::struct_atom(name)), inner]);
+                    return Ok(tuple(vec![atom("rec"), text(&id), own]));
+                }
                 stack.push(id.clone());
                 let mut fields = Vec::new();
                 // The tag comes first, under a name that no field has.
@@ -10741,6 +10762,10 @@ impl FnCtx<'_> {
                 if let Some(v) = members.iter().find_map(|m| json_open(m, &mut Vec::new())) {
                     return none(&format!("what `{v}` is decides whether its members look alike in JSON: write an `Option<{v}>`, or a struct with a field of type `{v}`"));
                 }
+                // (Said by its own message, before its kinds are asked for.)
+                if let Some(m) = members.iter().find(|m| json_endless(m)) {
+                    return self.json_spec(m, stack, what, span);
+                }
                 let mut atoms = Vec::new();
                 let mut others = Vec::new();
                 for m in members {
@@ -10750,7 +10775,7 @@ impl FnCtx<'_> {
                     }
                 }
                 // Several structs: their tags tell them apart.
-                let is_object = |m: &Type| matches!(m, Type::Struct(n, _) if n != "Date" && n != "DateTime" && n != "Duration");
+                let is_object = |m: &Type| matches!(m, Type::Struct(n, _) if n != "Date" && n != "DateTime" && n != "Duration") && json_raw(m).is_none();
                 let structs: Vec<Type> = others.iter().filter(|m| is_object(m)).cloned().collect();
                 let mut tagged: Option<(String, Vec<(String, Type)>)> = None;
                 if structs.len() > 1 {
@@ -12004,7 +12029,7 @@ fn json_kinds(t: &Type) -> Vec<&'static str> {
         Type::List(_) => vec!["array"],
         Type::Map(..) => vec!["object"],
         Type::Struct(n, _) if n == "Date" || n == "DateTime" => vec!["string"],
-        Type::Struct(..) => vec!["object"],
+        Type::Struct(..) => json_raw(t).map_or(vec!["object"], |raw| json_kinds(&raw)),
         Type::Rec(n, _) if n == "Json.Json" => vec!["null", "bool", "integer", "float", "string", "array", "object"],
         Type::Rec(..) => json_kinds(&t.unfold()),
         Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => vec!["integer", "float"],
@@ -12056,6 +12081,7 @@ fn json_open(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
             seen.push(t.clone());
             json_open(&t.unfold(), seen)
         }
+        Type::Struct(..) if !json_endless(t) => json_open(&json_raw(t)?, seen),
         _ => None,
     }
 }
@@ -12088,6 +12114,49 @@ fn sql_raw(t: &Type) -> Option<Type> {
         Type::Interface(i, args) if i == crate::ast::SQL_VALUE => args.first().cloned(),
         _ => None,
     }
+}
+
+/// The `Raw` of a struct that implements `JsonValue<Raw>`.
+fn json_raw(t: &Type) -> Option<Type> {
+    match t {
+        Type::Struct(s, args) => implemented(s, args, crate::ast::JSON_VALUE).and_then(|a| a.into_iter().next()),
+        _ => None,
+    }
+}
+
+/// Whether `Json.decode_texts` reads a `t` from one text.
+fn one_text(t: &Type) -> bool {
+    match t {
+        Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::String | Type::AtomLit(_) | Type::Var(_) => true,
+        Type::Struct(n, _) if n == "Date" || n == "DateTime" => true,
+        // A `JsonValue` whose JSON is made from one text, or may be a string.
+        Type::Struct(..) if !json_endless(t) => json_raw(t).is_some_and(|raw| one_text(&raw) || raw.members().contains(&&Type::String)),
+        Type::Union(ms) => ms.iter().all(|m| matches!(m, Type::AtomLit(_))),
+        _ => false,
+    }
+}
+
+/// Whether the JSON of such a struct is a value of its own type again
+/// (`struct A(): JsonValue<A>`), directly or through others: it never ends.
+fn json_endless(t: &Type) -> bool {
+    fn go(t: &Type, on_the_way: &mut Vec<Type>) -> bool {
+        match t {
+            Type::Union(ms) => ms.iter().any(|m| go(m, on_the_way)),
+            Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => go(&ts[1], on_the_way),
+            _ => {
+                let Some(raw) = json_raw(t) else { return false };
+                // (A generic one may grow each time: `JsonValue<A<list<T>>>`.)
+                if on_the_way.contains(t) || on_the_way.len() > 20 {
+                    return true;
+                }
+                on_the_way.push(t.clone());
+                let endless = go(&raw, on_the_way);
+                on_the_way.pop();
+                endless
+            }
+        }
+    }
+    go(t, &mut Vec::new())
 }
 
 /// Whether `t` is the lib's `Json` (each module has its own copy of the

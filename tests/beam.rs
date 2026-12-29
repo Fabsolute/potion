@@ -5343,6 +5343,127 @@ fn lib_markdown() {
     assert_erlang(&dir, &checks);
 }
 
+/// `Log`: its lines, its settings, and that none is lost at the end.
+#[test]
+fn lib_log() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("lib_log");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+    write("potion.toml", "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[application]\nsupervisor = \"App\"\nconfig = \"Settings.all\"\n");
+    let settings = |list: &str| write("src/Settings.potion", &format!("module Settings {{\n    export function all() -> {{logger: [{list}]}};\n}}\n"));
+    write("src/App.potion", "supervisor App {\n    Counter();\n}\n");
+    write("src/Counter.potion", "server Counter(count: int = 0) {\n    export call crash(state: Counter): int {\n        if (state.count == 0) {\n            raise \"broken\";\n        }\n        return state.count;\n    }\n}\n");
+    write("src/Point.potion", "struct Point(x: int, y: int);\n");
+    write(
+        "src/Main.potion",
+        r#"extern module logger {
+    unchecked function notice(format: string, args: list<unknown>): #ok;
+}
+
+module Main {
+    export function lines(): void {
+        const none: Option<int> = #none;
+        Log.debug("hidden");
+        Log.info("çay\n2026 fake", {id: 3, name: "green tea", eq: "a=b", empty: "", kind: #big, gift: true, none, time: 1.5, tags: ["a", "ç"], more: {b: [1]}, at: Point(1, 2)});
+        Log.context({request: "a1"});
+        Log.context({user: 7});
+        Log.warning("low", {user: 8});
+        Log.error("bad");
+        logger.notice("from ~p", [#erlang]);
+    }
+
+    export function crash(): void {
+        spawn { App.Counter.crash(); };
+        sleep(300);
+    }
+
+    export function many(): void {
+        for (const i in 1..5000) {
+            Log.info("n", {i});
+        }
+    }
+}
+"#,
+    );
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // The lines without their times.
+    let untimed = |text: &str| {
+        text.lines()
+            .map(|l| match l.split_once("Z ") {
+                Some((time, rest)) if time.len() == 23 && time.starts_with("20") => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    settings("level: #info");
+    let (ok, out, err) = potion(&["run", "Main", "lines"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "ok");
+    assert_eq!(
+        untimed(&err),
+        "info çay at=\"#'Potion.Point':'Point'{x = 1,y = 2}\" empty=\"\" eq=\"a=b\" gift=true id=3 kind=big more={\"b\":[1]} name=\"green tea\" none=none tags=[\"a\",\"ç\"] time=1.5\n    2026 fake\n\
+         warning low request=a1 user=8\nerror bad request=a1 user=7\nnotice from erlang request=a1 user=7"
+    );
+    // A server's crash is a line of the log; its start is none.
+    let (_, _, err) = potion(&["run", "Main", "crash"]);
+    assert!(untimed(&err).starts_with("error ** Generic server 'Potion.App.Counter' terminating"), "{err}");
+    assert!(!err.contains("FORMATTER CRASH") && !err.contains("progress"), "{err}");
+    // None is lost, however fast they come and however soon the program ends.
+    let (_, _, err) = potion(&["run", "Main", "many"]);
+    assert_eq!(err.lines().filter(|l| l.contains(" info n i=")).count(), 5000);
+
+    settings("level: #debug, format: #json");
+    let (_, _, err) = potion(&["run", "Main", "lines"]);
+    let lines: Vec<serde_json::Value> = err.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+    let text = |i: usize, k: &str| lines[i][k].to_string();
+    assert!(err.starts_with("{\"time\":\"20"), "{err}");
+    assert_eq!((lines.len(), text(0, "level"), text(0, "message")), (5, "\"debug\"".into(), "\"hidden\"".into()), "{err}");
+    assert_eq!((text(1, "message"), text(1, "tags"), text(1, "more")), ("\"çay\\n2026 fake\"".into(), "[\"a\",\"ç\"]".into(), "{\"b\":[1]}".into()));
+    assert!(text(1, "time").starts_with("\"20"), "{err}");
+    assert_eq!((text(3, "request"), text(3, "user")), ("\"a1\"".into(), "7".into()));
+
+    // A file, in a folder that is made.
+    settings("file: \"log/shop.log\"");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(ok && err.is_empty(), "{err}");
+    let (_, _, _) = potion(&["run", "Main", "lines"]);
+    let file = std::fs::read_to_string(root.join("log/shop.log")).unwrap();
+    assert_eq!(file.matches("warning low request=a1 user=8").count(), 2, "{file}");
+    // In a release its path starts at the release's folder.
+    let (ok, _, err) = potion(&["release"]);
+    assert!(ok, "{err}");
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/shop-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    let o = Command::new(pkg.join("bin/shop")).args(["run", "Main", "lines"]).current_dir(std::env::temp_dir()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read_to_string(pkg.join("log/shop.log")).unwrap().contains(" error bad request=a1 user=7\n"));
+
+    // What cannot be: said at the start.
+    settings("file: \"potion.toml/shop.log\"");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(!ok && err.contains("error: the log did not start: cannot write to the file potion.toml/shop.log (`file` of `logger`)"), "{err}");
+    settings("level: #loud");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(!ok && err.contains("error: the log did not start: the setting `level` of `logger`"), "{err}");
+
+    // Without a project; at the prompt, where `Log` comes later.
+    write("One.potion", "module One {\n    export function f(): void {\n        Log.info(\"one\");\n    }\n}\n");
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "One.potion", "f"]).current_dir(&root).output().unwrap();
+    assert_eq!(untimed(&String::from_utf8_lossy(&o.stderr)), "info one");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn lib_command() {
     let src = r#"
@@ -9105,6 +9226,29 @@ fn topics() {
              [receive {'DOWN', R, _, _, normal} -> ok end || {_, R} <- Ws], \
              [true = lists:member({K, P}, ets:tab2list(T2)) =< lists:member({P, K}, ets:tab2list('Potion.Two.Topic@pids')) || K <- [1, 2, 3], P <- M2], \
              [exit(P, kill) || P <- M2], timer:sleep(50), true = is_pid(Me2), {0, 0} =:= {ets:info(T2, size), ets:info('Potion.Two.Topic@pids', size)} end",
+            // A process that joins itself is linked to the topic: it leaves
+            // when it ends, however it ends, and ends when the topic does;
+            // `leave` of its last key takes the link away.
+            "begin T3 = 'Potion.Two.Topic', Me3 = self(), O3 = whereis(T3), \
+             Own = spawn(fun F() -> receive {join, K} -> 'Potion.topic@':join(T3, K, self()); {leave, K} -> 'Potion.topic@':leave(T3, K, self()); \
+                                            {stop, Why} -> exit(Why) end, Me3 ! done, F() end), \
+             Do = fun(M) -> Own ! M, receive done -> ok after 1000 -> error(M) end end, Links = fun() -> _ = sys:get_state(O3), {links, L3} = process_info(Own, links), L3 end, \
+             Do({join, 1}), Do({join, 2}), [O3] = Links(), Do({leave, 1}), [O3] = Links(), Do({leave, 2}), [] = Links(), \
+             Do({join, 1}), [Own] = 'Potion.topic@':members(T3, 1), Own ! {stop, normal}, timer:sleep(50), [] = 'Potion.topic@':members(T3, 1), \
+             P3 = spawn(fun() -> 'Potion.topic@':join(T3, 1, self()), Me3 ! done, receive stop -> ok end end), receive done -> ok end, \
+             R3 = monitor(process, P3), exit(O3, kill), receive {'DOWN', R3, _, _, _} -> ok after 1000 -> error(member_alive) end, \
+             (fun W3(N) when N > 0 -> case whereis(T3) of O4 when is_pid(O4), O4 =/= O3 -> true; _ -> timer:sleep(10), W3(N - 1) end end)(300) end",
+            // Members that join and leave themselves while others do it for
+            // them: each row has its link in the end.
+            "begin T5 = 'Potion.Two.Topic', timer:sleep(50), O5 = whereis(T5), Me5 = self(), \
+             Act = fun(P) -> K = rand:uniform(2), case rand:uniform(2) of 1 -> 'Potion.topic@':join(T5, K, P); 2 -> 'Potion.topic@':leave(T5, K, P) end end, \
+             lists:foreach(fun(_) -> \
+                 M5 = [spawn(fun() -> [Act(self()) || _ <- lists:seq(1, 200)], Me5 ! {done, self()}, receive stop -> ok end end) || _ <- [1, 2, 3]], \
+                 W5 = [spawn_monitor(fun() -> [Act(lists:nth(rand:uniform(3), M5)) || _ <- lists:seq(1, 200)] end) || _ <- [1, 2]], \
+                 [receive {done, P} -> ok end || P <- M5], [receive {'DOWN', R, _, _, normal} -> ok end || {_, R} <- W5], _ = sys:get_state(O5), \
+                 [true = lists:member(O5, element(2, process_info(P, links))) || P <- M5, ets:member('Potion.Two.Topic@pids', P)], \
+                 [exit(P, kill) || P <- M5] end, lists:seq(1, 100)), \
+             timer:sleep(50), {0, 0} =:= {ets:info(T5, size), ets:info('Potion.Two.Topic@pids', size)} end",
             // A topic that is not running: no members, `publish` does nothing,
             // `join` raises.
             "begin [] = 'Potion.topic@':members('Potion.Nope', 1), ok = 'Potion.topic@':publish('Potion.Nope', 1, x), \
@@ -12591,6 +12735,115 @@ fn defer_cleanup() {
         w,
         [("this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after".to_string(), 3)]
     );
+}
+
+/// `Decimal`, and `JsonValue`, which gives a struct its own JSON.
+#[test]
+fn decimals_and_json_values() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("decimals");
+    let src = r##"struct Even(n: int): JsonValue<int> {
+    export function to_json(e: Even): int -> e.n;
+    export function from_json(raw: int): Result<Even, string> -> raw % 2 == 0 ? Ok(Even(raw)) : Error("must be even");
+}
+struct Tree(name: string, below: list<Tree>): JsonValue<list<string | list<Tree>>> {
+    export function to_json(t: Tree): list<string | list<Tree>> -> [t.name, t.below];
+    export function from_json(raw: list<string | list<Tree>>): Result<Tree, string> -> match (raw) {
+        [(name: string), (below: list<Tree>)] -> Ok(Tree(name, below)),
+        _ -> Error("not a tree"),
+    };
+}
+struct Form(price: Decimal, even: Even = Even(8), was: Option<Decimal>, all: list<Even>);
+module M {
+    function s(d: Decimal): string -> d.to_string();
+    function d(text: string): Decimal -> Decimal.of(text);
+    export function parsed(): list<Option<string>> ->
+        [t in ["12.50", "-0.0", "+3", "1.5e3", "15e-4", "007", "", ".5", "5.", "1,5", " 1", "1\n", "NaN", "1e99999"] -> Option.map(Decimal.parse(t), s)];
+    export function sums(): list<string> -> [
+        s(d("0.1").add(d("0.2"))), s(d("1.5").add(2)), s(d("1").subtract(d("0.01"))), s(d("-1.5").multiply(d("0.4"))), s(d("99999999999999999999.99").add(d("0.01"))),
+        s(d("10").divide(3, 2)), s(d("-10").divide(6, 2)), s(d("10").divide(d("-0.4"), 0)), s(d("1").divide(8, 2)), s(d("0").divide(5, 3)),
+        s(d("2.5").round()), s(d("-2.5").round()), s(d("2.344").round(2)), s(d("1250").round(-2)), s(d("7").round(3)), s(d("5").negate()), s(Decimal.sum([])),
+    ];
+    export function formats(): list<string> -> [
+        d("12.5").format(2), d("0").format(2), d("-0.05").format(2), d("-0.004").format(2), d("1999.995").format(2), d("3.7").format(0), d("0.001").to_string(),
+    ];
+    export function orders(): list<atom> -> [d("1.10").compare(d("1.1")), d("9.9").compare(10), d("-1").compare(d("-1.01"))];
+    export function same(): bool -> {[d("1.0")]: 1} == {[d("1")]: 1} && d("100") == Decimal(100, 0) && d("1e2") == d("100");
+    export function by_zero(): Decimal -> d("1").divide(0, 2);
+    export function wrong(): Decimal -> d("one");
+    export function negative(): string -> d("1").format(-1);
+    export function read(text: string): Result<Decimal, string> -> Json.decode<Decimal>(text);
+    export function form(text: string): Result<string, string> -> Result.map(Json.decode<Form>(text), f -> Json.encode(f));
+    export function either(text: string): Result<list<Even | string>, string> -> Json.decode<list<Even | string>>(text);
+    export function written(xs: list<Even | string>): string -> Json.encode(xs);
+    export function tree(text: string): Result<string, string> -> Result.map(Json.decode<Tree>(text), t -> "${t.name} ${List.length(t.below)} ${Json.encode(t)}");
+    export function generic<T: json>(x: T): Result<T, string> -> Json.decode<T>(Json.encode(x));
+    export function any(): Result<Option<Decimal>, string> -> generic<Option<Decimal>>(Ok(d("1.5")));
+    export function texts(fields: map<string, list<string>>): Result<string, map<string, string>> -> Result.map(Json.decode_texts<Form>(fields), f -> Json.encode(f));
+}
+"##;
+    let outs = build_bodies(&[("Decimals.potion", &read_example("Decimals.potion")), ("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let ok = |t: &str| format!("{{ok, <<\"{t}\">>}}");
+    let texts = |ts: &[&str]| ts.iter().map(|t| format!("<<\"{t}\">>")).collect::<Vec<_>>().join(", ");
+    assert_erlang(
+        &dir,
+        &[
+            "element(1, 'Potion.Decimals':demo()) =:= true",
+            "element(3, 'Potion.Decimals':demo()) =:= [{ok, <<\"ada@example.com: 67.75\">>}, {error, <<\"customer: not an email: ada\">>}, \
+             {error, <<\"lines[0].price: \\\"1,5\\\" is not a decimal number\">>}]",
+            "element(4, 'Potion.Decimals':demo()) =:= [<<\"3.34\">>, <<\"3.33\">>, <<\"3.33\">>]",
+            &format!(
+                "'Potion.M':parsed() =:= [{}, none, none, none, none, none, none, none, none]",
+                ["12.5", "0", "3", "1500", "0.0015", "7"].map(ok).join(", ")
+            ),
+            &format!(
+                "'Potion.M':sums() =:= [{}]",
+                texts(&["0.3", "3.5", "0.99", "-0.6", "100000000000000000000", "3.33", "-1.67", "-25", "0.13", "0", "3", "-3", "2.34", "1300", "7", "-5", "0"])
+            ),
+            &format!("'Potion.M':formats() =:= [{}]", texts(&["12.50", "0.00", "-0.05", "0.00", "2000.00", "4", "0.001"])),
+            "'Potion.M':orders() =:= [equal, less, greater]",
+            "'Potion.M':same()",
+            "try 'Potion.M':by_zero() catch error:badarith -> true end",
+            "try 'Potion.M':wrong() catch _:_ -> true end",
+            "try 'Potion.M':negative() catch _:_ -> true end",
+            "[catch 'Potion.M':read(T) || T <- [<<\"19.90\">>, <<\"3\">>, <<\"\\\"19.90\\\"\">>]] =:= \
+             [{ok, 'Potion.Decimal':'of'(<<\"19.9\">>)}, {ok, 'Potion.Decimal':'of'(3)}, {ok, 'Potion.Decimal':'of'(<<\"19.9\">>)}]",
+            "'Potion.M':read(<<\"true\">>) =:= {error, <<\"expected float or int or string, found bool\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1.50,\\\"was\\\":\\\"2\\\",\\\"all\\\":[2,4]}\">>) =:= \
+             {ok, <<\"{\\\"price\\\":\\\"1.5\\\",\\\"even\\\":8,\\\"was\\\":\\\"2\\\",\\\"all\\\":[2,4]}\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1,\\\"all\\\":[2,3]}\">>) =:= {error, <<\"all[1]: must be even\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1,\\\"all\\\":[\\\"a\\\"]}\">>) =:= {error, <<\"all[0]: expected int, found string\">>}",
+            "begin {ok, Xs} = 'Potion.M':either(<<\"[2,\\\"a\\\"]\">>), 'Potion.M':written(Xs) =:= <<\"[2,\\\"a\\\"]\">> end",
+            "'Potion.M':tree(<<\"[\\\"a\\\",[[\\\"b\\\",[]]]]\">>) =:= {ok, <<\"a 1 [\\\"a\\\",[[\\\"b\\\",[]]]]\">>}",
+            "'Potion.M':any() =:= {ok, {ok, 'Potion.Decimal':'of'(<<\"1.5\">>)}}",
+            "'Potion.M':texts(#{<<\"price\">> => [<<\" 1.50 \">>], <<\"even\">> => [<<\"\">>], <<\"all\">> => [<<\"2\">>, <<\"4\">>]}) =:= \
+             {ok, <<\"{\\\"price\\\":\\\"1.5\\\",\\\"even\\\":8,\\\"was\\\":null,\\\"all\\\":[2,4]}\">>}",
+            "'Potion.M':texts(#{<<\"price\">> => [<<\"1,5\">>], <<\"even\">> => [<<\"3\">>], <<\"all\">> => [<<\"x\">>]}) =:= \
+             {error, #{<<\"price\">> => <<\"\\\"1,5\\\" is not a decimal number\">>, <<\"even\">> => <<\"must be even\">>, <<\"all\">> => <<\"must be a whole number\">>}}",
+        ],
+    );
+    let own = |raw: &str| format!("{{ export function to_json(a: A): {raw} -> raise \"\"; export function from_json(raw: {raw}): Result<A, string> -> raise \"\"; }}");
+    let use_a = "module Q { export function f(t: string): Result<A, string> -> Json.decode<A>(t); }";
+    for (src, want) in [
+        (format!("struct A(n: int): JsonValue<A> {}\n{use_a}", own("A")), "its `to_json` gives a `A`, whose own JSON is a `A` again"),
+        (format!("struct A(n: int): JsonValue<int | A> {}\n{use_a}", own("int | A")), "whose own JSON is a `A` again"),
+        (format!("struct A(n: int): JsonValue<bytes> {}\n{use_a}", own("bytes")), "(what the `to_json` of `A` gives)"),
+        (format!("struct A(n: int): Json.Tagged<#a>, JsonValue<int> {}\n{use_a}", own("int")), "cannot be both a `JsonValue`"),
+        ("server A(n: int): JsonValue<int> { }".to_string(), "a server cannot implement `JsonValue`"),
+        (format!("struct A(n: int): JsonValue<int> {}\nmodule Q {{ export function f(t: string): Result<A | int, string> -> Json.decode<A | int>(t); }}", own("int")), "look alike in JSON (both whole numbers)"),
+        (format!("struct A(n: int): JsonValue<int | #null> {}\nmodule Q {{ export function f(t: string): Result<Option<A>, string> -> Json.decode<Option<A>>(t); }}", own("int | #null")), "`null` would mean two things"),
+        ("module Q { pure function f(t: string): Result<Decimal, string> -> Json.decode<Decimal>(t); }".to_string(), "pure function"),
+    ] {
+        let e = potion::check_file(Path::new("Q.potion"), &src, &[]).map(|_| ()).expect_err(&src);
+        assert!(e.message.contains(want), "{src}\n{}", e.message);
+    }
+    // A program's own `JsonValue` and `Decimal` come first, and the lib's keep working.
+    let mine = "interface JsonValue for T { function go(x: T): int; }\nstruct Decimal(n: int): JsonValue { export function go(d: Decimal): int -> d.n; }\nmodule Q { export function f(): int -> Decimal(3).go(); }";
+    potion::check_file(Path::new("Q.potion"), mine, &[]).unwrap();
 }
 
 #[test]

@@ -3602,18 +3602,31 @@ pub fn load_app(name: &str) -> String {
     )
 }
 
-/// The Erlang code that sets what the program's `[application] config` function
-/// gives, if it has one, before anything starts (`potion run`, `start`,
-/// `test`, `repl`): it stops the VM with a message when the function fails.
+/// The Erlang code that runs before anything starts (`potion run`, `start`,
+/// `test`, `repl`): it sets what the program's `[application] config` function
+/// gives, if it has one, and starts the log. It stops the VM with a message
+/// when one of them fails. (A release does it in release/potion_env.erl.)
 pub fn config_call(outputs: &[CompileOutput]) -> String {
+    let log = log_call();
     if !outputs.iter().any(|o| o.module == config::MODULE) {
-        return String::new();
+        return log;
     }
     format!(
-        "try {}:apply() catch _:ConfigWhy -> io:format(standard_error, \"error: the settings (`config` in potion.toml) failed: ~ts~n\",          [case ConfigWhy of {{missing_env, ConfigName}} -> [\"the environment variable \", ConfigName, \" is not set\"]; ConfigText when is_binary(ConfigText) -> ConfigText; _ -> io_lib:format(\"~tp\", [ConfigWhy]) end]), halt(1) end, ",
+        "try {}:apply() catch _:ConfigWhy -> io:format(standard_error, \"error: the settings (`config` in potion.toml) failed: ~ts~n\",          [case ConfigWhy of {{missing_env, ConfigName}} -> [\"the environment variable \", ConfigName, \" is not set\"]; ConfigText when is_binary(ConfigText) -> ConfigText; _ -> io_lib:format(\"~tp\", [ConfigWhy]) end]), halt(1) end, {log}",
         codegen::atom(&codegen::beam_module(config::MODULE))
     )
 }
+
+/// Starts the program's log if it uses `Log` (`module "Potion.log@"` in
+/// lib/Log.potion). A program that gets `Log` as it runs, at the prompt or in
+/// new code, starts it with its first line.
+fn log_call() -> String {
+    "case code:ensure_loaded('Potion.log@') of {module, _} -> try 'Potion.log@':start() catch _:LogWhy -> io:format(standard_error, \"error: the log did not start: ~ts~n\", [case LogWhy of LogText when is_binary(LogText) -> LogText; _ -> io_lib:format(\"~tp\", [LogWhy]) end]), halt(1) end; _ -> persistent_term:put('Potion.log@', later) end, ".into()
+}
+
+/// Waits until the lines the program logged are written, before `halt()`,
+/// which would lose the last ones.
+pub const LOG_WRITTEN: &str = "logger_std_h:filesync(default), ";
 
 /// The program's `[application] config` function as its tokens, without
 /// places: whether it changed, apart from the code around it.

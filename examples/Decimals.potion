@@ -1,0 +1,51 @@
+// Exact decimal numbers, `Decimal`, for money: adding, multiplying, dividing
+// with rounding, comparing, and as a string in JSON. An `Email` is a struct
+// that gives its own JSON too, with `JsonValue<string>`.
+// Run: potion run examples/Decimals.potion demo
+
+struct Email(text: string): JsonValue<string> {
+    export function to_json(e: Email): string -> e.text;
+    export function from_json(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+struct Line(name: string, price: Decimal, quantity: int = 1);
+
+struct Order(customer: Email, lines: list<Line>, discount: Option<Decimal>);
+
+module Decimals {
+    // The lines, less the discount, with a tax of 25%.
+    export function total(order: Order): Decimal {
+        const lines = Decimal.sum([l in order.lines -> l.price.multiply(l.quantity)]);
+        const net = lines.subtract(order.discount ?? Decimal.of(0));
+        return net.add(net.multiply(Decimal.of("0.25"))).round(2);
+    }
+
+    export function receipt(text: string): Result<string, string> {
+        const order = Json.decode<Order>(text)?;
+        return Ok("${order.customer.text}: ${total(order).format(2)}");
+    }
+
+    // What each of `people` pays; the first ones pay a cent more if it does
+    // not come out even.
+    export function split(amount: Decimal, people: int): list<string> {
+        const cents = amount.multiply(100).round().units;
+        return [i in Stream.range(1, people) ->
+            Decimal.of(cents / people + (i <= cents % people ? 1 : 0)).divide(100, 2).format(2)];
+    }
+
+    export function demo(): (bool, string, list<Result<string, string>>, list<string>, string, #less | #equal | #greater) {
+        return (
+            Decimal.of("0.1").add(Decimal.of("0.2")) == Decimal.of("0.30"),
+            Json.encode(Order(Email("ada@example.com"), [Line("tea", Decimal.of("4.50"), 2)], #none)),
+            [
+                receipt("{\"customer\": \"ada@example.com\", \"lines\": [{\"name\": \"tea\", \"price\": \"19.90\", \"quantity\": 3}], \"discount\": 5.5}"),
+                receipt("{\"customer\": \"ada\", \"lines\": []}"),
+                receipt("{\"customer\": \"ada@example.com\", \"lines\": [{\"name\": \"tea\", \"price\": \"1,5\"}]}"),
+            ],
+            split(Decimal.of(10), 3),
+            Decimal.of(2).divide(3, 4).to_string(),
+            Decimal.of("9.99").compare(10),
+        );
+    }
+}

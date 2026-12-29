@@ -443,7 +443,7 @@ case "${{1:-}}" in
             if [ -z "$args" ]; then args="$a"; else args="$args, $a"; fi
         done
         exec "$BINDIR/erlexec" -boot "$boot" ${{config:+-config "$config"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
-            -eval "$start io:format(\"~tp~n\", ['Potion.$module':'$function'($args)]), halt()."
+            -eval "$start io:format(\"~tp~n\", ['Potion.$module':'$function'($args)]), logger_std_h:filesync(default), halt()."
         ;;
     migrate)
         # The application's dependencies, not the application: only its
