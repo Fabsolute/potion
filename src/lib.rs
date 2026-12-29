@@ -642,6 +642,7 @@ fn json_constants(units: &mut [Unit], whole: &Whole) -> Result<(), FileError> {
             let e = u.module.consts[wanted[0].1].embed.as_ref().expect("wanted");
             let message = match why {
                 Failed::NoErlang => format!("`{}` is read by Erlang while compiling, and `erl` could not be started: install Erlang/OTP", e.path),
+                Failed::Ended => format!("`{}` could not be read: Erlang ended before it gave the value (is there enough memory?)", e.path),
                 Failed::Broken(why) => format!("`{}` could not be read (this is a Potion compiler bug): {why}", e.path),
             };
             return Err(u.err(CompileError::new(message, e.span)));
@@ -781,9 +782,13 @@ fn validated(
             }
             return Ok(());
         }
-        Err(Failed::Broken(why)) => {
+        Err(why) => {
             let (module, annotation, span) = &asked[0];
-            let message = format!("{} could not be run (this is a Potion compiler bug): {why}", who(&asks[0], annotation));
+            let why = match why {
+                Failed::Broken(why) => format!("(this is a Potion compiler bug): {why}"),
+                _ => "because Erlang ended before it answered (is there enough memory?)".into(),
+            };
+            let message = format!("{} could not be run {why}", who(&asks[0], annotation));
             return Err((place(module).unwrap_or(0), CompileError::new(message, *span)));
         }
     };

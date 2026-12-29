@@ -65,8 +65,10 @@ impl Term {
 pub enum Failed {
     /// `erl` cannot be started.
     NoErlang,
-    /// The code did not compile, or the process ended.
+    /// The code did not compile.
     Broken(String),
+    /// The process ended before it answered (the system has no more memory).
+    Ended,
 }
 
 /// Loads `modules` (abstract format) and calls the functions without
@@ -256,7 +258,7 @@ impl Process {
         let mut answers = Vec::new();
         while answers.len() < calls {
             // (The process limits each call itself; compiling takes a while.)
-            let line = self.answers.recv_timeout(LIMIT + Duration::from_secs(60)).map_err(|_| Failed::Broken("Erlang gave no answer".into()))?;
+            let line = self.answers.recv_timeout(LIMIT + Duration::from_secs(60)).map_err(|_| Failed::Ended)?;
             let (kind, rest) = line.split_once(' ').unwrap_or((&line, ""));
             answers.push(match kind {
                 "value" => Answer::Value(read(&mut rest.split_ascii_whitespace()).ok_or_else(|| Failed::Broken("an answer that is no value".into()))?),

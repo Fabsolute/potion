@@ -7813,7 +7813,7 @@ module Main {
         ("module M { @annotation<Field> function f(n: string): string -> n; }".to_string(), "a function with annotations is exported"),
         ("module M { @Web.get<int>(\"/\") export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "`@Web.get` takes no type arguments"),
         ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `Template`, found `int`"),
-        ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "expected a function after its annotations"),
+        ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "`@deprecated` does not go on a constant"),
     ] {
         let message = compile_error(&[("Web.potion", web), ("M.potion", &src)], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
