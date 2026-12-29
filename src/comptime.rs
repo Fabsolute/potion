@@ -551,7 +551,7 @@ impl Reader {
             _ => typed(ExprKind::Atom("undefined".into()), span, Some(Type::Void)),
         };
         let fields = vec![("value".into(), self.given(&row[1])?), ("name".into(), row[2].clone()), ("call".into(), call)];
-        Ok(typed(ExprKind::StructLit("Annotated".into(), fields), span, ty))
+        Ok(typed(ExprKind::StructLit(crate::builtin::ANNOTATED.into(), fields), span, ty))
     }
 
     /// What an annotation gives: `Route("GET", "/orders")` for

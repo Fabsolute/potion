@@ -15,10 +15,10 @@ use crate::ast::{Module, TypeDecl};
 /// The lib files: their names in `lib/` and their text, built into the binary.
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
-    ("Field.potion", include_str!("../lib/Field.potion")),
+    ("Core/Field.potion", include_str!("../lib/Core/Field.potion")),
     ("Core/Param.potion", include_str!("../lib/Core/Param.potion")),
     ("Core/Template.potion", include_str!("../lib/Core/Template.potion")),
-    ("Annotated.potion", include_str!("../lib/Annotated.potion")),
+    ("Core/Annotated.potion", include_str!("../lib/Core/Annotated.potion")),
     ("Date.potion", include_str!("../lib/Date.potion")),
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
@@ -34,7 +34,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Html.potion", include_str!("../lib/Html.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
     ("IO.potion", include_str!("../lib/IO.potion")),
-    ("Iterable.potion", include_str!("../lib/Iterable.potion")),
+    ("Core/Iterable.potion", include_str!("../lib/Core/Iterable.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
     ("Json/Key.potion", include_str!("../lib/Json/Key.potion")),
     ("Keyword.potion", include_str!("../lib/Keyword.potion")),
@@ -49,9 +49,9 @@ pub const FILES: &[(&str, &str)] = &[
     ("Html/Renderable.potion", include_str!("../lib/Html/Renderable.potion")),
     ("Result.potion", include_str!("../lib/Result.potion")),
     ("Sql.potion", include_str!("../lib/Sql.potion")),
-    ("SqlValue.potion", include_str!("../lib/SqlValue.potion")),
-    ("SqlDatabase.potion", include_str!("../lib/SqlDatabase.potion")),
-    ("SqlRows.potion", include_str!("../lib/SqlRows.potion")),
+    ("Core/SqlValue.potion", include_str!("../lib/Core/SqlValue.potion")),
+    ("Core/SqlDatabase.potion", include_str!("../lib/Core/SqlDatabase.potion")),
+    ("Core/SqlRows.potion", include_str!("../lib/Core/SqlRows.potion")),
     ("Unknown.potion", include_str!("../lib/Unknown.potion")),
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
@@ -59,12 +59,49 @@ pub const FILES: &[(&str, &str)] = &[
     ("Task.potion", include_str!("../lib/Task.potion")),
 ];
 
-/// `Param` and `Template`, by their full names. They are in namespace
-/// `Core`, and their short names are found from everywhere, after all others
-/// (see [`crate::resolve::candidates_in`]): so a program may have a `struct
-/// Template` of its own next to a package whose annotations take the lib's.
+/// The structs and interfaces that mean something to the compiler, by their
+/// full names. They are in namespace `Core` (the folder lib/Core), and their
+/// short names are found from everywhere, after all others (see [`in_core`]):
+/// so a program may have a `struct Template` of its own next to a package
+/// whose annotations take the lib's. The interfaces are in [`crate::ast`]
+/// (`ITERABLE`, `SQL_VALUE`, ...).
+pub const ANNOTATED: &str = "Core.Annotated";
+pub const FIELD: &str = "Core.Field";
 pub const PARAM: &str = "Core.Param";
 pub const TEMPLATE: &str = "Core.Template";
+
+/// The short names of what is in namespace `Core`: `Field`, `Iterable`, ...
+pub fn core_names() -> impl Iterator<Item = &'static str> {
+    FILES.iter().filter_map(|(file, _)| file.strip_prefix("Core/")?.strip_suffix(".potion"))
+}
+
+/// `Core.Field` for `Field`: the full name of what namespace `Core` has.
+pub fn in_core(name: &str) -> Option<String> {
+    core_names().any(|n| n == name).then(|| format!("Core.{name}"))
+}
+
+/// `Field` for `Core.Field`: a name as programs write it.
+pub fn short(name: &str) -> &str {
+    name.strip_prefix("Core.").filter(|s| core_names().any(|n| n == *s)).unwrap_or(name)
+}
+
+/// `text` with the short names of what is in namespace `Core`:
+/// "`list<Iterable<int>>`" for "`list<Core.Iterable<int>>`".
+pub fn short_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("Core.") {
+        let (before, name) = (&rest[..at], &rest[at + "Core.".len()..]);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let end = name.find(|c| !word(c)).unwrap_or(name.len());
+        out.push_str(before);
+        if before.ends_with(|c| word(c) || c == '.') || !core_names().any(|n| n == &name[..end]) {
+            out.push_str("Core.");
+        }
+        rest = name;
+    }
+    out + rest
+}
 
 /// `Json.Key`: what an annotation gives that names a field's JSON key.
 pub const JSON_KEY: &str = "Json.Key";
@@ -260,7 +297,7 @@ mod tests {
             format!("{}<{}>({}): {}{receives}", f.name, f.type_params.join(", "), params.join(", "), f.ret)
         };
         // What a field of `fields<T>()` has (see `crate::fields`).
-        let field = super::modules().iter().find(|m| m.name == "Field").unwrap();
+        let field = super::modules().iter().find(|m| m.name == super::FIELD).unwrap();
         assert!(field.native);
         let native: Vec<&str> = field.fields.iter().flatten().map(|f| f.name.as_str()).chain(field.natives.iter().map(|f| f.name.as_str())).collect();
         assert_eq!(native, ["name", "type", "of"]);

@@ -1,5 +1,5 @@
 // Iterable: `for` over values of your own structs. A struct implements
-// `Iterable<Item>` (lib/Iterable.potion) with an `iterate` that gives its
+// `Iterable<Item>` (lib/Core/Iterable.potion) with an `iterate` that gives its
 // elements as a stream; lists, maps and streams implement it too, so one
 // `xs: Iterable<int>` takes all of them.
 // Run: potion run examples/Iterables.potion demo

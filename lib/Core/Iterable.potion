@@ -1,3 +1,5 @@
+namespace Core;
+
 /// What `for` goes over. `for (const x in xs)`, `[x in xs -> v]` and
 /// `{x in xs -> k: v}` take a list, a map, a stream, a range of numbers, or
 /// a value of a struct that implements `Iterable`. Lists, maps and streams

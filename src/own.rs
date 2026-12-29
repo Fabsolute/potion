@@ -37,6 +37,17 @@ pub fn told_apart(message: String) -> String {
         .map(|(i, _)| out[..i].rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).next().unwrap_or("").to_string())
         .collect();
     out = lib_named(&out);
+    // The lib's `Core.Template` as programs write it, but in a comparison
+    // with another `Template`.
+    let compares = out.starts_with("type mismatch") || out.starts_with("operator");
+    let short = crate::builtin::short_names(&out);
+    let other = |n: &str| {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        out.match_indices(n).any(|(i, _)| !out[..i].ends_with(|c| is_word(c) || c == '.') && !out[i + n.len()..].starts_with(is_word))
+    };
+    if !compares || !crate::builtin::core_names().any(|n| out.contains(&format!("Core.{n}")) && other(n)) {
+        out = short;
+    }
     // Only where two types are compared: another message may hold one that
     // was made before, without marks.
     if !out.starts_with("type mismatch") && !out.starts_with("operator") {

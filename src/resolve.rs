@@ -58,11 +58,9 @@ fn written_candidates(module: &Module, reference: &str, file: Option<u32>) -> Ve
         push(format!("{}.{reference}", u.path));
     }
     push(reference.to_string());
-    // The lib's `Template` and `Param`.
-    for full in [crate::builtin::TEMPLATE, crate::builtin::PARAM] {
-        if full.strip_prefix("Core.") == Some(reference) {
-            push(full.to_string());
-        }
+    // The lib's `Field`, `Iterable`, `Template`, ...
+    if let Some(full) = crate::builtin::in_core(reference) {
+        push(full);
     }
     out
 }
@@ -511,7 +509,7 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
         let is_sup = c.ty == module.name || found.as_ref().is_some_and(|m| m.supervisor.is_some());
         c.extern_server = found.as_ref().is_some_and(|m| m.extern_server);
         c.database = c.extern_server
-            && found.as_ref().is_some_and(|m| m.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) | Type::Named(n, _) if n == crate::ast::SQL_DATABASE)));
+            && found.as_ref().is_some_and(|m| m.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) | Type::Named(n, _) if n == crate::ast::SQL_DATABASE || n == "SqlDatabase")));
         if !is_sup {
             // `Cart(user_id: _)`: the key's types are the fields' types.
             if let (false, Some(server)) = (c.keys.is_empty(), found.as_ref()) {

@@ -970,7 +970,7 @@ pub struct Module {
     /// `native sigil r: regex;` (lib/Core.potion only): declarations of the
     /// compiler's own sigils, a place in the source for them.
     pub sigils: Vec<SigilDecl>,
-    /// `native struct Field(...) { ... }` (lib/Field.potion only): the
+    /// `native struct Field(...) { ... }` (lib/Core/Field.potion only): the
     /// compiler gives what it has, and there are no values of it. (Its
     /// functions, without a body, are in `natives`.)
     pub native: bool,
@@ -1443,19 +1443,19 @@ pub struct ExternStruct {
     pub span: Span,
 }
 
-/// The lib's interface that `for` goes over (lib/Iterable.potion), which
+/// The lib's interface that `for` goes over (lib/Core/Iterable.potion), which
 /// lists, maps and streams implement too (lib/Core.potion).
-pub const ITERABLE: &str = "Iterable";
+pub const ITERABLE: &str = "Core.Iterable";
 
 /// The lib's interface of the structs a query takes as values
-/// (lib/SqlValue.potion): `interface SqlValue<Raw> for T`.
-pub const SQL_VALUE: &str = "SqlValue";
+/// (lib/Core/SqlValue.potion): `interface SqlValue<Raw> for T`.
+pub const SQL_VALUE: &str = "Core.SqlValue";
 
 /// The lib's interface of a database, which a package's extern server
-/// implements (lib/SqlDatabase.potion), and what its `query` gives
-/// (lib/SqlRows.potion).
-pub const SQL_DATABASE: &str = "SqlDatabase";
-pub const SQL_ROWS: &str = "SqlRows";
+/// implements (lib/Core/SqlDatabase.potion), and what its `query` gives
+/// (lib/Core/SqlRows.potion).
+pub const SQL_DATABASE: &str = "Core.SqlDatabase";
+pub const SQL_ROWS: &str = "Core.SqlRows";
 
 /// The name of the type of any value (lib/Core.potion).
 pub const UNKNOWN: &str = "unknown";

@@ -1,3 +1,5 @@
+namespace Core;
+
 /// One annotation of a struct's function or field, as
 /// `annotations<V, Where>(value)` reads it from the struct of `value`:
 /// `value` is the annotation's result (a `V`), `name` the function's or

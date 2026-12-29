@@ -94,7 +94,7 @@ module Sql {
 //         | {from_sql, StructModule, Value} (a struct that implements `SqlValue`)
 //
 // Called on a value whose type is only `SqlDatabase`, the module is
-// `#"Potion.SqlDatabase"`, and the package's is the one that the supervisor
+// `#"Potion.Core.SqlDatabase"`, and the package's is the one that the supervisor
 // (its `init`) or `start` put in `persistent_term` for the server's name.
 //
 // In a transaction, the process keeps the connection the package gave it
@@ -146,7 +146,7 @@ module "Potion.db@" {
     }
 
     function package(db: atom, name: unknown): atom {
-        if (db != #"Potion.SqlDatabase") {
+        if (db != #"Potion.Core.SqlDatabase") {
             return db;
         }
         return match ((name, persistent_term.find((#"$potion_db", name), #undefined))) {

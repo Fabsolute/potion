@@ -215,7 +215,7 @@ fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
 /// place and an `Option` of its result; another function type as it is.
 fn annotated_call(place: &Type) -> Option<Type> {
     match place {
-        Type::Struct(n, _) if n == "Field" => Some(Type::Void),
+        Type::Struct(n, _) if n == crate::builtin::FIELD => Some(Type::Void),
         Type::Fn(ps, r) => match ps.iter().position(|p| *p == Type::Rest) {
             Some(at) => {
                 let mut ps = ps.clone();
@@ -846,7 +846,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
             // business yet.
             let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
             if let Some(held) = f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).find_map(crate::parser::held_lib_type).filter(|_| !lib) {
-                let a = if held == ITERABLE { "an" } else { "a" };
+                let a = if held == "Iterable" { "an" } else { "a" };
                 return Err(CompileError::new(format!("cannot use {a} `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
             }
         }
@@ -1191,7 +1191,7 @@ fn native_iterable(t: &Type) -> Option<Type> {
     let core = crate::builtin::modules().iter().find(|m| m.name == "Core")?;
     let decl = core.types.iter().find(|d| d.native && d.name == name)?;
     let Some(Type::Named(i, items)) = &decl.converts_to else { return None };
-    if i != ITERABLE || items.len() != 1 || args.len() != decl.params.len() {
+    if crate::builtin::in_core(i).as_deref() != Some(ITERABLE) || items.len() != 1 || args.len() != decl.params.len() {
         return None;
     }
     items[0].resolve(&|n, _| decl.params.iter().position(|p| p == n).map(|k| args[k].clone()).ok_or_else(|| format!("unknown type `{n}`"))).ok()
@@ -2376,7 +2376,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             if a.type_args.len() != 1 || is_unique(a).is_none() {
                 return Err(CompileError::new("`@annotation` takes what it goes on, `@annotation<Field>` or a function type such as `@annotation<Fn<..., Request, Reply>>`, and whether it goes there only once: `@annotation<Field>(unique: true)`", a.span));
             }
-            let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
+            let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == crate::builtin::FIELD);
             if !ok {
                 return Err(CompileError::new(format!("`@annotation<{}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)", a.type_args[0]), a.span));
             }
@@ -2444,7 +2444,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call.clone(), at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
         };
         // What it goes on.
-        let field = matches!(place, Type::Struct(ref n, _) if n == "Field");
+        let field = matches!(place, Type::Struct(ref n, _) if n == crate::builtin::FIELD);
         match &a.target {
             AnnotationTarget::Field(name) => {
                 if !field {
@@ -5716,7 +5716,7 @@ impl FnCtx<'_> {
                         if !args.is_empty() {
                             return Err(CompileError::new(format!("`annotations<{v}, {place}, {t}>()` is about a struct's type and takes no value: leave out the value, or the third type argument"), span));
                         }
-                        if !matches!(&place, Type::Struct(n, _) if n == "Field") {
+                        if !matches!(&place, Type::Struct(n, _) if n == crate::builtin::FIELD) {
                             return Err(CompileError::new(format!("`annotations<{v}, {place}, {t}>()` has no value to call the functions on: write `annotations<{v}, {place}>(value)`; the struct as third type argument is for `Field`"), span));
                         }
                         if !matches!(t, Type::Struct(..) | Type::Var(_)) {
@@ -5737,7 +5737,7 @@ impl FnCtx<'_> {
                     let tag = Expr::new(ExprKind::Str(annotation_tag(&v, &place)), span);
                     let value = args.pop().expect("one argument");
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::ANNOTATIONS_MODULE.into(), function: "of".into(), args: vec![value, tag], check: false, rust: None });
-                    Type::List(Box::new(Type::Struct("Annotated".into(), vec![v, call])))
+                    Type::List(Box::new(Type::Struct(crate::builtin::ANNOTATED.into(), vec![v, call])))
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`cancel_timer` takes the `ref<#timer>` that `send_after` gave", span));
@@ -5984,7 +5984,7 @@ impl FnCtx<'_> {
                         let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, span))?;
                         let fields = sig.fields.as_ref().unwrap();
                         match fields.iter().find(|f| f.name == *field) {
-                            Some(_) if sig.lib && s == "Annotated" && field == "call" && args.last() == Some(&Type::Void) => {
+                            Some(_) if sig.lib && s == crate::builtin::ANNOTATED && field == "call" && args.last() == Some(&Type::Void) => {
                                 return Err(CompileError::new("an annotation of a field has no `call`, which is for those of functions: it has `value` and `name`", span));
                             }
                             Some(f) => field_type(&sig, f, args, span)?,
@@ -8856,7 +8856,7 @@ impl FnCtx<'_> {
                                 Type::Struct(s, _) => IMPLEMENTS.with(|m| {
                                     m.borrow().get(s).and_then(|(_, ifaces)| {
                                         ifaces.iter().find_map(|i| match i {
-                                            Type::Interface(n, _) if n.rsplit('.').next() == Some(ITERABLE) => Some(format!(": it implements `{n}`, not the lib's `Iterable`")),
+                                            Type::Interface(n, _) if n.rsplit('.').next() == Some(crate::builtin::short(ITERABLE)) => Some(format!(": it implements `{n}`, not the lib's `Iterable`")),
                                             _ => None,
                                         })
                                     })

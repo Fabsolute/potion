@@ -2596,7 +2596,7 @@ mod tests {
         assert!(f.message.ends_with("as in `type geometry as Pt;` in place of `type geometry;`"), "{}", f.message);
         let params = vec![(Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::Bytes]), Location { line: 1, column: 1 })];
         let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES, false) else { panic!("an error") };
-        assert!(f.message.ends_with("which is `bytes` in Potion: a `SqlValue<bytes>` may be any struct, and only those that `extern sql` declares for the type go in"), "{}", f.message);
+        assert!(crate::builtin::short_names(&f.message).ends_with("which is `bytes` in Potion: a `SqlValue<bytes>` may be any struct, and only those that `extern sql` declares for the type go in"), "{}", f.message);
     }
 
     #[test]
@@ -2658,7 +2658,7 @@ mod tests {
         };
         let run = |sql: &str, params: &[Type]| {
             let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-            check(&catalog, sql, &params, &TYPES, false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
+            check(&catalog, sql, &params, &TYPES, false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| crate::builtin::short_names(&f.message))
         };
         let ok = |sql: &str, params: &[Type]| {
             if let Err(e) = run(sql, params) {

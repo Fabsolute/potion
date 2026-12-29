@@ -4164,7 +4164,7 @@ struct Tags(items: list<string>): SqlValue<list<string>> {
         assert!(message.contains(want), "{body}: {message}");
     }
     for (src, want) in [
-        ("struct SqlValue(n: int);", "`SqlValue` is the lib's interface of the structs that queries take as values (lib/SqlValue.potion): give this struct another name, or put it in a namespace"),
+        ("struct SqlValue(n: int);", "`SqlValue` is the lib's interface of the structs that queries take as values (lib/Core/SqlValue.potion): give this struct another name, or put it in a namespace"),
         ("interface SqlValue<R> for T { function to_sql(v: T): R; }", "`SqlValue` is the lib's interface of the structs that queries take as values"),
         ("extern module lists as SqlValue { function reverse(xs: list<int>): list<int>; }", "call `lists` by another name (`as ...`)"),
         (
@@ -4826,7 +4826,7 @@ create table things (
         (database("").replace("query(connection: unknown,", "query(connection: atom,"), "`query` implements `SqlDatabase`, so its signature is"),
         ("struct NotADb(n: int): SqlDatabase {\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> -> work(connection);\n}\n".to_string(), "`SqlDatabase` is implemented by an extern server, a package's pool of connections, and `NotADb` is a struct"),
         (format!("{server}extern server Pg(): Iterable<int> {{\n    function start(state: Pg, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n}}\n"), "an extern server implements no interface but `SqlDatabase` yet"),
-        ("struct SqlRows(n: int);\n".to_string(), "`SqlRows` is the lib's struct of the rows a database gives (lib/SqlRows.potion): give this struct another name"),
+        ("struct SqlRows(n: int);\n".to_string(), "`SqlRows` is the lib's struct of the rows a database gives (lib/Core/SqlRows.potion): give this struct another name"),
         ("interface SqlDatabase for T {\n    function f(x: T): int;\n}\n".to_string(), "`SqlDatabase` is the lib's interface of a database"),
     ] {
         let (code, stderr) = check(&source);
@@ -7812,7 +7812,7 @@ module Main {
         ("module M { export function f(): void { annotation(); } }".to_string(), "unknown function `annotation`"),
         ("module M { @annotation<Field> function f(n: string): string -> n; }".to_string(), "a function with annotations is exported"),
         ("module M { @Web.get<int>(\"/\") export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "`@Web.get` takes no type arguments"),
-        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `Core.Template`, found `int`"),
+        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `Template`, found `int`"),
         ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "expected a function after its annotations"),
     ] {
         let message = compile_error(&[("Web.potion", web), ("M.potion", &src)], &potion::Options::default());
@@ -14394,7 +14394,7 @@ fn iterables() {
         ("struct Box(items: Iterable<int>);\nmodule U { export function f(b: Box): string -> Json.encode(b); }", "`Json.encode` cannot read or write an `Iterable<int>`: it may be a stream"),
         // An extern block of that name would hide the lib's.
         ("extern module lists as Iterable { function reverse(xs: list<int>): list<int>; }\nmodule U { export function f(): list<int> -> Iterable.reverse([1]); }", "call `lists` by another name (`as ...`)"),
-        ("extern elixir module Foo.Bar { struct Iterable(a: int); }\nmodule U { export function f(): int -> 1; }", "(lib/Iterable.potion): give this struct another name"),
+        ("extern elixir module Foo.Bar { struct Iterable(a: int); }\nmodule U { export function f(): int -> 1; }", "(lib/Core/Iterable.potion): give this struct another name"),
         // A `match` picks structs, not lists, maps or streams.
         ("module U { export function f(xs: Iterable<int>): int -> match (xs) { l: list<int> -> 1, _ -> 2 }; }", "`list<int>` cannot be checked against `Iterable<int>` at run time"),
     ];
@@ -14436,7 +14436,7 @@ fn iterables() {
             // From Erlang, through the interface's module.
             "'Potion.Iterables':total([1, 2]) =:= 3",
             "'Potion.Iterables':total(#'Potion.Countdown':'Countdown'{from = 3}) =:= 6",
-            "is_function('Potion.Iterable':iterate([1]), 0)",
+            "is_function('Potion.Core.Iterable':iterate([1]), 0)",
         ],
     );
     let edge = "extern module erlang {
@@ -19110,4 +19110,43 @@ fn narrowing_errors() {
     let seen: Vec<(String, usize, usize, String)> = seen.into_iter().map(|b| (b.name, b.span.line, b.span.col, b.ty.to_string())).collect();
     let want = |n: &str, line, col, t: &str| (n.to_string(), line, col, t.to_string());
     assert_eq!(seen, [want("p", 5, 11, "int"), want("u.n", 5, 15, "int"), want("p", 6, 11, "int"), want("p", 8, 11, "#none")]);
+}
+
+/// What the compiler knows of the lib is in namespace `Core`, by its short
+/// name everywhere; a program's own of that name comes first.
+#[test]
+fn types_of_namespace_core() {
+    let files = [(
+        "Own.potion",
+        r#"struct Field(x: int);
+struct Annotated(y: int);
+struct Row(@Own.tag("q") id: int);
+module Own {
+    @annotation<Core.Field>
+    export function tag(t: string): string -> t;
+    function first(xs: Core.Iterable<int>): int {
+        for (const x in xs) {
+            return x;
+        }
+        return 0;
+    }
+    export inline function tags<T>(): list<string> -> [c in annotations<string, Core.Field, T>() -> c.value];
+    export function demo(): (int, list<string>, int) -> (Field(1).x + Annotated(2).y, tags<Row>(), first([7, 8]));
+}
+"#,
+    )];
+    // Both names where two types are compared, else the short one.
+    let wrong = |from: &str, to: &str| compile_error(&[("Own.potion", &files[0].1.replace(from, to))], &potion::Options::default());
+    let got = wrong("export inline", "function other(): Core.Field -> Field(1);\n    export inline");
+    assert!(got.contains("expected `Core.Field`, found `Field`"), "{got}");
+    let got = wrong("first([7, 8])", "first([\"a\"])");
+    assert!(got.contains("expected `Iterable<int>`, found `list<string>`"), "{got}");
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("namespace-core");
+    build_bodies(&files, &potion::Options::default(), &dir);
+    let out = Command::new("erl").args(["-noshell", "-pa"]).arg(&dir).args(["-eval", "io:format(\"~tp\", ['Potion.Own':demo()]), halt()."]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "{3,[<<\"q\">>],7}", "{}", String::from_utf8_lossy(&out.stderr));
 }

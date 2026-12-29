@@ -1,3 +1,5 @@
+namespace Core;
+
 /// What a database package's `query` gives (see `SqlDatabase`): the names
 /// of the columns, in order; the rows, each a list of its values in the
 /// order of the columns; and how many rows the statement read or wrote.

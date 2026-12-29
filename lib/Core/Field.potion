@@ -1,3 +1,5 @@
+namespace Core;
+
 /// A field of a struct: what an annotation goes on in `@annotation<Field>`,
 /// and `f` in `[f in fields<T>() -> ...]` (see `fields`), where
 ///

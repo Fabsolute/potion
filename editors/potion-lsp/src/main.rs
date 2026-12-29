@@ -1030,7 +1030,7 @@ fn found_returns(path: Option<&Path>, text: &str, tokens: &[potion_fmt::Token]) 
             if f.found && f.ret != potion::ast::Type::Void && f.span.file == 0 && f.clauses != potion::ast::Clauses::Typed {
                 let name = potion::arity::plain(&f.name);
                 let name = name.split('@').next().unwrap_or_default().to_string();
-                out.push((f.span.line, name, f.ret.to_string()));
+                out.push((f.span.line, name, type_name(&f.ret)));
             }
         }
         for s in &m.structs {
@@ -1519,12 +1519,10 @@ fn remote_target_by_name(
             return Some((path, target_text, tr, sym));
         }
     }
-    // `Template`, `Param`: lib structs of namespace `Core`, found by their
-    // short names when nothing else has them.
-    let module = match module_file(&module) {
-        None if !module.contains('.') && lib_file(&format!("Core.{module}")).is_some() => format!("Core.{module}"),
-        _ => module,
-    };
+    // `Template`, `Iterable`: what lib has in namespace `Core`, found by
+    // their short names when nothing else has them.
+    let own = here.is_some_and(|h| project::module_file(h, &module).is_some());
+    let module = potion::builtin::in_core(&module).filter(|_| !own).unwrap_or(module);
     let (path, target_text, tr) = open(module_file(&module)?)?;
     // A struct: the struct itself, or one of its fields or functions.
     let short = module.rsplit('.').next().unwrap_or(&module);
@@ -1572,7 +1570,8 @@ fn is_lib_file(path: &Path) -> bool {
 /// The file of lib module `module` (`Core`), written out once so editors
 /// can open it.
 fn lib_file(module: &str) -> Option<PathBuf> {
-    let (file, _) = potion::builtin::source_of(module)?;
+    // (`Iterable` is `Core.Iterable`)
+    let (file, _) = potion::builtin::source_of(module).or_else(|| potion::builtin::source_of(&potion::builtin::in_core(module)?))?;
     let dir = std::env::temp_dir().join(format!("potion-lib-{}", env!("CARGO_PKG_VERSION")));
     potion::builtin::write_to(&dir).ok()?;
     Some(dir.join(file))
@@ -1589,8 +1588,8 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
     }
     // `db: SqlDatabase`, the lib's interface: a value of any database has
     // its four calls (docs/sql.md, "Any database"), not the package's.
-    if name == "SqlDatabase" && dot && r.local_struct(name).is_none() {
-        return Some(database_calls(name));
+    if potion::builtin::short(name) == "SqlDatabase" && dot && r.local_struct(name).is_none() {
+        return Some(database_calls("SqlDatabase"));
     }
     // `<T: Money & Named>`: the functions of each
     if name.contains('&') {
@@ -3315,7 +3314,7 @@ fn local_completions(text: &str, path: Option<&Path>, pos: Position) -> Vec<Comp
         if !matches!(sym.kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) || sym.def >= open {
             continue;
         }
-        let detail = binding_type(&r, &bindings, id).map(|t| t.to_string()).or_else(|| declared_type(&r.tokens, sym.def));
+        let detail = binding_type(&r, &bindings, id).map(type_name).or_else(|| declared_type(&r.tokens, sym.def));
         out.push(CompletionItem {
             label: sym.name.clone(),
             kind: Some(CompletionItemKind::VARIABLE),
@@ -3656,7 +3655,7 @@ fn database_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<
     if item.label == "transaction" && !item.detail.as_deref().is_some_and(|d| d.contains("Fn<SqlDatabase,")) {
         return None;
     }
-    let file = lib_file("SqlDatabase")?;
+    let file = lib_file("Core.SqlDatabase")?;
     let lib = file_text_plain(&file)?;
     let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(&lib).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
     let k = (1..tokens.len()).find(|&k| tokens[k].text == "SqlDatabase" && tokens[k - 1].text == "interface")?;
@@ -4261,8 +4260,9 @@ fn project_occurrences(
         .collect()
 }
 
+/// `t` as programs write it: `Iterable<int>`, not `Core.Iterable<int>`.
 fn type_name(t: &potion::ast::Type) -> String {
-    t.to_string()
+    potion::builtin::short_names(&t.to_string())
 }
 
 // ---------- hover ----------
@@ -4271,6 +4271,15 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    let mut shown = hover_full_names(docs, path, text, line0, col)?;
+    if let HoverContents::Markup(m) = &mut shown.contents {
+        m.value = potion::builtin::short_names(&m.value);
+    }
+    Some(shown)
+}
+
+/// [`hover`] with `Core.Iterable` for the lib's `Iterable`.
+fn hover_full_names(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
     let declared = hover_declared(docs, path, text, line0, col);
     let Some((name, ty, range)) = narrowed_at(path, text, line0, col) else { return declared };
     // `port: int | #none`, `User.email: string | #none = #none`: as declared
@@ -4318,12 +4327,12 @@ fn narrowed_at(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Opt
     }
 }
 
-/// What a field of `fields<T>()` has: declared in lib/Field.potion.
+/// What a field of `fields<T>()` has: declared in lib/Core/Field.potion.
 const FIELD_PARTS: [&str; 3] = ["name", "type", "of"];
 
-/// lib/Field.potion, and where it declares `part`.
+/// lib/Core/Field.potion, and where it declares `part`.
 fn field_part_target(part: &str) -> Option<(PathBuf, String, resolve::Resolved, usize)> {
-    let path = lib_file("Field")?;
+    let path = lib_file("Core.Field")?;
     let text = file_text_plain(&path)?;
     let r = resolve::resolve(&text)?;
     let sym = r.member("Field", part)?;
@@ -7136,12 +7145,30 @@ mod tests {
     }
 
     #[test]
-    fn core_template_and_param() {
-        let src = "module M {\n    export function f(t: Template, p: Param): int -> 1;\n}\n";
-        for (word, file) in [("Template", "Core/Template.potion"), ("Param", "Core/Param.potion")] {
-            let col = src.lines().nth(1).unwrap().find(word).unwrap();
+    fn types_of_namespace_core() {
+        // Their short names work everywhere: go to definition, hover, completion.
+        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
+        assert!(diagnostics(src).is_empty(), "{:?}", diagnostics(src));
+        let line = src.lines().nth(1).unwrap();
+        for word in potion::builtin::core_names().filter(|n| *n != "Field") {
+            let col = line.find(word).unwrap();
             let (target, _, _, _) = remote_target(&Docs::new(), None, src, 1, col).unwrap();
-            assert!(target.ends_with(file), "{target:?}");
+            assert!(target.ends_with(format!("Core/{word}.potion")), "{target:?}");
+        }
+        assert_eq!(hover_text(src, 2, 14).as_deref(), Some("all: Iterable<int>"));
+        assert_eq!(hover_text(src, 3, src.lines().nth(3).unwrap().find("count").unwrap()).as_deref(), Some("SqlRows.count: int"));
+        let labels = |receiver: &str| -> Vec<String> {
+            let r = analyze(None, src).unwrap();
+            members_anywhere(src, None, &r, receiver, true, false).unwrap().into_iter().map(|i| i.label).collect()
+        };
+        for name in ["SqlRows", "Core.SqlRows"] {
+            assert_eq!(labels(name), ["columns", "rows", "count"], "{name}");
+        }
+        for name in ["Iterable", "Core.Iterable"] {
+            assert_eq!(labels(name), ["iterate"], "{name}");
+        }
+        for name in ["SqlDatabase", "Core.SqlDatabase"] {
+            assert_eq!(labels(name), ["all", "one", "run", "transaction"], "{name}");
         }
     }
 
@@ -7442,7 +7469,7 @@ mod tests {
             let got = shown("r.call(", 3);
             assert!(got.contains("Annotated.call: Fn<map<string, string>, Request,"), "{got}");
         }
-        assert!(shown("c.name, c.value", 2).contains("Annotated.name: string"));
+        assert!(shown("c.name, c.value", 2).contains("Annotated.name: string"), "{}", shown("c.name, c.value", 2));
         assert!(shown("export function show", 17).contains("): Shop.Reply"));
         // a call of a `@deprecated` function is struck out
         assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
@@ -8705,7 +8732,7 @@ mod tests {
         assert_eq!(at("f.type,", 2).as_deref(), Some("type: FieldType<T>"));
         assert_eq!(at("f.of", 2).as_deref(), Some("of(value: T): the field's type"));
         assert_eq!(at("fields", 1).as_deref(), Some("fields<T>(): list<Field<T>>"));
-        // their documentation and definition are in lib/Field.potion
+        // their documentation and definition are in lib/Core/Field.potion
         assert!(hover_text_full(src, 1, line.find("f.type,").unwrap() + 2).contains("`f.type` is its type: in `<...>` the type itself"));
         assert!(hover_text_full(src, 1, line.find("f.of").unwrap() + 2).contains("The field's value in `value`"));
         for (needle, declared) in [("f.name", "native struct Field(name: string"), ("f.type,", "type: unknown)"), ("f.of", "export function of(value: unknown): unknown;")] {

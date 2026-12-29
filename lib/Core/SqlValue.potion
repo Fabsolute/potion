@@ -1,3 +1,5 @@
+namespace Core;
+
 /// A struct that queries store in a column (see docs/sql.md): `to_sql`
 /// gives the value the column holds, `Raw` (a type a query takes as a
 /// parameter, such as `string` for a `text` column), and `from_sql` reads

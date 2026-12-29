@@ -1,3 +1,5 @@
+namespace Core;
+
 /// A database: what a package implements for its pool, as an extern server
 /// (see docs/sql.md), and what gives every such server `all`, `one`, `run`
 /// and `transaction`:

@@ -1632,7 +1632,7 @@ module Columns {
 struct User(name: string, age: int, email: Option<string>): Table;
 ```
 
-`f` is a `Field`, which lib/Field.potion declares as a `native struct`: the
+`f` is a `Field`, which lib/Core/Field.potion declares as a `native struct`: the
 compiler gives what it has, and there are no values of it when the program
 runs. Only the lib can declare one.
 
@@ -1855,7 +1855,7 @@ module Reports {
 ```
 
 - `Iterable<Item>` is the lib's interface that `for` goes over
-  (lib/Iterable.potion): `interface Iterable<Item> for T { function
+  (lib/Core/Iterable.potion): `interface Iterable<Item> for T { function
   iterate(c: T): stream<Item>; }`. A struct implements it with an `iterate`
   that gives its elements as a [stream](#streams). `for (const row in
   page)`, `[row in page -> v]` and `{row in page -> k: v}` call it once,
@@ -2853,7 +2853,7 @@ struct Orders(prefix: string) {
   `on(path: list<string | Param>)`, `@Queue.on(["sensors", room])` gives
   `["sensors", Param("room")]`.
 - A program may have a `struct Template` or `Param` of its own; the lib's are
-  then `Core.Template` and `Core.Param`.
+  then `Core.Template` and `Core.Param` ([namespace `Core`](#namespace-core)).
 - Its arguments are constants (numbers, strings, atoms, `true`/`false`,
   lists, tuples and maps of those, and [constants](#constants) with such
   values: `@Http.get(Paths.ORDERS)`). Without arguments the parentheses are
@@ -5565,6 +5565,28 @@ yours as `'Potion.Html'` and the lib's as `'Potion.Core.Html'`. A message
 that is about both says "the lib's `Html`" for the other one.
 Lib modules only see their own extern declarations, never the program's. The lib files are built into the `potion` binary,
 so it needs no files next to it.
+
+### Namespace `Core`
+
+The structs and interfaces of the lib that mean something to the compiler
+are in namespace `Core` (the folder [`lib/Core`](../lib/Core)):
+
+| Type | What the compiler does with it |
+|---|---|
+| `Iterable` | [`for`](#iterable) goes over it; lists, maps and streams are ones |
+| `Field` | what `@annotation<Field>` goes on, and what [`fields<T>()`](#the-fields-of-a-struct) gives |
+| `Annotated` | what `annotations<V, Where>(...)` gives |
+| `Template`, `Param` | a text with `${id}` in an annotation, and `id` there |
+| `SqlValue` | a struct that [queries](sql.md) take and give |
+| `SqlDatabase`, `SqlRows` | a database that queries run on, and the rows it gives |
+
+They are used by their short names, without `use`: `Iterable<int>` is
+`Core.Iterable<int>`, and messages and editors show the short name. A
+declaration of the program or of a namespace it uses comes first, so with a
+`struct Field` of your own, `Field` is yours and `Core.Field` the lib's.
+(`Iterable`, `SqlValue`, `SqlDatabase` and `SqlRows` cannot be declared
+outside a namespace: the compiler refuses the name.) On the BEAM they have
+their full names, `'Potion.Core.Iterable'`.
 
 ## Packages
 

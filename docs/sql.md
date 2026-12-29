@@ -149,7 +149,7 @@ none, so `by_tier` gives it one with a cast.
 
 ### Structs in columns
 
-A struct that implements the lib's `SqlValue<Raw>` (lib/SqlValue.potion)
+A struct that implements the lib's `SqlValue<Raw>` (lib/Core/SqlValue.potion)
 is a value that a column holds: `to_sql` gives what the column stores, a
 `Raw` that a query takes as a parameter, and `from_sql` reads it back, or
 says why it cannot.
@@ -829,7 +829,7 @@ connection, a timeout. A query of `one` that gives two rows raises too.
 
 [potion_postgres](https://github.com/potion-language/postgres) is one, for Postgres.
 
-A package implements `SqlDatabase` (lib/SqlDatabase.potion) for its
+A package implements `SqlDatabase` (lib/Core/SqlDatabase.potion) for its
 server, with the library's pool as the server's process:
 
 ```text

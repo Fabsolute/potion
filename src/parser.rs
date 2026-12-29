@@ -130,37 +130,37 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     if !lib {
         // `for` goes over the lib's `Iterable`, which a program declaration
         // of that name would replace.
-        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == ITERABLE) {
+        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == "Iterable") {
             return Err(CompileError::new(
-                format!("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): give this {} another name, or put it in a namespace", d.kind()),
+                format!("`Iterable` is the lib's interface that `for` goes over (lib/Core/Iterable.potion): give this {} another name, or put it in a namespace", d.kind()),
                 d.span,
             ));
         }
         // (An extern block of that name would hide it, as it hides a lib module.)
-        if let Some(e) = module.externs.iter().find(|e| e.name == ITERABLE) {
+        if let Some(e) = module.externs.iter().find(|e| e.name == "Iterable") {
             return Err(CompileError::new(
-                format!("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): call `{}` by another name (`as ...`)", e.target),
+                format!("`Iterable` is the lib's interface that `for` goes over (lib/Core/Iterable.potion): call `{}` by another name (`as ...`)", e.target),
                 e.span,
             ));
         }
-        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == ITERABLE) {
-            return Err(CompileError::new("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): give this struct another name", s.span));
+        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == "Iterable") {
+            return Err(CompileError::new("`Iterable` is the lib's interface that `for` goes over (lib/Core/Iterable.potion): give this struct another name", s.span));
         }
         // Queries send the structs that implement the lib's `SqlValue`.
-        const SQL_VALUE_IS: &str = "`SqlValue` is the lib's interface of the structs that queries take as values (lib/SqlValue.potion)";
-        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == SQL_VALUE) {
+        const SQL_VALUE_IS: &str = "`SqlValue` is the lib's interface of the structs that queries take as values (lib/Core/SqlValue.potion)";
+        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == "SqlValue") {
             return Err(CompileError::new(format!("{SQL_VALUE_IS}: give this {} another name, or put it in a namespace", d.kind()), d.span));
         }
-        if let Some(e) = module.externs.iter().find(|e| e.name == SQL_VALUE) {
+        if let Some(e) = module.externs.iter().find(|e| e.name == "SqlValue") {
             return Err(CompileError::new(format!("{SQL_VALUE_IS}: call `{}` by another name (`as ...`)", e.target), e.span));
         }
-        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == SQL_VALUE) {
+        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == "SqlValue") {
             return Err(CompileError::new(format!("{SQL_VALUE_IS}: give this struct another name"), s.span));
         }
         // The calls that run queries read the lib's `SqlDatabase` and `SqlRows`.
         for (name, is) in [
-            (SQL_DATABASE, "`SqlDatabase` is the lib's interface of a database, which a package's extern server implements (lib/SqlDatabase.potion)"),
-            (SQL_ROWS, "`SqlRows` is the lib's struct of the rows a database gives (lib/SqlRows.potion)"),
+            ("SqlDatabase", "`SqlDatabase` is the lib's interface of a database, which a package's extern server implements (lib/Core/SqlDatabase.potion)"),
+            ("SqlRows", "`SqlRows` is the lib's struct of the rows a database gives (lib/Core/SqlRows.potion)"),
         ] {
             if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == name) {
                 return Err(CompileError::new(format!("{is}: give this {} another name, or put it in a namespace", d.kind()), d.span));
@@ -216,7 +216,7 @@ pub fn held_lib_type(t: &Type) -> Option<&'static str> {
         Type::Native(n, _) if n == "stream" => Some("stream"),
         Type::Native(n, _) if n == "task" => Some("task"),
         // It may be a stream.
-        Type::Interface(n, _) | Type::Named(n, _) if n == ITERABLE => Some(ITERABLE),
+        Type::Interface(n, _) | Type::Named(n, _) if n == ITERABLE || n == "Iterable" => Some("Iterable"),
         Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().find_map(held_lib_type),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => held_lib_type(e),
         Type::Map(k, v) => held_lib_type(k).or_else(|| held_lib_type(v)),
@@ -561,7 +561,7 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
             return Err(CompileError::new(format!("field `{}` cannot have type `void`", f.name), f.span));
         }
         if let Some(held) = held_lib_type(&f.ty) {
-            let a = if held == ITERABLE { "an" } else { "a" };
+            let a = if held == "Iterable" { "an" } else { "a" };
             return Err(CompileError::new(format!("an extern struct cannot hold {a} `{held}` (field `{}`): its values come from Elixir", f.name), f.span));
         }
     }
@@ -1849,7 +1849,7 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let implements = self.implements()?;
         if self.extern_server {
-            if let Some((_, at)) = implements.iter().find(|(t, _)| !matches!(t, Type::Named(n, _) if n == SQL_DATABASE)) {
+            if let Some((_, at)) = implements.iter().find(|(t, _)| !matches!(t, Type::Named(n, _) if n == SQL_DATABASE || n == "SqlDatabase")) {
                 return Err(CompileError::new("an extern server implements no interface but `SqlDatabase` yet", *at));
             }
             if *self.peek() != Tok::LBrace {

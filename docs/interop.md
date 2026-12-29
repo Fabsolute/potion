@@ -410,7 +410,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `map<K, V>` | map | map |
 | struct `User` | native record `#'Potion.User':'User'{...}` of the struct's module | the same record; `Potion.User.new/1` builds one |
 | extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
-| `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
+| `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Core.Iterable':iterate(V)` gives its stream | the same; `Potion.Core.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `atom<T>` | atom (`node`, which is `atom<#node>`: the node's name, `'shop@10.0.0.5'`) | atom |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
