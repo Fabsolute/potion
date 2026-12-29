@@ -436,6 +436,12 @@ pub fn validates(module: &Module, a: &Annotation) -> bool {
     a.name == "Core.validates" || (a.name == "validates" && !module.uses.iter().any(|u| u.function.as_ref().is_some_and(|(_, n)| *n == a.name)))
 }
 
+/// Whether `f`, of `home`, is lib's `String.split`: the one function that is
+/// computed here without its body, as what checks a path needs it.
+fn is_split(home: &Module, f: &Function) -> bool {
+    home.lib && crate::own::shown(&home.name) == "String" && arity::plain(&f.name) == "split"
+}
+
 /// The value of a function whose body is one expression.
 fn only_value(f: &Function) -> Option<&Expr> {
     match f.body.as_slice() {
@@ -772,6 +778,10 @@ impl Folder<'_> {
             ExprKind::Field(..) | ExprKind::FnRef(..) | ExprKind::Index(..) => match self.named(from, e, span)? {
                 Some(v) => v,
                 None => match &e.kind {
+                    ExprKind::Field(target, n) if self.in_function() => {
+                        let v = self.eval(from, target)?;
+                        self.part(&v, None, Some(n), span)?
+                    }
                     ExprKind::FnRef(m, n) if const_name(n) => return failed(format!("unknown module `{m}` in `{m}.{n}`"), span),
                     _ => return not_constant("a constant's value cannot read a part of a value: give the part a constant of its own", span),
                 },
@@ -894,6 +904,14 @@ impl Folder<'_> {
     /// The result of `f`, a function of `home`, for the values `args`.
     fn run(&self, home: &Rc<Module>, f: &Function, args: Vec<Value>, span: Span) -> Eval<Value> {
         let name = arity::plain(&f.name);
+        if is_split(home, f) {
+            if let [s, separator] = args.as_slice() {
+                if let (Value::Str(s), Value::Str(separator)) = (s.bare(), separator.bare()) {
+                    let part = |s: &str| Value::Str(s.to_string());
+                    return Ok(Value::List(if separator.is_empty() { vec![part(s)] } else { s.split(separator.as_str()).map(part).collect() }));
+                }
+            }
+        }
         let Some(body) = only_value(f) else {
             return not_constant(format!("`{name}` is not computed when compiling: its body is more than one expression"), span);
         };
@@ -958,7 +976,26 @@ impl Folder<'_> {
             }
             (Pattern::Tuple(ps, _), Value::Tuple(vs)) => vs.len() == ps.len() && all(vs, ps)?,
             (Pattern::List(ps, None, _), Value::List(vs)) => vs.len() == ps.len() && all(vs, ps)?,
-            (Pattern::Tuple(..) | Pattern::List(_, None, _), _) => false,
+            (Pattern::List(ps, Some(rest), _), Value::List(vs)) => {
+                vs.len() >= ps.len() && all(vs, ps)? && self.matches(from, &Value::List(vs[ps.len()..].to_vec()), rest, names, span)?
+            }
+            (Pattern::Struct(n, ps, _), Value::Struct(m, _)) => {
+                if self.full_name(from, n) != *m {
+                    return Ok(false);
+                }
+                for (i, (name, p)) in ps.iter().enumerate() {
+                    let part = self.part(v, name.is_none().then_some(i), name.as_deref(), span)?;
+                    if !self.matches(from, &part, p, names, span)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Pattern::Prefix(start, p, _), Value::Str(s)) => match s.strip_prefix(start.as_str()) {
+                Some(rest) => self.matches(from, &Value::Str(rest.to_string()), p, names, span)?,
+                None => false,
+            },
+            (Pattern::Tuple(..) | Pattern::List(..) | Pattern::Struct(..) | Pattern::Prefix(..), _) => false,
             (Pattern::Literal(e), _) => v.same(&self.eval(from, e)?) == Some(true),
             (Pattern::Typed(p, t, _), _) => {
                 let Some(t) = self.full_type(from, t) else { return not_constant("this type is not known when compiling", span) };
@@ -987,6 +1024,7 @@ impl Folder<'_> {
             return Ok(());
         }
         match only_value(f) {
+            _ if is_split(home, f) => Ok(()),
             Some(v) => self.computable_value(home, v, seen),
             None => Err(CompileError::new("its body is more than one expression", f.span)),
         }
@@ -995,7 +1033,7 @@ impl Folder<'_> {
     fn computable_value(&self, home: &Rc<Module>, e: &Expr, seen: &mut HashSet<(String, String)>) -> std::result::Result<(), CompileError> {
         fn pattern(p: &Pattern, span: Span) -> std::result::Result<(), CompileError> {
             match p {
-                Pattern::Skip | Pattern::Name(..) | Pattern::As(..) | Pattern::Tuple(..) | Pattern::List(_, None, _) | Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Or(..) => {
+                Pattern::Skip | Pattern::Name(..) | Pattern::As(..) | Pattern::Tuple(..) | Pattern::List(..) | Pattern::Struct(..) | Pattern::Prefix(..) | Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Or(..) => {
                     p.children().into_iter().try_for_each(|c| pattern(c, span))
                 }
                 _ => Err(CompileError::new(UNKNOWN_PATTERN, span)),
@@ -1021,6 +1059,8 @@ impl Folder<'_> {
             | ExprKind::Binary(..) | ExprKind::Cond(..) | ExprKind::Template(_) | ExprKind::Var(_) | ExprKind::NamedArg(..) => {}
             ExprKind::Cast(Type::Int | Type::Int64 | Type::Float, _) => {}
             ExprKind::Field(..) | ExprKind::FnRef(..) if self.named(home, e, e.span).map_err(|f| f.error)?.is_some() => return Ok(()),
+            // (Whether it is a struct's shows when it is computed.)
+            ExprKind::Field(..) => {}
             _ => return Err(CompileError::new("this is not computed when compiling: only operators, `c ? a : b`, `match`, and calls of `pure` functions made of these are", e.span)),
         }
         e.children().into_iter().try_for_each(|c| self.computable_value(home, c, seen))
@@ -1110,7 +1150,7 @@ impl Folder<'_> {
                             continue;
                         }
                         match self.run(&home, &f, args.clone(), span) {
-                            Err(_) if self.many.get() => ask(),
+                            Err(why) if self.many.get() || !why.computing => ask(),
                             // `Error(text)`: `(#error, text)`.
                             Ok(Value::Tuple(vs)) => {
                                 if let [_, v] = vs.as_slice() {
@@ -1181,15 +1221,29 @@ impl Folder<'_> {
         Ok(())
     }
 
+    /// The full name of the struct that `from` calls `name`.
+    fn full_name(&self, from: &Rc<Module>, name: &str) -> String {
+        candidates_in(from, name, None).into_iter().find(|c| self.home(c).is_some()).unwrap_or_else(|| name.to_string())
+    }
+
+    /// The field of the struct `v` at a place, or of a name.
+    fn part(&self, v: &Value, at: Option<usize>, name: Option<&str>, span: Span) -> Eval<Value> {
+        let unknown = || not_constant("this part of a value is not known when compiling", span);
+        let Value::Struct(n, args) = v.bare() else { return unknown() };
+        let Some(home) = self.home(n) else { return unknown() };
+        let fields = home.fields.as_deref().unwrap_or_default();
+        let Some(at) = at.or_else(|| fields.iter().position(|f| Some(f.name.as_str()) == name)) else { return unknown() };
+        let Some(field) = fields.get(at) else { return unknown() };
+        let given = args.iter().enumerate().find(|(i, (n, _))| n.as_ref().map_or(*i == at, |n| *n == field.name));
+        match given {
+            Some((_, (_, v))) => Ok(v.clone()),
+            None => unknown(),
+        }
+    }
+
     /// `Point(1, y: 2)`, by the struct's full name.
     fn structure(&self, from: &Rc<Module>, name: &str, args: &[Expr]) -> Eval<Value> {
-        let mut full = name.to_string();
-        for c in candidates_in(from, name, None) {
-            if self.home(&c).is_some() {
-                full = c;
-                break;
-            }
-        }
+        let full = self.full_name(from, name);
         let mut out = Vec::new();
         for a in args {
             out.push(match &a.kind {

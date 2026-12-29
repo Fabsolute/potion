@@ -2954,9 +2954,10 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
 - It runs while compiling and only says whether they are fine: it never
   changes the program. It is any `pure` function: statements, loops, lambdas,
   `match`, and calls of other `pure` functions and of the lib's that pure
-  code may call. One made of a single expression with operators and `match`
-  is computed by the compiler itself; for others it starts Erlang, once for a
-  build.
+  code may call. One made of a single expression with operators, `match`,
+  fields of structs and `String.split`, and that calls only such functions, is
+  computed by the compiler itself; for others it starts Erlang, once for a
+  build, which takes about half a second.
 - It has 1 second and 512 MB of memory for each use. `compile_timeout = 5_000`
   under `[build]` in `potion.toml` gives it 5 seconds. Taking more, or raising
   an error, is a compile error at the annotation. A function of
