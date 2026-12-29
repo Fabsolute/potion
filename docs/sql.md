@@ -305,7 +305,7 @@ module Spending {
 |---|---|
 | `smallint`, `integer`, `bigint` (and the `serial`s) | `int` |
 | `real`, `double precision` | `float` |
-| `numeric` | `string`, its exact digits (a parameter may also be an `int` or a `float`) |
+| `numeric` | `Decimal`, or `string`, its exact digits (a parameter may also be an `int` or a `float`) |
 | `text`, `varchar`, `char`, `citext`, `uuid` | `string` |
 | `bytea` | `bytes` |
 | `boolean` | `bool` |

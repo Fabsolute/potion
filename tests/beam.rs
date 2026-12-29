@@ -12714,6 +12714,115 @@ fn defer_cleanup() {
     );
 }
 
+/// `Decimal`, and `JsonValue`, which gives a struct its own JSON.
+#[test]
+fn decimals_and_json_values() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("decimals");
+    let src = r##"struct Even(n: int): JsonValue<int> {
+    export function to_json(e: Even): int -> e.n;
+    export function from_json(raw: int): Result<Even, string> -> raw % 2 == 0 ? Ok(Even(raw)) : Error("must be even");
+}
+struct Tree(name: string, below: list<Tree>): JsonValue<list<string | list<Tree>>> {
+    export function to_json(t: Tree): list<string | list<Tree>> -> [t.name, t.below];
+    export function from_json(raw: list<string | list<Tree>>): Result<Tree, string> -> match (raw) {
+        [(name: string), (below: list<Tree>)] -> Ok(Tree(name, below)),
+        _ -> Error("not a tree"),
+    };
+}
+struct Form(price: Decimal, even: Even = Even(8), was: Option<Decimal>, all: list<Even>);
+module M {
+    function s(d: Decimal): string -> d.to_string();
+    function d(text: string): Decimal -> Decimal.of(text);
+    export function parsed(): list<Option<string>> ->
+        [t in ["12.50", "-0.0", "+3", "1.5e3", "15e-4", "007", "", ".5", "5.", "1,5", " 1", "1\n", "NaN", "1e99999"] -> Option.map(Decimal.parse(t), s)];
+    export function sums(): list<string> -> [
+        s(d("0.1").add(d("0.2"))), s(d("1.5").add(2)), s(d("1").subtract(d("0.01"))), s(d("-1.5").multiply(d("0.4"))), s(d("99999999999999999999.99").add(d("0.01"))),
+        s(d("10").divide(3, 2)), s(d("-10").divide(6, 2)), s(d("10").divide(d("-0.4"), 0)), s(d("1").divide(8, 2)), s(d("0").divide(5, 3)),
+        s(d("2.5").round()), s(d("-2.5").round()), s(d("2.344").round(2)), s(d("1250").round(-2)), s(d("7").round(3)), s(d("5").negate()), s(Decimal.sum([])),
+    ];
+    export function formats(): list<string> -> [
+        d("12.5").format(2), d("0").format(2), d("-0.05").format(2), d("-0.004").format(2), d("1999.995").format(2), d("3.7").format(0), d("0.001").to_string(),
+    ];
+    export function orders(): list<atom> -> [d("1.10").compare(d("1.1")), d("9.9").compare(10), d("-1").compare(d("-1.01"))];
+    export function same(): bool -> {[d("1.0")]: 1} == {[d("1")]: 1} && d("100") == Decimal(100, 0) && d("1e2") == d("100");
+    export function by_zero(): Decimal -> d("1").divide(0, 2);
+    export function wrong(): Decimal -> d("one");
+    export function negative(): string -> d("1").format(-1);
+    export function read(text: string): Result<Decimal, string> -> Json.decode<Decimal>(text);
+    export function form(text: string): Result<string, string> -> Result.map(Json.decode<Form>(text), f -> Json.encode(f));
+    export function either(text: string): Result<list<Even | string>, string> -> Json.decode<list<Even | string>>(text);
+    export function written(xs: list<Even | string>): string -> Json.encode(xs);
+    export function tree(text: string): Result<string, string> -> Result.map(Json.decode<Tree>(text), t -> "${t.name} ${List.length(t.below)} ${Json.encode(t)}");
+    export function generic<T: json>(x: T): Result<T, string> -> Json.decode<T>(Json.encode(x));
+    export function any(): Result<Option<Decimal>, string> -> generic<Option<Decimal>>(Ok(d("1.5")));
+    export function texts(fields: map<string, list<string>>): Result<string, map<string, string>> -> Result.map(Json.decode_texts<Form>(fields), f -> Json.encode(f));
+}
+"##;
+    let outs = build_bodies(&[("Decimals.potion", &read_example("Decimals.potion")), ("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let ok = |t: &str| format!("{{ok, <<\"{t}\">>}}");
+    let texts = |ts: &[&str]| ts.iter().map(|t| format!("<<\"{t}\">>")).collect::<Vec<_>>().join(", ");
+    assert_erlang(
+        &dir,
+        &[
+            "element(1, 'Potion.Decimals':demo()) =:= true",
+            "element(3, 'Potion.Decimals':demo()) =:= [{ok, <<\"ada@example.com: 67.75\">>}, {error, <<\"customer: not an email: ada\">>}, \
+             {error, <<\"lines[0].price: \\\"1,5\\\" is not a decimal number\">>}]",
+            "element(4, 'Potion.Decimals':demo()) =:= [<<\"3.34\">>, <<\"3.33\">>, <<\"3.33\">>]",
+            &format!(
+                "'Potion.M':parsed() =:= [{}, none, none, none, none, none, none, none, none]",
+                ["12.5", "0", "3", "1500", "0.0015", "7"].map(ok).join(", ")
+            ),
+            &format!(
+                "'Potion.M':sums() =:= [{}]",
+                texts(&["0.3", "3.5", "0.99", "-0.6", "100000000000000000000", "3.33", "-1.67", "-25", "0.13", "0", "3", "-3", "2.34", "1300", "7", "-5", "0"])
+            ),
+            &format!("'Potion.M':formats() =:= [{}]", texts(&["12.50", "0.00", "-0.05", "0.00", "2000.00", "4", "0.001"])),
+            "'Potion.M':orders() =:= [equal, less, greater]",
+            "'Potion.M':same()",
+            "try 'Potion.M':by_zero() catch error:badarith -> true end",
+            "try 'Potion.M':wrong() catch _:_ -> true end",
+            "try 'Potion.M':negative() catch _:_ -> true end",
+            "[catch 'Potion.M':read(T) || T <- [<<\"19.90\">>, <<\"3\">>, <<\"\\\"19.90\\\"\">>]] =:= \
+             [{ok, 'Potion.Decimal':'of'(<<\"19.9\">>)}, {ok, 'Potion.Decimal':'of'(3)}, {ok, 'Potion.Decimal':'of'(<<\"19.9\">>)}]",
+            "'Potion.M':read(<<\"true\">>) =:= {error, <<\"expected float or int or string, found bool\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1.50,\\\"was\\\":\\\"2\\\",\\\"all\\\":[2,4]}\">>) =:= \
+             {ok, <<\"{\\\"price\\\":\\\"1.5\\\",\\\"even\\\":8,\\\"was\\\":\\\"2\\\",\\\"all\\\":[2,4]}\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1,\\\"all\\\":[2,3]}\">>) =:= {error, <<\"all[1]: must be even\">>}",
+            "'Potion.M':form(<<\"{\\\"price\\\":1,\\\"all\\\":[\\\"a\\\"]}\">>) =:= {error, <<\"all[0]: expected int, found string\">>}",
+            "begin {ok, Xs} = 'Potion.M':either(<<\"[2,\\\"a\\\"]\">>), 'Potion.M':written(Xs) =:= <<\"[2,\\\"a\\\"]\">> end",
+            "'Potion.M':tree(<<\"[\\\"a\\\",[[\\\"b\\\",[]]]]\">>) =:= {ok, <<\"a 1 [\\\"a\\\",[[\\\"b\\\",[]]]]\">>}",
+            "'Potion.M':any() =:= {ok, {ok, 'Potion.Decimal':'of'(<<\"1.5\">>)}}",
+            "'Potion.M':texts(#{<<\"price\">> => [<<\" 1.50 \">>], <<\"even\">> => [<<\"\">>], <<\"all\">> => [<<\"2\">>, <<\"4\">>]}) =:= \
+             {ok, <<\"{\\\"price\\\":\\\"1.5\\\",\\\"even\\\":8,\\\"was\\\":null,\\\"all\\\":[2,4]}\">>}",
+            "'Potion.M':texts(#{<<\"price\">> => [<<\"1,5\">>], <<\"even\">> => [<<\"3\">>], <<\"all\">> => [<<\"x\">>]}) =:= \
+             {error, #{<<\"price\">> => <<\"\\\"1,5\\\" is not a decimal number\">>, <<\"even\">> => <<\"must be even\">>, <<\"all\">> => <<\"must be a whole number\">>}}",
+        ],
+    );
+    let own = |raw: &str| format!("{{ export function to_json(a: A): {raw} -> raise \"\"; export function from_json(raw: {raw}): Result<A, string> -> raise \"\"; }}");
+    let use_a = "module Q { export function f(t: string): Result<A, string> -> Json.decode<A>(t); }";
+    for (src, want) in [
+        (format!("struct A(n: int): JsonValue<A> {}\n{use_a}", own("A")), "its `to_json` gives a `A`, whose own JSON is a `A` again"),
+        (format!("struct A(n: int): JsonValue<int | A> {}\n{use_a}", own("int | A")), "whose own JSON is a `A` again"),
+        (format!("struct A(n: int): JsonValue<bytes> {}\n{use_a}", own("bytes")), "(what the `to_json` of `A` gives)"),
+        (format!("struct A(n: int): Json.Tagged<#a>, JsonValue<int> {}\n{use_a}", own("int")), "cannot be both a `JsonValue`"),
+        ("server A(n: int): JsonValue<int> { }".to_string(), "a server cannot implement `JsonValue`"),
+        (format!("struct A(n: int): JsonValue<int> {}\nmodule Q {{ export function f(t: string): Result<A | int, string> -> Json.decode<A | int>(t); }}", own("int")), "look alike in JSON (both whole numbers)"),
+        (format!("struct A(n: int): JsonValue<int | #null> {}\nmodule Q {{ export function f(t: string): Result<Option<A>, string> -> Json.decode<Option<A>>(t); }}", own("int | #null")), "`null` would mean two things"),
+        ("module Q { pure function f(t: string): Result<Decimal, string> -> Json.decode<Decimal>(t); }".to_string(), "pure function"),
+    ] {
+        let e = potion::check_file(Path::new("Q.potion"), &src, &[]).map(|_| ()).expect_err(&src);
+        assert!(e.message.contains(want), "{src}\n{}", e.message);
+    }
+    // A program's own `JsonValue` and `Decimal` come first, and the lib's keep working.
+    let mine = "interface JsonValue for T { function go(x: T): int; }\nstruct Decimal(n: int): JsonValue { export function go(d: Decimal): int -> d.n; }\nmodule Q { export function f(): int -> Decimal(3).go(); }";
+    potion::check_file(Path::new("Q.potion"), mine, &[]).unwrap();
+}
+
 #[test]
 fn dates_and_times() {
     if !have_erlang() {

@@ -5058,6 +5058,7 @@ module LibTour {
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
+| `Decimal` | exact decimal numbers: `Decimal.of("19.90")`, `Decimal.of(20)`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
@@ -5241,6 +5242,51 @@ module Repository {
   there yet. It needs a `/bin/sh` (Linux, macOS), and pure functions cannot
   use it.
 
+### Decimal numbers
+
+A `float` cannot hold 0.1 exactly, so sums of money in floats come out
+wrong. A `Decimal` holds its decimal digits, as many as there are:
+
+```potion
+struct Item(name: string, price: Decimal, quantity: int);
+
+module Till {
+    export function total(items: list<Item>): string {
+        const net = Decimal.sum([i in items -> i.price.multiply(i.quantity)]);
+        const tax = net.multiply(Decimal.of("0.25"));
+        return net.add(tax).format(2);                 // "24.88" for one of 19.90
+    }
+
+    export function each_pays(bill: Decimal, people: int): Decimal {
+        return bill.divide(people, 2);                 // 3.33 for 10 and 3
+    }
+
+    export function free_shipping(total: Decimal): bool {
+        return total.compare(50) != #less;
+    }
+}
+```
+
+- `Decimal.of("19.90")` is for numbers written in the program: it raises if
+  the text is not a number. `Decimal.parse(text)` gives an `Option`, for
+  text from elsewhere: digits, with a sign, a point and an exponent of up to
+  four digits (`"-1.5e3"`) if there are any, and nothing else.
+- The other number of `add`, `subtract`, `multiply`, `divide` and `compare`
+  may be an `int`. There is no operator for them, as for any struct, and a
+  `float` is refused: round it yourself with `Float.to_string`.
+- `a.divide(b, digits)` says how many digits the result has after the point,
+  since a division may never end. It and `round` round halves away from
+  zero, as `Float.round` does. Dividing by 0 raises `badarith`.
+- Zeros at the end are not kept: `Decimal.of("12.50")` is `Decimal.of("12.5")`,
+  by `==` and as the key of a map, and `to_string` gives `"12.5"`. For a
+  price, `format(2)` gives `"12.50"`.
+- `<`, `List.sort`, `List.min` and `List.max` do not know the order of
+  decimals; `compare` gives `#less`, `#equal` or `#greater`. To sort prices,
+  sort by whole cents: `List.sort_by(items, i -> i.price.multiply(100).round().units)`.
+- In [JSON](#json) it is a string, `"12.5"`, and is read from a string or a
+  number. In a database it is a [`numeric`](sql.md#types). Pure functions
+  cannot use it, as with any struct of the lib.
+
 ### Dates and times
 
 ```potion
@@ -5338,6 +5384,7 @@ module Api {
   | `#open \| #closed` | the strings `"open"`, `"closed"` |
   | `#null` | `null` |
   | `Date`, `DateTime` | ISO text: `"2026-12-24"`, `"2026-12-24T09:30:00.000Z"` |
+  | a struct that implements `JsonValue<Raw>`, such as `Decimal` | what its `to_json` gives (see [below](#structs-with-a-json-of-their-own)) |
 
 - Reading a struct: a missing or `null` `Option` field is `#none`; a missing
   field with a default takes the default; any other missing field is an
@@ -5428,8 +5475,9 @@ module Api {
 - `Json.decode_texts<T>(fields)` reads a struct from a `map<string,
   list<string>>`, the texts an HTML form or a query string gives by name, and
   converts each to its field's type (`"3"` to `3`). The fields are strings,
-  numbers, `bool`, `Date`, `DateTime` and atom literals, or an `Option` or a
-  list of one. A list takes all the texts of its name, another field the
+  numbers, `bool`, `Date`, `DateTime`, atom literals and [`JsonValue`
+  structs](#structs-with-a-json-of-their-own) such as `Decimal`, or an
+  `Option` or a list of one. A list takes all the texts of its name, another field the
   last. An empty text is `#none` for an `Option` and a missing value for the
   others but `string`; a missing `bool` is `false` (a box that is not
   ticked), also with a default. The error has a message for every wrong
@@ -5467,7 +5515,42 @@ module Api {
   a number with a fraction or an exponent is a `float`, any other an `int`.
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
-  types without maps, `Json`, `Date` and `DateTime`.
+  types without maps, `Json`, `Date`, `DateTime` and `JsonValue` structs.
+
+#### Structs with a JSON of their own
+
+A struct that implements the lib's `JsonValue<Raw>` is written as another
+value, not as an object of its fields. `to_json` gives it, a `Raw`, which is
+any type with a JSON form, and `from_json` reads one back or says why it
+cannot:
+
+```potion
+struct Email(text: string): JsonValue<string> {
+    export function to_json(e: Email): string -> e.text;
+    export function from_json(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+struct Customer(name: string, email: Email, other: list<Email> = []);
+
+module Customers {
+    // {"name":"Ada","email":"ada@example.com","other":[]}
+    export function show(c: Customer): string -> Json.encode(c);
+
+    // {"name": "Ada", "email": "ada"} gives the error "email: not an email: ada".
+    export function parse(text: string): Result<Customer, string> -> Json.decode<Customer>(text);
+}
+```
+
+- It goes wherever a type with a JSON form does: in fields, lists, maps,
+  `Option`s, `<T: json>`, and in a union with values of other JSON kinds
+  (`Email | int`). A value of another kind than `Raw` is an error of
+  `Json.decode` before `from_json` is called.
+- `Json.decode_texts` reads one too if one text gives its `Raw`, or if `Raw`
+  may be a `string`.
+- A struct can have the same value in a database with [`SqlValue`](sql.md#structs-in-columns).
+- A server cannot implement it, nor a struct that is a `Json.Tagged`. Pure
+  functions cannot read or write one yet.
 
 #### Several structs in JSON
 
@@ -5773,6 +5856,7 @@ are in namespace `Core` (the folder [`lib/Core`](../lib/Core)):
 | `Annotated` | what `annotations<V, Where>(...)` gives |
 | `Caller` | who waits for a server's `call` that [answers later](#replies-that-come-later) |
 | `Template`, `Param` | a text with `${id}` in an annotation, and `id` there |
+| `JsonValue` | a struct that gives its [own JSON](#structs-with-a-json-of-their-own) |
 | `SqlValue` | a struct that [queries](sql.md) take and give |
 | `SqlDatabase`, `SqlRows` | a database that queries run on, and the rows it gives |
 
