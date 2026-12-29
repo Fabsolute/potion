@@ -1360,8 +1360,9 @@ module "Potion.monitor@" {
 //     `params`. `downs` is the same backwards, or `#none` when the block
 //     has an `upgrade` and no `downgrade` (it cannot be gone back past).
 //   `$potion_state/0`, `(vsn, [(field, default, type)])`: the project's
-//     version (or `#undefined`), and the fields with `(#default, value)` or
-//     `#none` and their type as text.
+//     version (or `#undefined`), and the fields with `(#default, value)`,
+//     `(#computed, f)` (`f()` gives the default: the program provides it) or
+//     `#none`, and their type as text.
 //
 // A version without a block did not change the state. With blocks, a
 // version older than the oldest block is not supported.
@@ -1515,6 +1516,7 @@ module "Potion.migrate@" {
         }
         return match (d) {
             (#default, v) -> v,
+            (#computed, compute) -> erlang.apply_fun(compute, []),
             #none -> erlang.throw((#potion_migrate, (#missing_field, f))),
             _ -> erlang.error((#case_clause, d)),
         };
@@ -1643,7 +1645,7 @@ module "Potion.migrate@" {
     function field_problem(had: unknown, d: unknown, t: unknown): unknown {
         return match ((had, d)) {
             ((_, _, old), _) -> old == t ? #ok : (#type_changed, old, t),
-            (false, (#default, _)) -> #ok,
+            (false, (#default | #computed, _)) -> #ok,
             (false, #none) -> #no_default,
             _ -> erlang.error(#function_clause),
         };

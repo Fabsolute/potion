@@ -1747,9 +1747,17 @@ fn started(l: usize, m: &str, start: String) -> String {
     format!("{{'case',{l},{start},[{ok},{err}]}}")
 }
 
+/// Whether a default has a value of the program's `provide` block in it.
+fn takes_provided(e: &Expr) -> bool {
+    crate::provide::is_call(e) || e.children().into_iter().any(takes_provided)
+}
+
 /// A server's or struct's `'$potion_state'/0` and, when it has `migrate`
 /// blocks, `'$potion_migrations'/0` (see `Potion.migrate@` in lib/Core.potion):
 ///   '$potion_state'() -> {<<"0.2.0">>, [{total, {default, 0}, <<"int">>}, ...]}.
+/// A default that takes what the program provides is `{computed, fun() ->
+/// ... end}`, so that asking for the state runs none of the program's code; a
+/// `provided` field that nothing provides has no default.
 ///   '$potion_migrations'() -> [{<<"0.1.0">>, <<"0.2.0">>,
 ///       [{total, fun 'migrate@0.1.0@0.2.0@up@total'/1, [total]}], Downs}].
 fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
@@ -1766,6 +1774,11 @@ fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
         .flatten()
         .map(|f| {
             let default = match &f.default {
+                Some(Expr { kind: ExprKind::Provided(p), .. }) if p.otherwise.is_none() => format!("{{atom,{l},none}}"),
+                Some(d) if takes_provided(d) => {
+                    let body = FnGen::default().expr(d, &Env::new());
+                    tuple(&[format!("{{atom,{l},computed}}"), format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{body}]}}]}}}}")])
+                }
                 Some(d) => tuple(&[format!("{{atom,{l},default}}"), FnGen::default().expr(d, &Env::new())]),
                 None => format!("{{atom,{l},none}}"),
             };

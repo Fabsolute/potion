@@ -15704,6 +15704,7 @@ fn release_update() {
     // `count` became `total` both ways (with a function of an unchanged
     // module); Meter's block raises on its state; Cache's `n` became a
     // string with no block. The tags tell the code apart.
+    // Nothing provides the `Mailer` of Orders, which changes too.
     // 0.2 also has an extern server: its child starts, its modules
     // (and the run time's) come in with the update.
     let common = |tag: &str, extra_child: &str| {
@@ -15718,6 +15719,8 @@ fn release_update() {
                  export function setting(): Option<string> {{ return Env.get(\"UPD_SETTING\"); }}\n\
                  export function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
              }}\n\
+             interface Mailer for M {{ function send(m: M): string; }}\n\
+             struct Orders(mailer: Mailer = provided) {{ export function tag(o: Orders): string -> \"{tag}\"; }}\n\
              supervisor App {{ Counter(); Meter(); Cart(user_id: _);{extra_child} }}\n"
         )
     };

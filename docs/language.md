@@ -4616,8 +4616,9 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
   server without blocks: a field with the same name and type is kept, a new
   field gets its default (`note` above), a removed field is dropped
   (`cents`). A field whose type changed without an `upgrade`, a new field
-  without a default, or a function value in the state needs a restart of
-  the server, which starts from its initial state.
+  without a default (a `provided` one that nothing provides has none), or a
+  function value in the state needs a restart of the server, which starts
+  from its initial state.
 - An `upgrade` with no parameters gives a new field's value. A later
   block's parameters are the fields of the state before it, those made by
   earlier blocks included: when 0.2 added `owner: atom` and 0.3 made it a
