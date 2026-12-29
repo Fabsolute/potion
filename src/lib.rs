@@ -44,6 +44,7 @@ pub mod repl;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 pub use error::{CompileError, Warning};
 
@@ -445,7 +446,7 @@ struct Whole<'a> {
     shareds: &'a [externs::Shared],
     index: &'a externs::ExternIndex,
     /// The declarations before `resolve::qualified_types`.
-    snapshot: &'a [ast::Module],
+    snapshot: &'a [Rc<ast::Module>],
     /// The program's modules are named like the lib's (see [`own`]).
     marked: bool,
     /// The only declarations to compile, with what they reach: those with
@@ -710,7 +711,7 @@ fn run_kept(
     if let Some(known) = known {
         return Ok(Ok(known));
     }
-    let snapshot: Vec<ast::Module> = copy.iter().map(|u| u.module.clone()).collect();
+    let snapshot: Vec<Rc<ast::Module>> = copy.iter().map(|u| Rc::new(u.module.clone())).collect();
     for u in &mut copy {
         let (lib, package) = (u.lib, u.package);
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && (whole.sees)(lib, package, n)).cloned());
@@ -1267,7 +1268,7 @@ fn compile_units(
         return Ok(Vec::new());
     }
     // Other modules' types by their definitions.
-    let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
+    let snapshot: Vec<Rc<ast::Module>> = units.iter().map(|u| Rc::new(u.module.clone())).collect();
     for u in &mut units {
         let (lib, package) = (u.lib, u.package);
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
@@ -2071,7 +2072,7 @@ pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
             Ok(m)
         })
         .collect::<Result<_, CompileError>>()?;
-    let load = |n: &str| resolved.iter().find(|m| m.name == n).cloned();
+    let load = |n: &str| resolved.iter().find(|m| m.name == n).map(|m| Rc::new(m.clone()));
     let locals: Vec<String> = module.externs.iter().map(|e| e.name.clone()).collect();
     resolve::resolve(&mut module, &|c| names.iter().any(|n| n == c), &|_| true, &|n| locals.iter().any(|l| l == n), None)?;
     resolve::qualified_types(&mut module, &load)?;
@@ -2427,10 +2428,12 @@ fn find_open_returns(main: &mut Ready, path: &Path, source: &str, search: &[Path
     let all: Vec<(String, typecheck::Interface)> =
         others.iter().flat_map(|r| r.interfaces.iter().filter(|(n, _)| !main.interfaces.contains_key(*n))).map(|(n, i)| (n.clone(), i.clone())).collect();
     for (n, i) in all {
-        main.interfaces.entry(n).or_insert(i);
+        if !main.interfaces.contains_key(&n) {
+            main.interfaces.insert(n, i);
+        }
     }
     for r in &mut others {
-        for (n, i) in &main.interfaces {
+        for (n, i) in main.interfaces.iter() {
             if !r.interfaces.contains_key(n) {
                 r.interfaces.insert(n.clone(), i.clone());
             }
@@ -2605,18 +2608,18 @@ fn ready_declaration(
             }
         })
     };
-    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<ast::Module>>> = Default::default();
-    let load = |name: &str| -> Option<ast::Module> {
+    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<ast::Module>>>> = Default::default();
+    let load = |name: &str| -> Option<Rc<ast::Module>> {
         if let Some(m) = cache.borrow().get(name) {
             return m.clone();
         }
         if let Some(m) = sibling(name) {
-            return Some(m);
+            return Some(Rc::new(m));
         }
         // The declaration being checked, for another one of its file that
         // names its types (`Topic<string, Rooms.ChatMsg>` next to `Rooms`).
         if name == own_name {
-            return Some(me.clone());
+            return Some(Rc::new(me.clone()));
         }
         let m = match file_of(name) {
             Some(f) => {
@@ -2628,7 +2631,7 @@ fn ready_declaration(
                 // (`supervisor Payments` next to `supervisor App`), as a
                 // whole-folder build finds them.
                 for d in &decls {
-                    cache.borrow_mut().entry(d.name.clone()).or_insert_with(|| Some(d.clone()));
+                    cache.borrow_mut().entry(d.name.clone()).or_insert_with(|| Some(Rc::new(d.clone())));
                 }
                 decls.into_iter().find(|d| d.name == name)
             }
@@ -2638,12 +2641,13 @@ fn ready_declaration(
                 None => builtin::modules().iter().find(|m| m.name == name && name != me.name).cloned(),
             }
             .map(|m| ast::Module { replaced: replaced.clone(), ..m }),
-        };
+        }
+        .map(Rc::new);
         cache.borrow_mut().insert(name.to_string(), m.clone());
         m
     };
     let modules = |name: &str| -> Option<ast::Module> {
-        let mut m = load(name)?;
+        let mut m = (*load(name)?).clone();
         // What is checked in the declaration being checked, by full name, as
         // written in the module's namespace and `use` lines (`Router` is
         // `Web.Router`): an interface's default bodies, and the defaults of
@@ -3462,7 +3466,7 @@ const BODIES_MODULE: &str = "ExternBodies@";
 /// stays the type of the values the lib's other functions give.
 fn hide_lib_module(interfaces: &mut typecheck::Interfaces, name: &str, lib: typecheck::Interface) {
     for (key, sig) in lib.into_iter().filter(|(key, _)| key.starts_with(' ')) {
-        interfaces.entry(name.to_string()).or_default().entry(key).or_insert(sig);
+        interfaces.at(name).entry(key).or_insert(sig);
     }
 }
 
@@ -3497,7 +3501,7 @@ fn extern_types(module: &ast::Module, block: &str, function: &str, params: usize
 /// function, parameters)`, those of a file compiled here, else resolved here as a file
 /// of only extern declarations means them (no `namespace`, no `use`). A
 /// type that does not resolve stays as written.
-fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str, usize) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<ast::Module>) {
+fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str, usize) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<Rc<ast::Module>>) {
     fn named(t: &ast::Type) -> bool {
         let found = std::cell::Cell::new(false);
         let _ = t.resolve(&|n, a| {
