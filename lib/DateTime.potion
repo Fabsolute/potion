@@ -15,7 +15,7 @@ extern module unicode {
 /// A moment in time: milliseconds since 1970-01-01T00:00:00Z, always UTC.
 /// There are no named time zones: only fixed offsets (in minutes, as
 /// `180` for +03:00) and the offset of the machine's local time.
-struct DateTime(unix_ms: int) {
+struct DateTime(unix_ms: int): Add<Duration>, Compare<DateTime> {
     /// Now, from the machine's clock.
     export inline function now(): DateTime {
         return DateTime(erlang.system_time(#millisecond));
@@ -70,11 +70,14 @@ struct DateTime(unix_ms: int) {
     }
 
     /// `d` later (earlier when its parts are negative).
-    export inline function add(t: DateTime, d: Duration): DateTime {
+    export function add(t: DateTime, d: Duration): DateTime {
         return DateTime(t.unix_ms + d.to_ms());
     }
 
     /// The milliseconds from `other` to `t`: positive when `t` is later.
+    export function compare(t: DateTime, other: DateTime): #less | #equal | #greater ->
+        t.unix_ms < other.unix_ms ? #less : t.unix_ms == other.unix_ms ? #equal : #greater;
+
     export inline function diff_ms(t: DateTime, other: DateTime): int {
         return t.unix_ms - other.unix_ms;
     }

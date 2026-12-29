@@ -1,0 +1,6 @@
+namespace Core;
+
+/// `a < b`, `a <= b`, `a > b` and `a >= b` of a struct, by `a.compare(b)`.
+interface Compare<Other> for T {
+    function compare(a: T, b: Other): #less | #equal | #greater;
+}

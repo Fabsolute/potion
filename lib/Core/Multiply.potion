@@ -1,0 +1,6 @@
+namespace Core;
+
+/// `a * b` of a struct: `a.multiply(b)`.
+interface Multiply<Other> for T {
+    function multiply(a: T, b: Other): T;
+}

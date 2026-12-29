@@ -1,0 +1,6 @@
+namespace Core;
+
+/// `a / b` of a struct: `a.divide(b)`.
+interface Divide<Other> for T {
+    function divide(a: T, b: Other): T;
+}

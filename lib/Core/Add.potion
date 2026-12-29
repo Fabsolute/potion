@@ -1,0 +1,6 @@
+namespace Core;
+
+/// `a + b` of a struct: `a.add(b)`.
+interface Add<Other> for T {
+    function add(a: T, b: Other): T;
+}

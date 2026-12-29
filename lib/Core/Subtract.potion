@@ -1,0 +1,6 @@
+namespace Core;
+
+/// `a - b` of a struct: `a.subtract(b)`.
+interface Subtract<Other> for T {
+    function subtract(a: T, b: Other): T;
+}

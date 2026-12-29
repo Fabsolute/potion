@@ -6370,6 +6370,11 @@ impl FnCtx<'_> {
                 } else {
                     (self.expr(l, scopes)?, self.expr(r, scopes)?)
                 };
+                if let Some(t) = self.struct_operator(op, l, r, &lt, &rt, span, scopes)? {
+                    e.kind = std::mem::replace(&mut l.kind, ExprKind::Bool(false));
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
                 let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or) && !op.bitwise();
@@ -7733,6 +7738,69 @@ impl FnCtx<'_> {
         e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
         e.ty = Some(ret.clone());
         Ok(ret)
+    }
+
+    /// `a + b` where `a` is a struct that implements `Add`, `Compare`, ...:
+    /// the call `a.add(b)`, left in `l`. Both sides are checked already.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_operator(&self, op: BinOp, l: &mut Expr, r: &mut Expr, lt: &Type, rt: &Type, span: Span, scopes: &Scopes) -> Result<Option<Type>> {
+        let (iface, f) = match op {
+            BinOp::Add => ("Add", "add"),
+            BinOp::Sub => ("Subtract", "subtract"),
+            BinOp::Mul => ("Multiply", "multiply"),
+            BinOp::Div => ("Divide", "divide"),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => ("Compare", "compare"),
+            _ => return Ok(None),
+        };
+        let full = format!("Core.{iface}");
+        let has = |t: &Type| match t {
+            Type::Struct(s, args) => implemented(s, args, &full).is_some(),
+            Type::Var(v) => bound_of(v).is_some_and(|b| b.interfaces.iter().any(|i| matches!(i, Type::Interface(n, _) if *n == full))),
+            _ => false,
+        };
+        if !has(lt) {
+            if let Type::Struct(s, _) = lt {
+                return Err(CompileError::new(format!("operator `{op}` cannot be applied to `{lt}` and `{rt}`: `{s}` does not implement `{iface}`"), span));
+            }
+            if has(rt) {
+                return Err(CompileError::new(format!("operator `{op}` cannot be applied to `{lt}` and `{rt}`: the `{rt}` stands on the left"), span));
+            }
+            return Ok(None);
+        }
+        // The checked sides stand in as variables while the call is checked.
+        let (a, b) = (fresh("left"), fresh("right"));
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(a.clone(), lt.clone()), (b.clone(), rt.clone())]));
+        let var = |n: &str, at: Span| Expr::new(ExprKind::Var(n.into()), at);
+        let mut call = Expr::new(ExprKind::MethodCall(Box::new(var(&a, l.span)), f.into(), vec![var(&b, r.span)]), span);
+        let mut t = self.expr(&mut call, &inner)?;
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        for (name, side) in [(&a, &mut *l), (&b, &mut *r)] {
+            let mut value = Some(std::mem::replace(side, Expr::new(ExprKind::Bool(false), span)));
+            put(&mut call, name, &mut value);
+        }
+        if iface == "Compare" {
+            let (eq, atom) = match op {
+                BinOp::Lt => (BinOp::Eq, "less"),
+                BinOp::Gt => (BinOp::Eq, "greater"),
+                BinOp::Le => (BinOp::Ne, "greater"),
+                _ => (BinOp::Ne, "less"),
+            };
+            let atom = Expr { ty: Some(Type::AtomLit(atom.into())), ..Expr::new(ExprKind::Atom(atom.into()), span) };
+            call = Expr::new(ExprKind::Binary(eq, Box::new(call), Box::new(atom)), span);
+            t = Type::Bool;
+        }
+        call.ty = Some(t.clone());
+        *l = call;
+        Ok(Some(t))
     }
 
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
