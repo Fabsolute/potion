@@ -940,6 +940,20 @@ pub struct Annotation {
     /// What [`crate::consts`] found wrong with it by computing: told once the
     /// type checker is content with it.
     pub problem: Option<CompileError>,
+    /// The functions marked `@validates` that validate it (with those before
+    /// it) and that [`crate::consts`] cannot compute: they are run once the
+    /// program is checked (see [`crate::runner`]).
+    pub asks: Vec<Ask>,
+}
+
+/// A call to run while compiling.
+#[derive(Debug, Clone)]
+pub struct Ask {
+    /// The module of the function and its name.
+    pub module: String,
+    pub function: String,
+    /// Constants.
+    pub args: Vec<Expr>,
 }
 
 #[derive(Debug, Clone)]

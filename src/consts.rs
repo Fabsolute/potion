@@ -342,6 +342,8 @@ struct Folder<'a> {
     vars: RefCell<Vec<Option<HashMap<String, Value>>>>,
     /// How many more calls the function being computed may make.
     calls: Cell<usize>,
+    /// The last computation was given up: it made too many.
+    many: Cell<bool>,
 }
 
 /// The most calls one computation makes, and the most inside each other: a
@@ -364,6 +366,7 @@ pub fn expand(module: &mut Module, loader: Loader) -> Result<()> {
         locals: Default::default(),
         vars: Default::default(),
         calls: Cell::new(0),
+        many: Cell::new(false),
     };
     for c in module.consts.iter_mut() {
         let v = folder.constant(&folder.me, &c.name).map_err(|f| f.error)?;
@@ -866,6 +869,7 @@ impl Folder<'_> {
             return not_constant(format!("`{name}` is not computed when compiling: its body is more than one expression"), span);
         };
         if self.calls.get() == 0 || self.vars.borrow().len() > DEEPEST_CALL {
+            self.many.set(true);
             return failed(format!("computing `{name}` takes too many calls"), span);
         }
         self.calls.set(self.calls.get() - 1);
@@ -1008,16 +1012,17 @@ impl Folder<'_> {
         let mut known: Vec<Option<Known>> = Vec::new();
         for a in annotations.iter_mut() {
             (a.key, a.problem) = (None, None);
+            a.asks.clear();
             known.push(None);
             let core = validates(me, a);
             if core || a.name == "annotation" {
-                // The functions that will be computed can be.
+                // The functions whose result is needed here can be computed.
+                // (What one with `@validates` says may come later.)
                 let AnnotationTarget::Function(name) = &a.target else { continue };
                 let Some(f) = me.functions.iter().find(|f| f.name == *name) else { continue };
-                if core || is_key(&f.ret) {
+                if !core && is_key(&f.ret) {
                     if let Err(why) = self.computable(me, f, &mut HashSet::new()) {
-                        let what = if core { "a function with `@validates`" } else { "an annotation that gives a `Json.Key`" };
-                        problem(a, format!("{what} is computed when compiling, and `{}` cannot be: {}", arity::plain(name), why.message), why.span);
+                        problem(a, format!("an annotation that gives a `Json.Key` is computed when compiling, and `{}` cannot be: {}", arity::plain(name), why.message), why.span);
                     }
                 }
                 continue;
@@ -1067,9 +1072,16 @@ impl Folder<'_> {
                         let last = *pick.iter().max().expect("not empty");
                         let Some(f) = self.function_of(&home, name, args.len()) else { continue };
                         self.calls.set(MOST_CALLS);
+                        self.many.set(false);
                         let a = &mut annotations[last];
                         let span = a.span;
-                        match self.run(&home, &f, args, span) {
+                        let mut ask = || a.asks.push(Ask { module: home.name.clone(), function: name.clone(), args: args.iter().map(|v| v.expr(f.span)).collect() });
+                        if self.computable(&home, &f, &mut HashSet::new()).is_err() {
+                            ask();
+                            continue;
+                        }
+                        match self.run(&home, &f, args.clone(), span) {
+                            Err(_) if self.many.get() => ask(),
                             // `Error(text)`: `(#error, text)`.
                             Ok(Value::Tuple(vs)) => {
                                 if let [_, v] = vs.as_slice() {

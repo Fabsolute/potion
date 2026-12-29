@@ -25,6 +25,7 @@ pub mod patterns;
 pub mod project;
 pub mod provide;
 pub mod regex;
+pub mod runner;
 pub mod release;
 pub mod resolve;
 pub mod rustgen;
@@ -89,6 +90,9 @@ pub struct Options {
     /// "Potion.monitor@"`) kept even when nothing calls them (see
     /// [`runtime_modules`]).
     pub runtime: Vec<String>,
+    /// The code runs in the compiler itself (see [`runner`]). With `no_nif`
+    /// and `beam_fallback`.
+    pub computing: bool,
 }
 
 /// See [`Options::prompt`].
@@ -360,6 +364,214 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
     })
 }
 
+/// A declaration that is compiled.
+#[derive(Clone)]
+struct Unit {
+    /// Which package it is from: 0 the program itself, `k` the package
+    /// `packages[k - 1]`.
+    package: usize,
+    /// The declaration's own file (its main file, for a `partial` one).
+    path: PathBuf,
+    source: String,
+    module: ast::Module,
+    /// A `lib` module: compiled only if called.
+    lib: bool,
+    /// The files of its group (see `partial`), when there are several.
+    parts: Vec<(PathBuf, String)>,
+    /// Which group it came from: declarations of one group share `use`
+    /// lines and extern blocks.
+    group: usize,
+    /// Warnings found while merging `partial` declarations.
+    notes: Vec<Warning>,
+}
+
+/// Gives every declaration of a file (of a group) a `use` line's `used` as
+/// any of them has it.
+fn share_uses(units: &mut [Unit]) {
+    let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+    for u in units.iter() {
+        for x in &u.module.uses {
+            *used.entry((u.group, x.span)).or_default() |= x.used;
+        }
+    }
+    for u in units.iter_mut() {
+        let group = u.group;
+        for x in &mut u.module.uses {
+            x.used = used[&(group, x.span)];
+        }
+    }
+}
+
+impl Unit {
+    /// The error, in the file of the part it is in.
+    fn err(&self, error: CompileError) -> FileError {
+        match self.parts.get(error.span.file as usize) {
+            Some((path, source)) => FileError { path: path.clone(), source: source.clone(), error },
+            None => FileError { path: self.path.clone(), source: self.source.clone(), error },
+        }
+    }
+}
+
+/// What [`finish`] knows of the whole program besides its units.
+struct Whole<'a> {
+    options: &'a Options,
+    project: Option<&'a project::Project>,
+    packages: &'a [project::Project],
+    /// How many units were given, the first ones; the others were found.
+    given: usize,
+    /// The names of all declarations, and those of the lib's.
+    names: &'a [String],
+    lib_names: &'a [String],
+    /// Whether the lib (`true`), or package `k`, sees a declaration.
+    sees: &'a dyn Fn(bool, usize, &str) -> bool,
+    /// The shared extern declarations of each package.
+    shareds: &'a [externs::Shared],
+    index: &'a externs::ExternIndex,
+    /// The declarations before `resolve::qualified_types`.
+    snapshot: &'a [ast::Module],
+    /// The program's modules are named like the lib's (see [`own`]).
+    marked: bool,
+    /// The only declarations to compile, with what they reach: those with
+    /// code to run while compiling (see [`compute`]).
+    roots: Option<Vec<String>>,
+}
+
+/// Runs calls while compiling: `calls[i]`, of functions of `units` (whose
+/// types are known by name), gives the i-th answer.
+///
+/// Each call becomes a function of its own in the module it calls, so that a
+/// private function can be called too. Of a plain module only the functions
+/// that they may reach are kept.
+fn compute(mut units: Vec<Unit>, whole: &Whole, calls: &[ast::Ask]) -> Result<Result<Vec<runner::Answer>, runner::Failed>, FileError> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut names = Vec::new();
+    for (i, c) in calls.iter().enumerate() {
+        let Some(u) = units.iter_mut().find(|u| u.module.name == c.module) else {
+            return Ok(Err(runner::Failed::Broken(format!("no module `{}`", c.module))));
+        };
+        let Some(f) = u.module.functions.iter().find(|f| f.name == c.function) else {
+            return Ok(Err(runner::Failed::Broken(format!("no function `{}`", c.function))));
+        };
+        let call = ast::Expr::new(ast::ExprKind::Call(arity::plain(&f.name).to_string(), c.args.clone()), f.span);
+        let asked = ast::Function {
+            visibility: ast::Visibility::Export,
+            pure: false,
+            portable: false,
+            inline: false,
+            name: format!("computed@{i}"),
+            params: Vec::new(),
+            clauses: ast::Clauses::None,
+            body: vec![ast::Stmt::Return { value: Some(call), span: f.span }],
+            ..f.clone()
+        };
+        u.module.functions.push(asked);
+        names.push((codegen::beam_module(&c.module), format!("computed@{i}")));
+        if !roots.contains(&c.module) {
+            roots.push(c.module.clone());
+        }
+    }
+    for u in units.iter_mut().filter(|u| roots.contains(&u.module.name)) {
+        keep_mentioned(&mut u.module);
+    }
+    for a in units.iter_mut().flat_map(|u| &mut u.module.annotations) {
+        a.asks.clear();
+    }
+    let options = Options {
+        no_nif: true,
+        beam_fallback: true,
+        tests: Tests::Leave,
+        keep_ast: false,
+        all_lib: false,
+        runtime: Vec::new(),
+        prompt: None,
+        computing: true,
+        ..whole.options.clone()
+    };
+    let outputs = finish(units, &Whole { options: &options, roots: Some(roots), ..*whole })?;
+    let forms: Vec<&str> = outputs.iter().filter(|o| !o.extern_only).map(|o| o.forms.as_str()).collect();
+    Ok(runner::run(&forms, &names))
+}
+
+/// Tells what the functions marked `@validates` said of the annotations: the
+/// first that is wrong is an error, with its unit's place in `units`.
+fn validated(
+    units: &mut [Unit],
+    asks: &[ast::Ask],
+    asked: &[(String, String, error::Span)],
+    answers: Result<Vec<runner::Answer>, runner::Failed>,
+) -> Result<(), (usize, CompileError)> {
+    use runner::{Answer, Failed, Term};
+    let place = |module: &str| units.iter().position(|u| u.module.name == module);
+    let who = |ask: &ast::Ask, annotation: &str| {
+        let short = own::shown(&ask.module);
+        format!("`{}` of `{}`, which validates `@{annotation}`,", arity::plain(&ask.function), short.rsplit('.').next().unwrap_or(&short))
+    };
+    let answers = match answers {
+        Ok(answers) => answers,
+        // (A build fails on its own then.)
+        Err(Failed::NoErlang) => {
+            let (module, annotation, span) = &asked[0];
+            if let Some(k) = place(module) {
+                let text = format!("{} was not run: Erlang (`erl`) could not be started", who(&asks[0], annotation));
+                units[k].notes.push(Warning::new(text, *span));
+            }
+            return Ok(());
+        }
+        Err(Failed::Broken(why)) => {
+            let (module, annotation, span) = &asked[0];
+            let message = format!("{} could not be run (this is a Potion compiler bug): {why}", who(&asks[0], annotation));
+            return Err((place(module).unwrap_or(0), CompileError::new(message, *span)));
+        }
+    };
+    for ((ask, (module, annotation, span)), answer) in asks.iter().zip(asked).zip(answers) {
+        let k = place(module).unwrap_or(0);
+        let message = match answer {
+            // `Error(text)`: `(#error, text)`.
+            Answer::Value(Term::Tuple(ts)) if ts.len() == 2 => ts[1].text().unwrap_or_default(),
+            Answer::Value(_) => continue,
+            Answer::Raised(why) => format!("{} raises an error: {why}", who(ask, annotation)),
+            Answer::Late => format!("{} takes longer than {} seconds", who(ask, annotation), runner::LIMIT.as_secs()),
+            Answer::Memory => format!("{} uses more than {} MB of memory", who(ask, annotation), runner::MEMORY),
+        };
+        return Err((k, CompileError::new(message, *span)));
+    }
+    Ok(())
+}
+
+/// Leaves out a plain module's functions that its `computed@` ones cannot
+/// reach: those whose name is nowhere in the code that is kept.
+fn keep_mentioned(module: &mut ast::Module) {
+    if !module.is_module() || !module.implements.is_empty() {
+        return;
+    }
+    // (By every word of the syntax tree's text: more than are called, never
+    // fewer.)
+    let words = |text: String, out: &mut std::collections::HashSet<String>| {
+        out.extend(text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
+    };
+    let mut named = std::collections::HashSet::new();
+    words(format!("{:?} {:?}", module.consts, module.natives), &mut named);
+    let mut kept: Vec<bool> = module.functions.iter().map(|f| f.name.contains('@') || f.name.starts_with(ast::EXTERN_BODY_PREFIX)).collect();
+    let mut looked = vec![false; kept.len()];
+    while let Some(i) = (0..kept.len()).find(|&i| kept[i] && !looked[i]) {
+        looked[i] = true;
+        words(format!("{:?} {:?}", module.functions[i].body, module.functions[i].params), &mut named);
+        for (j, f) in module.functions.iter().enumerate() {
+            kept[j] |= named.contains(arity::plain(&f.name));
+        }
+    }
+    let mut i = 0;
+    module.functions.retain(|_| {
+        i += 1;
+        kept[i - 1]
+    });
+    let left: Vec<String> = module.functions.iter().map(|f| f.name.clone()).collect();
+    // (Nor `@validates`: the annotations it names may be left out.)
+    let drop: Vec<bool> = module.annotations.iter().map(|a| matches!(&a.target, ast::AnnotationTarget::Function(n) if !left.contains(n)) || consts::validates(module, a)).collect();
+    let mut drop = drop.into_iter();
+    module.annotations.retain(|_| !drop.next().unwrap_or_default());
+}
+
 fn compile_units(
     files: Vec<(PathBuf, String)>,
     search: &[PathBuf],
@@ -369,50 +581,6 @@ fn compile_units(
 ) -> Result<Vec<CompileOutput>, FileError> {
     // Not those of a program compiled before.
     ast::forget_type_names();
-    struct Unit {
-        /// Which package it is from: 0 the program itself, `k` the package
-        /// `packages[k - 1]`.
-        package: usize,
-        /// The declaration's own file (its main file, for a `partial` one).
-        path: PathBuf,
-        source: String,
-        module: ast::Module,
-        /// A `lib` module: compiled only if called.
-        lib: bool,
-        /// The files of its group (see `partial`), when there are several.
-        parts: Vec<(PathBuf, String)>,
-        /// Which group it came from: declarations of one group share `use`
-        /// lines and extern blocks.
-        group: usize,
-        /// Warnings found while merging `partial` declarations.
-        notes: Vec<Warning>,
-    }
-    /// Gives every declaration of a file (of a group) a `use` line's `used` as
-    /// any of them has it.
-    fn share_uses(units: &mut [Unit]) {
-        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
-        for u in units.iter() {
-            for x in &u.module.uses {
-                *used.entry((u.group, x.span)).or_default() |= x.used;
-            }
-        }
-        for u in units.iter_mut() {
-            let group = u.group;
-            for x in &mut u.module.uses {
-                x.used = used[&(group, x.span)];
-            }
-        }
-    }
-
-    impl Unit {
-        /// The error, in the file of the part it is in.
-        fn err(&self, error: CompileError) -> FileError {
-            match self.parts.get(error.span.file as usize) {
-                Some((path, source)) => FileError { path: path.clone(), source: source.clone(), error },
-                None => FileError { path: self.path.clone(), source: self.source.clone(), error },
-            }
-        }
-    }
     // The lib's recursive types are defined before the program's: a program
     // may have a `module Json` with a `type Json` of its own.
     builtin::modules();
@@ -824,6 +992,43 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    let whole = Whole {
+        options,
+        project,
+        packages,
+        given,
+        names: &names,
+        lib_names: &lib_names,
+        sees: &sees,
+        shareds: &shareds,
+        index: &index,
+        snapshot: &snapshot,
+        marked: !marked.is_empty(),
+        roots: None,
+    };
+    finish(units, &whole)
+}
+
+/// Checks the units, whose types are known by name, and generates their code.
+fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, FileError> {
+    let &Whole { options, project, packages, given, names, lib_names, sees, shareds, index, snapshot, marked, .. } = whole;
+    let shared = &shareds[0];
+    let is_package = project.is_some_and(|p| p.package.is_some());
+    let config = project.and_then(|p| p.config.as_ref()).filter(|_| whole.roots.is_none());
+    // The calls to run while compiling, once all is checked: each with the
+    // unit and the annotation it is about.
+    let mut asked: Vec<(usize, String, error::Span)> = Vec::new();
+    let mut asks: Vec<ast::Ask> = Vec::new();
+    for (k, u) in units.iter_mut().enumerate() {
+        for a in &mut u.module.annotations {
+            for ask in std::mem::take(&mut a.asks) {
+                asked.push((k, a.name.clone(), a.span));
+                asks.push(ask);
+            }
+        }
+    }
+    let asked: Vec<(String, String, error::Span)> = asked.into_iter().map(|(k, a, span)| (units[k].module.name.clone(), a, span)).collect();
+    let before = if asks.is_empty() { Vec::new() } else { units.clone() };
     // What `= provided` stands for, now that the types are known by name.
     let provision = {
         let mut parts: Vec<provide::Part> = units.iter_mut().map(|u| provide::Part { package: u.package, lib: u.lib, module: &mut u.module }).collect();
@@ -874,7 +1079,7 @@ fn compile_units(
     let on_demand: Vec<String>;
     let lib_mates: Vec<(usize, ast::Module)>;
     {
-        let roots = |k: usize, u: &Unit| provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
+        let roots = |k: usize, u: &Unit| if let Some(roots) = &whole.roots { roots.contains(&u.module.name) } else { provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given } };
         let reach = |mut reached: Vec<String>| {
             let mut k = 0;
             while k < reached.len() {
@@ -1105,7 +1310,7 @@ fn compile_units(
                     return Err(FileError { path: own.1.clone(), source: own.2.clone(), error: CompileError::new(message, own.3) });
                 }
             }
-            let error = with_skipped_note(error, &index);
+            let error = with_skipped_note(error, index);
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(u.err(error));
         }
@@ -1135,9 +1340,20 @@ fn compile_units(
     for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib) {
         literals.extend(regex::literals(&u.module).into_iter().map(|l| (k, l)));
     }
+    if options.computing {
+        literals.clear();
+    }
     let only: Vec<regex::Literal> = literals.iter().map(|(_, l)| l.clone()).collect();
     if let Err((i, error)) = regex::check(&only) {
         return Err(units[literals[i].0].err(error));
+    }
+    // What the functions marked `@validates` say.
+    // (Declarations the program does not reach are not checked.)
+    let reached = |module: &str| units.iter().any(|u| u.module.name == module);
+    let (asks, asked): (Vec<_>, Vec<_>) = asks.into_iter().zip(asked).filter(|(_, (module, ..))| reached(module)).unzip();
+    if !asks.is_empty() {
+        let answers = compute(before, whole, &asks)?;
+        validated(&mut units, &asks, &asked, answers).map_err(|(k, e)| units[k].err(e))?;
     }
     // The Potion bodies of a shared declaration file, on their own (they are
     // checked again in each module that calls them).
@@ -1150,7 +1366,7 @@ fn compile_units(
             &|c| names.iter().any(|n| n == c),
             &|c| lib_names.iter().any(|n| n == c),
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
-            project.is_some().then_some(names.as_slice()),
+            project.is_some().then_some(names),
         )
         .and_then(|_| {
             let load = |n: &str| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned();
@@ -1412,7 +1628,7 @@ fn compile_units(
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), options);
     let mut outputs: Vec<CompileOutput> = outputs.into_iter().chain(runtimes).collect();
-    if !marked.is_empty() {
+    if marked {
         own::finish(&mut outputs);
     }
     Ok(outputs)
@@ -3165,6 +3381,9 @@ fn lower_rust_calls(
                             ),
                             e.span,
                         ));
+                    }
+                    if self.options.computing {
+                        return Err(CompileError::new(format!("`{path}` is a Rust function, and only Potion code runs while compiling, as this does: {add_body}"), e.span));
                     }
                     return Err(CompileError::new(
                         format!("`{path}` is a Rust function, which runs only in the NIF, and {setting} is on: {add_body}, or turn {setting} off"),

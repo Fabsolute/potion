@@ -30,14 +30,31 @@ module ValidatedAnnotations {
     // It may call other `pure` functions.
     pure function fits(length: int, step: int): bool -> length % step == 0;
 
+    // The days a field is about: `@days("Mon Tue")`.
+    @annotation<Field>(unique: true)
+    export function days(names: string): string -> names;
+
+    // Any `pure` code: it runs while compiling.
+    @validates(days)
+    pure function a_week(names: string): Result<void, string> {
+        let found = 0;
+        for (const name in String.split(names, " ")) {
+            if (!List.contains(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], name)) {
+                return Error("`${name}` is no day");
+            }
+            found += 1;
+        }
+        return found > 7 ? Error("a week has 7 days, not ${found}") : Ok();
+    }
+
     // The key of a field in JSON, as `@Json.name` gives it.
     @annotation<Field>(unique: true)
     export pure function column(name: string): Json.Key -> Json.Key("col_${name}");
 
     export function demo(): (string, list<(string, Hour)>) {
-        const meeting = Meeting(9, room: "Blue");
+        const meeting = Meeting(9, on: "Mon", room: "Blue");
         return (
-            Json.encode(meeting),    // {"start":9,"col_room":"Blue"}
+            Json.encode(meeting),    // {"start":9,"on":"Mon","col_room":"Blue"}
             [a in annotations<Hour, Field>(meeting) -> (a.name, a.value)],
         );
     }
@@ -45,5 +62,6 @@ module ValidatedAnnotations {
 
 struct Meeting(
     @ValidatedAnnotations.hours(9, 17) @ValidatedAnnotations.every(2) start: int,
+    @ValidatedAnnotations.days("Mon Wed Fri") on: string,
     @ValidatedAnnotations.column("room") room: string,
 );

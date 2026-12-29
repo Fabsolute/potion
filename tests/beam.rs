@@ -14069,10 +14069,10 @@ module K {
     let checks = [
         r##"'Potion.K':copy(<<"{\"col_n\": 2, \"-a\": \"x\"}">>) =:= <<"{\"col_n\":2,\"-a\":\"x\"}">>"##,
         r##"'Potion.K':copy(<<"{\"col_n\": 1, \"-a\": \"x\"}">>) =:= <<"col_n: must be even">>"##,
-        r##"element(1, 'Potion.ValidatedAnnotations':demo()) =:= <<"{\"start\":9,\"col_room\":\"Blue\"}">>"##,
+        r##"element(1, 'Potion.ValidatedAnnotations':demo()) =:= <<"{\"start\":9,\"on\":\"Mon\",\"col_room\":\"Blue\"}">>"##,
         "begin [{<<\"start\">>, _}] = element(2, 'Potion.ValidatedAnnotations':demo()), true end",
         // What only the compiler calls is left out.
-        "not lists:any(fun({F, _}) -> lists:member(F, [in_order, step_fits, fits]) end, 'Potion.ValidatedAnnotations':module_info(functions))",
+        "not lists:any(fun({F, _}) -> lists:member(F, [in_order, step_fits, fits, a_week]) end, 'Potion.ValidatedAnnotations':module_info(functions))",
     ];
     for mode in ALL_MODES {
         let dir = out_dir(&format!("validated-annotations-{mode:?}"));
@@ -14093,6 +14093,90 @@ module K {
         let mut all = vec![probe.as_str()];
         all.extend(checks);
         assert_erlang(&dir, &all);
+    }
+}
+
+/// `@validates` functions that the compiler does not compute itself run in
+/// Erlang while compiling: any `pure` code.
+#[test]
+fn validating_functions_run() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    std::thread::Builder::new().stack_size(64 << 20).spawn(validating_functions_run_in).unwrap().join().unwrap();
+}
+
+fn validating_functions_run_in() {
+    let decl = r#"module Q {
+        const LONGEST = 20;
+        @annotation<Field> export function hours(from: int, to: int): int -> from;
+        @annotation<Field> export function word(text: string): string -> text;
+        @annotation<Field> export function box(b: Box, weight: float): Box -> b;
+        @validates(hours) pure function order(from: int, to: int): Result<void, string> {
+            let sum = 0;
+            for (const h in from..to) { sum += h; }
+            const long = (n: int) -> n > LONGEST;
+            if (long(to - from)) { return Error("too long: ${sum}"); }
+            return from > to ? Error("${from} is after ${to}") : Ok();
+        }
+        @validates(word) pure function filled(text: string): Result<void, string> {
+            if (text == "bad") { raise "a bad word"; }
+            if (text == "big") { let xs = [1]; while (List.length(xs) > 0) { xs = [...xs, ...xs]; } }
+            return String.length(text) < 3 ? Error("`${text}` is short") : Ok();
+        }
+        @validates(box) pure function fits(b: Box, weight: float): Result<void, string> {
+            const size = b.wide * b.high;
+            return size < 1 || weight > 2.0 ? Error("no room in ${b.name}: ${size}, ${weight}") : Ok();
+        }
+        export function z(): int -> 0;
+    }
+    struct Box(name: string, wide: int, high: int = 2);"#;
+    let cases = [
+        ("@Q.hours(9, 17)", ""),
+        ("@Q.hours(9, 8)", "9 is after 8"),
+        ("@Q.hours(1, 30)", "too long: 465"),
+        ("@Q.word(\"tea\")", ""),
+        // (Characters, not bytes.)
+        ("@Q.word(\"ğü\")", "`ğü` is short"),
+        ("@Q.word(\"bad\")", "`filled` of `Q`, which validates `@Q.word`, raises an error: a bad word"),
+        ("@Q.word(\"big\")", "`filled` of `Q`, which validates `@Q.word`, uses more than 512 MB of memory"),
+        ("@Q.box(Box(\"a\", 1), 1.5)", ""),
+        ("@Q.box(Box(\"a\", 1), 2.5)", "no room in a: 2, 2.5"),
+        ("@Q.box(Box(\"a\", 3, high: 0), 1.0)", "no room in a: 0, 1.0"),
+        // Each use is looked at.
+        ("@Q.word(\"tea\") @Q.hours(1, 2) @Q.word(\"no\")", "`no` is short"),
+    ];
+    for (annotation, expected) in cases {
+        let src = format!("struct S({annotation} a: int);\n{decl}");
+        let result = potion::compile_sources_with(vec![(PathBuf::from("Q.potion"), src)], &[], &potion::Options::default());
+        match result {
+            Ok(outs) => {
+                assert_eq!(expected, "", "{annotation}");
+                // Nothing of it is in the program.
+                assert!(outs.iter().all(|o| !o.forms.contains("computed@") && !o.forms.contains("filled")), "{annotation}");
+            }
+            Err(e) => {
+                assert!(!expected.is_empty() && e.error.message.contains(expected), "{annotation}\n  wanted: {expected}\n  got: {}", e.render());
+                assert_eq!(e.error.span.line, 1, "{annotation}");
+            }
+        }
+    }
+    // Rust code does not run while compiling, but a Potion body does.
+    for (body, expected) in [(";", "is a Rust function, and only Potion code runs while compiling"), (" { return n + 1; }", "even 3")] {
+        let src = format!(
+            "extern rust module bits {{ pure function next(n: int64): int64{body} }}
+             struct S(@Q.even(2) a: int);
+             module Q {{
+                 @annotation<Field> export function even(n: int64): int64 -> n;
+                 @validates(even) pure function check(n: int64): Result<void, string> {{ const m = bits.next(n); return Error(\"even ${{m}}\"); }}
+                 export function z(): int -> 0;
+             }}"
+        );
+        let mut options = potion::Options::default();
+        options.rust.modules.push(("bits".into(), PathBuf::from("bits.rs")));
+        let message = compile_error(&[("Q.potion", &src)], &options);
+        assert!(message.contains(expected), "wanted: {expected}\n  got: {message}");
     }
 }
 
@@ -14119,7 +14203,7 @@ fn validated_annotation_errors_in() {
         ("struct S(@Q.from(5) @Q.to(2) a: int);", "5 is after 2, 9"),
         ("struct S(@Q.to(2, 4) @Q.from(1) @Q.from(5) a: int);", "5 is after 2, 4"),
         ("struct S(@Q.from(0) @Q.to(m: 1, n: 2) a: int);", "zero"),
-        ("struct S(@Q.from(51) @Q.to(60) a: int);", "`order` of `Q`, which validates `@Q.to`, cannot be computed: computing `deep` takes too many calls"),
+        ("struct S(@Q.from(51) @Q.to(60) a: int);", "`order` of `Q`, which validates `@Q.to`, takes longer than 5 seconds"),
         ("struct S(@Q.from(\"5\") @Q.to(2) a: int);", "type mismatch: expected `int`, found `string`"),
         ("struct S(@Q.to(1) @Q.to(2) a: int);", "`@Q.to` is on field `a` twice, and it goes there once"),
         ("struct S(a: int) { @Q.once @Q.once export function f(s: S): int -> 1; }", "`@Q.once` is on function `f` twice"),
@@ -14146,8 +14230,6 @@ fn validated_annotation_errors_in() {
         ("@validates(from, from) pure function o(a: int, b: int): Result<void, string> -> Ok();", "`@validates` names `from` twice"),
         ("@validates(form) pure function o(a: int): Result<void, string> -> Ok();", "`form` is not an annotation of this module"),
         ("@validates pure function o(): Result<void, string> -> Ok();", "`@validates` names the annotations whose arguments"),
-        ("@validates(from) pure function o(a: int): Result<void, string> { const b = a; return b > 1 ? Error(\"\") : Ok(); }", "`o` cannot be: its body is more than one expression"),
-        ("@validates(from) pure function o(a: int): Result<void, string> -> p(a); pure function p(a: int): Result<void, string> -> String.length(\"\") > a ? Error(\"\") : Ok();", "`o` cannot be: it calls `p`, and it calls `length`"),
         ("@annotation<Field> export function k(): Json.Key { const a = \"z\"; return Json.Key(a); }", "an annotation that gives a `Json.Key` is computed when compiling, and `k` cannot be"),
         ("@annotation<Field> export pure function k() -> Json.Key(\"a\");", "write `: Json.Key` after the parameters of `k`"),
         ("@annotation<Field>(uniqe: true) export function k(): int -> 1;", "`@annotation<Field>(unique: true)`"),

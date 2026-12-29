@@ -199,7 +199,7 @@ Read().
 
 /// Writes to `stdin` what it is sent, in a thread: a process that does not
 /// read would block a long write.
-fn writer(mut stdin: ChildStdin) -> Sender<String> {
+pub(crate) fn writer(mut stdin: ChildStdin) -> Sender<String> {
     let (send, texts) = channel::<String>();
     std::thread::spawn(move || {
         for text in texts {
@@ -215,8 +215,9 @@ impl Engine {
     fn start() -> Option<Engine> {
         let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
         let mut child = Command::new(&erl)
-            // One scheduler that sleeps when idle, and no break menu.
-            .args(["+S", "1:1", "+SDcpu", "1:1", "+SDio", "1", "+sbwt", "none", "+Bd", "-noshell", "-eval", SCRIPT])
+            // One scheduler that sleeps when idle, no break menu, and not a
+            // node, also when `$ERL` names one.
+            .args(["+S", "1:1", "+SDcpu", "1:1", "+SDio", "1", "+sbwt", "none", "+Bd", "-noshell", "-kernel", "start_distribution", "false", "-eval", SCRIPT])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

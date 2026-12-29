@@ -2907,12 +2907,16 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
   `Result<void, string>`. It need not be exported, may have several
   `@validates(...)`, and is left out of the output when nothing else calls
   it. An annotation that is on a field several times is validated for each.
-- It is computed while compiling, as a [constant](#constants) is, so it is
-  `pure` and its body is one expression: operators, `c ? a : b`, `"${...}"`,
-  `match` (with values, names, types, tuples and lists as patterns, and
-  guards), and calls of `pure` functions that are made of these too. Anything
-  else (a block with statements, a lambda, `String.length`) is an error at
-  the function. It only says whether they are fine, and never changes the program.
+- It runs while compiling and only says whether they are fine: it never
+  changes the program. It is any `pure` function: statements, loops, lambdas,
+  `match`, and calls of other `pure` functions and of the lib's that pure
+  code may call. One made of a single expression with operators and `match`
+  is computed by the compiler itself; for others it starts Erlang, once for a
+  build.
+- It has 5 seconds and 512 MB of memory for each use. Taking more, or
+  raising an error, is a compile error at the annotation. A function of
+  `extern rust` runs as its Potion body, and without one it cannot be called
+  here.
 
 ### Reading annotations: `annotations<V, Where>(value)`
 

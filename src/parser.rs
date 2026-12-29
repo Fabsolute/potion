@@ -1626,7 +1626,7 @@ impl Parser {
             let (name, _) = self.path()?;
             let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
             let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
-            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span, key: None, problem: None });
+            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span, key: None, problem: None, asks: Vec::new() });
         }
         Ok(out)
     }
