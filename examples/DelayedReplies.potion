@@ -1,0 +1,61 @@
+// A server's `call` that answers later: it takes a `Caller<T>` right after
+// the state, keeps it, and gives the answer with `reply` when it has it.
+// What the `call` returns tells which kind it is; those who call it see no
+// difference: `gate.take()` gives an `int`.
+// Run: potion run examples/DelayedReplies.potion demo
+
+/// Lets in `free` at a time. The others wait in line, first come first served.
+server Gate(free: int, waiting: list<Caller<int>> = [], visits: int = 0) {
+    /// The new state: the answer comes from `reply`, here or later.
+    export call enter(state: Gate, caller: Caller<int>): Gate timeout 10_000 {
+        state.visits += 1;
+        if (state.free == 0) {
+            state.waiting = [...state.waiting, caller];
+        } else {
+            state.free -= 1;
+            caller.reply(state.free);
+        }
+        return state;
+    }
+
+    export cast leave(state: Gate): Gate {
+        match (state.waiting) {
+            [next, ...rest] -> {
+                next.reply(state.free);
+                state.waiting = rest;
+            },
+            [] -> { state.free += 1; },
+        }
+        return state;
+    }
+
+    /// Nothing: the state stays, and another process answers. The server
+    /// takes other calls meanwhile.
+    export call report(state: Gate, caller: Caller<string>, title: string): void {
+        const visits = state.visits;
+        spawn {
+            sleep(20);      // slow work
+            caller.reply("${title}: ${visits} visits");
+        }
+    }
+
+    /// The answer itself, at once: `caller` tells who asks.
+    export call is_waiting(state: Gate, caller: Caller<bool>): bool
+        -> List.any(state.waiting, w -> w.process == caller.process);
+
+    /// The answer and the new state, at once, without a `Caller`.
+    export call reset(state: Gate): (int, Gate) -> (state.visits, {...state, visits: 0});
+}
+
+module DelayedReplies {
+    export function demo(): (int, int, bool, string, int) {
+        const gate = Gate.start(free: 1);
+        const first = gate.enter();
+        spawn {
+            sleep(30);
+            gate.leave();
+        }
+        const second = gate.enter();        // waits for `leave`
+        return (first, second, gate.is_waiting(), gate.report("Today"), gate.reset());
+    }
+}

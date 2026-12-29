@@ -2084,6 +2084,8 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
                 let gives = f.call_reply(&module.name).1;
                 let body = if gives == Gives::State {
                     format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run},{idle}]}}")
+                } else if gives == Gives::Later {
+                    format!("{{block,{fl},[{run},{{tuple,{fl},[{{atom,{fl},noreply}},{s},{idle}]}}]}}")
                 } else if gives == Gives::Both {
                     let (r, s2) = (var(fl, "R"), var(fl, "S2"));
                     format!(

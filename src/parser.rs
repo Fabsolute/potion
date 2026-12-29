@@ -1809,6 +1809,9 @@ impl Parser {
                     if !self.required {
                         return Err(CompileError::new(format!("`{}`: an interface `for server` has no default bodies: each server writes its own", f.name), f.span));
                     }
+                    if matches!(f.handler, Some(Handler::Call { .. })) && f.ret == Type::Void {
+                        return Err(CompileError::new(format!("the caller of `{0}` waits for an answer, and it gives none: write its type, as in `call {0}(...): int;`, or make it a `cast`, which nobody waits for", f.name), f.span));
+                    }
                     // The server it is called on comes first.
                     f.params.insert(0, Param { name: "server@".into(), ty: Type::Var(target.clone()), span: f.span, default: None, label: None });
                 }

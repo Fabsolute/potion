@@ -978,7 +978,7 @@ fn check_caller(f: &Function, defs: &[&Function], module: &Module, state: &Type)
     let (reply, _) = f.call_reply(&module.name);
     if reply != *waits {
         return Err(CompileError::new(
-            format!("the caller of `{}` waits for `{waits}`: return a `{waits}`, `({waits}, {state})`, or only the new `{state}` and answer with `reply`; here it is `{}`", crate::arity::plain(&f.name), f.ret),
+            format!("the caller of `{}` waits for `{waits}`: return a `{waits}` or `({waits}, {state})`, or answer with `reply` and return the new `{state}` or nothing; here it is `{}`", crate::arity::plain(&f.name), f.ret),
             f.span,
         ));
     }
@@ -1056,6 +1056,16 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                     ));
                 }
                 check_caller(f, &defs, module, &state)?;
+                if f.call_reply(&module.name).0 == Type::Void {
+                    return Err(CompileError::new(
+                        format!(
+                            "the caller of `{0}` waits for an answer, and it gives none: return one, or take a `Caller<T>` after the state and answer with `reply`. A `cast` is for what nobody waits for: `cast {0}({1}: {state}, ...): {state}`",
+                            crate::arity::plain(&f.name),
+                            f.params[0].name
+                        ),
+                        f.span,
+                    ));
+                }
                 if *timeout <= 0 {
                     return shape("a `timeout` is a number of milliseconds above 0");
                 }
@@ -1474,13 +1484,15 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             // `cast put(state: S, ...): S`.
             if module.server {
                 let handler = sig.handler.clone().unwrap_or(Handler::Call { timeout: 5000 });
+                if handler != Handler::Cast && want_ret == Type::Void {
+                    return Err(CompileError::new(format!("a server cannot implement `{short}`: its `{name}` gives nothing, and a server's `call` gives an answer"), span));
+                }
                 let state = me.clone();
                 let shown_params = |ps: &[(String, Type)]| ps.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
                 let mut wanted: Vec<(String, Type)> = vec![("state".into(), state.clone())];
                 wanted.extend(names.iter().cloned().zip(want.iter().cloned()).skip(1));
                 let expected = match handler {
                     Handler::Cast => format!("export cast {name}({}): {mine}", shown_params(&wanted)),
-                    _ if want_ret == Type::Void => format!("export call {name}({})", shown_params(&wanted)),
                     _ => format!("export call {name}({}): {want_ret}", shown_params(&wanted)),
                 };
                 let Some(w) = written else {
@@ -2929,6 +2941,17 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
         let mut skip = None;
         if let (Some(crate::ast::Handler::Call { .. }), Some(state)) = (&f.handler, f.params.first()) {
             let (reply, gives) = f.call_reply(&module.name);
+            if gives == crate::ast::Gives::Later {
+                if let Some(span) = assigns(&f.body, &state.name) {
+                    let short = module.name.rsplit('.').next().unwrap_or(&module.name);
+                    let st = &state.name;
+                    out.push(Warning::new(
+                        format!("`{}` returns nothing, so assigning `{st}` does not change the server's state: return the new state, with the type `{short}` and `return {st};`", crate::arity::plain(&f.name)),
+                        span,
+                    ));
+                    skip = Some(st.as_str());
+                }
+            }
             if gives == crate::ast::Gives::Reply {
                 if let Some(span) = assigns(&f.body, &state.name) {
                     let short = module.name.rsplit('.').next().unwrap_or(&module.name);

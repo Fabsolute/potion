@@ -1730,6 +1730,9 @@ pub enum Gives {
     /// `State`, from a `call` with a `Caller<T>`: it, or something later,
     /// calls `caller.reply(...)`.
     State,
+    /// `void`, from a `call` with a `Caller<T>`: as `State`, and the state
+    /// stays.
+    Later,
 }
 
 /// The `T` of a `Caller<T>`.
@@ -1747,6 +1750,7 @@ pub fn call_reply(ret: &Type, caller: Option<&Type>, state: &str) -> (Type, Give
     match (ret, caller) {
         (Type::Tuple(ts), _) if ts.len() == 2 && is_state(&ts[1]) => (ts[0].clone(), Gives::Both),
         (t, Some(reply)) if is_state(t) => (reply.clone(), Gives::State),
+        (Type::Void, Some(reply)) => (reply.clone(), Gives::Later),
         (t, _) => (t.clone(), Gives::Reply),
     }
 }

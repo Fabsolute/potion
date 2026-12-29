@@ -3928,7 +3928,10 @@ module Shop {
 - A `call` waits for the reply, `timeout` milliseconds at most (5000 without
   it); running out raises in the caller, as in Elixir. It gives a new state
   when its return type is `(Reply, State)`, decided by the declared type:
-  a reply that is itself such a tuple is written `((a, Cache), Cache)`.
+  a reply that is itself such a tuple is written `((a, Cache), Cache)`. A
+  `call` that gives no reply (`void`) does not compile: a `cast` is for what
+  nobody waits for. A reply can also come later, see
+  [replies that come later](#replies-that-come-later).
 - A `cast` does not wait (it gives `void` to the caller) and returns the new
   state.
 - The state parameter can be assigned like any parameter, and the handler
@@ -4004,6 +4007,71 @@ server Peer(n: int = 0) {
     }
 }
 ```
+
+### Replies that come later
+
+A `call` can take a `Caller<T>` right after the state: who waits for the
+answer, a `T`. The server gives it, so those who call do not:
+`gate.enter()`. With it the `call` may leave the answer for later, and the
+server takes other calls meanwhile.
+
+```potion
+server Gate(free: int, waiting: list<Caller<int>> = []) {
+    export call enter(state: Gate, caller: Caller<int>): Gate timeout 10_000 {
+        if (state.free == 0) {
+            state.waiting = [...state.waiting, caller];     // answered by `leave`
+        } else {
+            state.free -= 1;
+            caller.reply(state.free);                       // answered now
+        }
+        return state;
+    }
+
+    export cast leave(state: Gate): Gate {
+        match (state.waiting) {
+            [next, ...rest] -> {
+                next.reply(state.free);
+                state.waiting = rest;
+            },
+            [] -> { state.free += 1; },
+        }
+        return state;
+    }
+}
+
+module Door {
+    export function demo(): int {
+        const gate = Gate.start(free: 2);
+        return gate.enter();
+    }
+}
+```
+
+What the `call` returns tells when the answer comes; the caller gets an
+`int` from each:
+
+| Declared | The answer | The state |
+|---|---|---|
+| `call f(state: S): int` | what it returns | stays |
+| `call f(state: S): (int, S)` | what it returns | the new one |
+| `call f(state: S, caller: Caller<int>): int` | what it returns | stays |
+| `call f(state: S, caller: Caller<int>): (int, S)` | what it returns | the new one |
+| `call f(state: S, caller: Caller<int>): S` | `caller.reply(n)` | the new one |
+| `call f(state: S, caller: Caller<int>): void` | `caller.reply(n)` | stays |
+
+- `caller.reply(value)` can be called in the `call` itself, in another
+  handler, or in another process. Its value is a `T`, and so is what the
+  `call` returns as its answer.
+- Answer each caller once. Without an answer the caller waits until its
+  `timeout` and raises; a second one may reach it as a message that it did
+  not expect. If the server ends first, the `call` raises too.
+- The server is not told when a caller's `timeout` runs out: an answer after
+  that is dropped. A server that hands something out should keep the time
+  itself, with `send_after`, and answer that it is busy.
+- `caller.process` is the `pid<void>` of who waits: `monitor(caller.process,
+  key)` tells when it ends.
+- An interface `for server` lists such a `call` as its callers see it, `call
+  enter(): int;`, and does not tell how a server answers.
 
 A `supervisor` starts servers and starts them again when they crash, from
 their initial state.
@@ -5634,6 +5702,7 @@ are in namespace `Core` (the folder [`lib/Core`](../lib/Core)):
 | `Iterable` | [`for`](#iterable) goes over it; lists, maps and streams are ones |
 | `Field` | what `@annotation<Field>` goes on, and what [`fields<T>()`](#the-fields-of-a-struct) gives |
 | `Annotated` | what `annotations<V, Where>(...)` gives |
+| `Caller` | who waits for a server's `call` that [answers later](#replies-that-come-later) |
 | `Template`, `Param` | a text with `${id}` in an annotation, and `id` there |
 | `SqlValue` | a struct that [queries](sql.md) take and give |
 | `SqlDatabase`, `SqlRows` | a database that queries run on, and the rows it gives |

@@ -1870,6 +1870,34 @@ fn keyed_items(c: &resolve::Child) -> Vec<CompletionItem> {
 }
 
 /// The members of a server (`s.kind` CLASS) or supervisor (OBJECT): after
+/// `(caller: Caller<int>, n: int): Gate` of a server `Gate`'s `call`, which
+/// answers later, as its callers see it: `(n: int): int`. `None` without a
+/// `Caller`.
+fn without_caller(sig: &str, server: &str) -> Option<String> {
+    let (_, after) = sig.split_once(": ")?;
+    let inner = after.strip_prefix("Caller<").filter(|_| !sig[..sig.len() - after.len()].contains([',', ')']))?;
+    let mut depth = 1;
+    let end = inner.char_indices().find(|&(i, c)| {
+        depth += match c {
+            '<' => 1,
+            '>' if !inner[..i].ends_with('-') => -1,
+            _ => 0,
+        };
+        depth == 0
+    })?.0;
+    let (reply, rest) = (&inner[..end], inner[end + 1..].trim_start_matches(',').trim_start());
+    let (params, ret) = match rest.rsplit_once("): ") {
+        Some((params, ret)) => (params, ret),
+        None => (rest.trim_end().trim_end_matches(')'), ""),
+    };
+    let word = ret.split(' ').next().unwrap_or("");
+    Some(if word.is_empty() || word == "void" || word == server {
+        format!("({params}): {reply}{}", &ret[word.len()..])
+    } else {
+        format!("({params}): {ret}")
+    })
+}
+
 /// `cache.` (`dot`) its call and cast handlers, without the state; after
 /// `(rooms: atom, room: string): int` → `(room: string): int`.
 fn drop_first_param(sig: &str) -> String {
@@ -2037,6 +2065,7 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
                     }
                     _ => rest,
                 };
+                let rest = without_caller(&rest, &s.name).unwrap_or(rest);
                 item(&c.name, CompletionItemKind::METHOD, format!("{}{rest}", head.trim_start_matches("export ")))
             })
             .collect();
@@ -7173,7 +7202,7 @@ mod tests {
     #[test]
     fn types_of_namespace_core() {
         // Their short names work everywhere: go to definition, hover, completion.
-        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
+        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows, c: Caller<int>): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
         assert!(diagnostics(src).is_empty(), "{:?}", diagnostics(src));
         let line = src.lines().nth(1).unwrap();
         for word in potion::builtin::core_names().filter(|n| *n != "Field") {
@@ -7245,6 +7274,17 @@ mod tests {
         let l = 3;
         let c = src.lines().nth(l).unwrap().find("T:").unwrap();
         assert_eq!(hover_text(src, l, c).as_deref(), Some("type parameter T: json | Packet"));
+    }
+
+    #[test]
+    fn calls_that_answer_later() {
+        let t = |sig: &str| without_caller(sig, "Gate");
+        assert_eq!(t("(caller: Caller<int>): Gate").as_deref(), Some("(): int"));
+        assert_eq!(t("(caller: Caller<int>)").as_deref(), Some("(): int"));
+        assert_eq!(t("(c: Caller<Fn<int, list<int>>>, n: int, m: int): void timeout 1000").as_deref(), Some("(n: int, m: int): Fn<int, list<int>> timeout 1000"));
+        assert_eq!(t("(caller: Caller<bool>, n: int): bool").as_deref(), Some("(n: int): bool"));
+        assert_eq!(t("(n: int, x: list<int>): int"), None);
+        assert_eq!(t("(): int"), None);
     }
 
     #[test]

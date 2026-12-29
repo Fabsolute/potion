@@ -8344,6 +8344,88 @@ module Use {
 }
 
 #[test]
+fn servers_answer_later() {
+    let state = |body: &str| format!("server S(n: int = 0) {{ {body} }}");
+    let errors = [
+        ("export call f(state: S): void { }", "the caller of `f` waits for an answer, and it gives none"),
+        ("export call f(state: S) { }", "the caller of `f` waits for an answer, and it gives none"),
+        ("export call f(state: S, c: Caller<void>): S -> state;", "the caller of `f` waits for an answer, and it gives none"),
+        ("export call f(state: S, c: Caller<string>): int -> 1;", "the caller of `f` waits for `string`"),
+        ("export call f(state: S, c: Caller<int>) { c.reply(\"x\"); }", "expected `int`, found `string`"),
+        ("export call f(state: S, a: int, c: Caller<int>): S -> state;", "comes right after the state"),
+        ("export call f(state: S, c: Caller<int>): S -> state; export call f(state: S): int -> 1;", "`f` is defined twice for those who call it"),
+        ("export call f(state: S, c: Caller<int>, a: int): S -> state; function g(s: server<S>): int -> s.f();", "takes 1 argument(s) but 0 were given"),
+    ];
+    for (body, expected) in errors {
+        let message = compile_error(&[("S.potion", &state(body))], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+    let message = compile_error(&[("I.potion", "interface I for server { call f(); }")], &potion::Options::default());
+    assert!(message.contains("the caller of `f` waits for an answer"), "{message}");
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+interface Slots for server { call take(): int; }
+server Places(free: int, waiting: list<Caller<int>> = [], seen: int = 0): Slots {
+    export call take(state: Places, caller: Caller<int>): Places timeout 5_000 {
+        if (state.free == 0) {
+            state.waiting = [...state.waiting, caller];
+            return state;
+        }
+        caller.reply(state.free);
+        state.free -= 1;
+        return state;
+    }
+    export call look(state: Places, caller: Caller<int>, by: int = 1): (int, Places) {
+        state.seen += by;
+        return (state.seen, state);
+    }
+    export call here(state: Places, caller: Caller<bool>, n: int): bool -> n == 1 && Process.pid(caller.process) != #none;
+    export call soon(state: Places, caller: Caller<int>, n: int): void { spawn { sleep(20); caller.reply(state.seen + n); } }
+    export call left(state: Places): int -> state.free;
+    export call echo(state: Places, caller: Caller<string>, n: int): Places { caller.reply("int ${n}"); return state; }
+    export call echo(state: Places, caller: Caller<string>, s: string): Places { caller.reply("text ${s}"); return state; }
+    export call never(state: Places, caller: Caller<int>) timeout 30 { }
+    export cast give(state: Places): Places {
+        match (state.waiting) {
+            [next, ...rest] -> { next.reply(9); state.waiting = rest; },
+            [] -> { state.free += 1; },
+        }
+        return state;
+    }
+}
+supervisor App { Places(free: 1); Places(free: _) as Keyed; }
+module Main {
+    function slot(s: Slots): int -> s.take();
+    export function main(): (list<int>, list<string>, bool) {
+        App.start();
+        const p = App.Places;
+        const first = p.take();
+        const left = p.left();
+        spawn { sleep(50); App.Places.give(); sleep(200); App.Places.give(); }
+        const numbers = [first, left, p.take(), slot(p), p.look(), p.look(by: 5), p.look(2), p.soon(3), App.Keyed(3).take(), p.left()];
+        const failed = match (try p.never()) { Ok(_) -> false, Error(_) -> true };
+        return (numbers, [p.echo(4), p.echo("x")], failed && p.here(1));
+    }
+}
+"#;
+    let dir = out_dir("servers_answer_later");
+    let example = read_example("DelayedReplies.potion");
+    let outs = build_bodies(&[("Main.potion", src), ("DelayedReplies.potion", &example)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Main':main() =:= {[1, 0, 9, 9, 1, 6, 8, 11, 3, 0], [<<\"int 4\">>, <<\"text x\">>], true}",
+            "'Potion.DelayedReplies':demo() =:= {0, 0, false, <<\"Today: 2 visits\">>, 2}",
+            "process_info(self(), message_queue_len) =:= {message_queue_len, 0}",
+        ],
+    );
+}
+
+#[test]
 fn servers_take_calls_of_another_build() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
