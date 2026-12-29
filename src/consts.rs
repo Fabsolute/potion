@@ -846,7 +846,15 @@ impl Folder<'_> {
                 _ => (Some(i), a),
             };
             let Some(p) = i.and_then(|i| f.params.get(i)) else { return failed(format!("`{}` has no such parameter", arity::plain(&f.name)), a.span) };
-            out[i.expect("found")] = Some(self.as_type(home, self.eval(from, x)?, &p.ty, x.span)?);
+            let v = match self.eval(from, x)? {
+                // `"/orders"` for a `Template` (an annotation's argument) is one.
+                v if matches!(v.bare(), Value::Str(_)) && self.full_type(home, &p.ty).is_some_and(|t| matches!(&t, Type::Struct(n, _) if n == crate::builtin::TEMPLATE)) => {
+                    let parts = if matches!(v.bare(), Value::Str(s) if s.is_empty()) { Vec::new() } else { vec![v] };
+                    Value::Struct(crate::builtin::TEMPLATE.into(), vec![(None, Value::List(parts))])
+                }
+                v => v,
+            };
+            out[i.expect("found")] = Some(self.as_type(home, v, &p.ty, x.span)?);
         }
         for (v, p) in out.iter_mut().zip(&f.params) {
             if let (None, Some(d)) = (&v, &p.default) {

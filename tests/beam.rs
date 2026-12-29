@@ -14129,6 +14129,12 @@ fn validating_functions_run_in() {
             const size = b.wide * b.high;
             return size < 1 || weight > 2.0 ? Error("no room in ${b.name}: ${size}, ${weight}") : Ok();
         }
+        @annotation<Fn<..., int>> export function path(t: Template): Template -> t;
+        @validates(path) pure function parts(t: Template): Result<void, string> {
+            const texts = [p in t.parts -> match (p) { Param(name) -> name, text: string -> text }];
+            const size = String.length(String.join(texts, ""));
+            return size == 0 ? Ok() : Error("${List.length(texts)} parts, ${size}");
+        }
         export function z(): int -> 0;
     }
     struct Box(name: string, wide: int, high: int = 2);"#;
@@ -14144,11 +14150,19 @@ fn validating_functions_run_in() {
         ("@Q.box(Box(\"a\", 1), 1.5)", ""),
         ("@Q.box(Box(\"a\", 1), 2.5)", "no room in a: 2, 2.5"),
         ("@Q.box(Box(\"a\", 3, high: 0), 1.0)", "no room in a: 0, 1.0"),
+        // (A plain text for a `Template` is one too.)
+        ("@Q.path(\"/a/${b}/c\")", "3 parts, 6"),
+        ("@Q.path(\"/a\")", "1 parts, 2"),
+        ("@Q.path(\"\")", ""),
         // Each use is looked at.
         ("@Q.word(\"tea\") @Q.hours(1, 2) @Q.word(\"no\")", "`no` is short"),
     ];
     for (annotation, expected) in cases {
-        let src = format!("struct S({annotation} a: int);\n{decl}");
+        let src = match annotation.starts_with("@Q.path") {
+            true if !annotation.contains('$') => format!("struct S(a: int) {{ {annotation} export function f(s: S): int -> s.a; }}\n{decl}"),
+            true => format!("struct S(a: int) {{ {annotation} export function f(s: S, b: int): int -> s.a + b; }}\n{decl}"),
+            false => format!("struct S({annotation} a: int);\n{decl}"),
+        };
         let result = potion::compile_sources_with(vec![(PathBuf::from("Q.potion"), src)], &[], &potion::Options::default());
         match result {
             Ok(outs) => {
