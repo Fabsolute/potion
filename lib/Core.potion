@@ -579,16 +579,18 @@ module "Potion.topic@" {
         return erlang.binary_to_atom("${erlang.atom_to_binary(name)}@pids");
     }
 
-    // Another process joins: linked and added here, so that one already
-    // gone is taken out again at once.
+    // A process joins: linked and added here, so that one already gone is
+    // taken out again at once. Only the owner makes and takes away links:
+    // done from both ends, a process joining while another one makes it
+    // leave could end up a member without a link.
     export function handle_call(request: unknown, from: unknown, name: atom): unknown {
         return match (request) {
-            (#join, key, member: pid<void>) -> added(name, key, member, #reply),
+            (#join, key, member: pid<void>) -> added(name, key, member),
             _ -> erlang.error(#function_clause),
         };
     }
 
-    function added(name: atom, key: unknown, member: pid<void>, how: atom): unknown {
+    function added(name: atom, key: unknown, member: pid<void>): unknown {
         erlang.link(member);
         const by_pid = pids_table(name);
         ets.insert(by_pid, (member, key));
@@ -596,9 +598,9 @@ module "Potion.topic@" {
         // The same member leaving the key at the same time (from another
         // process) may have taken the first row out: joined again.
         if (!has_row(by_pid, member, key)) {
-            return added(name, key, member, how);
+            return added(name, key, member);
         }
-        return how == #reply ? (#reply, #ok, name) : #ok;
+        return (#reply, #ok, name);
     }
 
     function has_row(by_pid: atom, member: pid<void>, key: unknown): bool {
@@ -652,7 +654,7 @@ module "Potion.topic@" {
             };
         }
         return match (erlang.whereis(name)) {
-            owner: pid<void> -> member == erlang.self() ? added(name, key, member, #self) : gen_server.call(owner, (#join, key, member)),
+            owner: pid<void> -> gen_server.call(owner, (#join, key, member)),
             _ -> erlang.error((#topic_not_running, name)),
         };
     }
@@ -678,7 +680,7 @@ module "Potion.topic@" {
 
     function unlink_member(name: atom, member: pid<void>): unknown {
         return match (erlang.whereis(name)) {
-            owner: pid<void> -> member == erlang.self() ? erlang.unlink(owner) : gen_server.cast(owner, (#unlink, member)),
+            owner: pid<void> -> gen_server.cast(owner, (#unlink, member)),
             _ -> #ok,
         };
     }

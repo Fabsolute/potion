@@ -9226,6 +9226,29 @@ fn topics() {
              [receive {'DOWN', R, _, _, normal} -> ok end || {_, R} <- Ws], \
              [true = lists:member({K, P}, ets:tab2list(T2)) =< lists:member({P, K}, ets:tab2list('Potion.Two.Topic@pids')) || K <- [1, 2, 3], P <- M2], \
              [exit(P, kill) || P <- M2], timer:sleep(50), true = is_pid(Me2), {0, 0} =:= {ets:info(T2, size), ets:info('Potion.Two.Topic@pids', size)} end",
+            // A process that joins itself is linked to the topic: it leaves
+            // when it ends, however it ends, and ends when the topic does;
+            // `leave` of its last key takes the link away.
+            "begin T3 = 'Potion.Two.Topic', Me3 = self(), O3 = whereis(T3), \
+             Own = spawn(fun F() -> receive {join, K} -> 'Potion.topic@':join(T3, K, self()); {leave, K} -> 'Potion.topic@':leave(T3, K, self()); \
+                                            {stop, Why} -> exit(Why) end, Me3 ! done, F() end), \
+             Do = fun(M) -> Own ! M, receive done -> ok after 1000 -> error(M) end end, Links = fun() -> _ = sys:get_state(O3), {links, L3} = process_info(Own, links), L3 end, \
+             Do({join, 1}), Do({join, 2}), [O3] = Links(), Do({leave, 1}), [O3] = Links(), Do({leave, 2}), [] = Links(), \
+             Do({join, 1}), [Own] = 'Potion.topic@':members(T3, 1), Own ! {stop, normal}, timer:sleep(50), [] = 'Potion.topic@':members(T3, 1), \
+             P3 = spawn(fun() -> 'Potion.topic@':join(T3, 1, self()), Me3 ! done, receive stop -> ok end end), receive done -> ok end, \
+             R3 = monitor(process, P3), exit(O3, kill), receive {'DOWN', R3, _, _, _} -> ok after 1000 -> error(member_alive) end, \
+             (fun W3(N) when N > 0 -> case whereis(T3) of O4 when is_pid(O4), O4 =/= O3 -> true; _ -> timer:sleep(10), W3(N - 1) end end)(300) end",
+            // Members that join and leave themselves while others do it for
+            // them: each row has its link in the end.
+            "begin T5 = 'Potion.Two.Topic', timer:sleep(50), O5 = whereis(T5), Me5 = self(), \
+             Act = fun(P) -> K = rand:uniform(2), case rand:uniform(2) of 1 -> 'Potion.topic@':join(T5, K, P); 2 -> 'Potion.topic@':leave(T5, K, P) end end, \
+             lists:foreach(fun(_) -> \
+                 M5 = [spawn(fun() -> [Act(self()) || _ <- lists:seq(1, 200)], Me5 ! {done, self()}, receive stop -> ok end end) || _ <- [1, 2, 3]], \
+                 W5 = [spawn_monitor(fun() -> [Act(lists:nth(rand:uniform(3), M5)) || _ <- lists:seq(1, 200)] end) || _ <- [1, 2]], \
+                 [receive {done, P} -> ok end || P <- M5], [receive {'DOWN', R, _, _, normal} -> ok end || {_, R} <- W5], _ = sys:get_state(O5), \
+                 [true = lists:member(O5, element(2, process_info(P, links))) || P <- M5, ets:member('Potion.Two.Topic@pids', P)], \
+                 [exit(P, kill) || P <- M5] end, lists:seq(1, 100)), \
+             timer:sleep(50), {0, 0} =:= {ets:info(T5, size), ets:info('Potion.Two.Topic@pids', size)} end",
             // A topic that is not running: no members, `publish` does nothing,
             // `join` raises.
             "begin [] = 'Potion.topic@':members('Potion.Nope', 1), ok = 'Potion.topic@':publish('Potion.Nope', 1, x), \
