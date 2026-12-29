@@ -55,7 +55,7 @@ pub struct Sig {
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
     /// `@operator("+")`: a struct's function that is an operator.
-    pub operator: Option<String>,
+    pub operator: Option<(String, bool)>,
     /// On a struct's [`STRUCT`] entry: the fields that an annotation, as
     /// `@Json.name("...")`, gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
@@ -314,6 +314,14 @@ fn check_json_keys(module: &Module) -> Result<()> {
 
 /// The `unique` of an `@annotation<Where>(...)`: false when it is left out,
 /// `None` when the arguments are others.
+/// `@operator("*", swap: true)`.
+fn operator_swaps(a: &Annotation) -> bool {
+    let Some(x) = a.args.get(1) else { return false };
+    let x = if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x };
+    let x = if let ExprKind::Typed(v, _) = &x.kind { v } else { x };
+    matches!(x.kind, ExprKind::Bool(true))
+}
+
 fn is_unique(a: &Annotation) -> Option<bool> {
     let x = match a.args.as_slice() {
         [] => return Some(false),
@@ -584,7 +592,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: f.bounds.clone(),
             annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
             operator: marked(module, &f.name, "operator").and_then(|a| match a.args.first().map(|x| &x.kind) {
-                Some(ExprKind::Str(t)) => Some(t.clone()),
+                Some(ExprKind::Str(t)) => Some((t.clone(), t == "<=>" || operator_swaps(a))),
                 _ => None,
             }),
             deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
@@ -2564,6 +2572,15 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         let call = annotation_call(m == module.name, &m, &f, &sig, &a.args, on, a.span);
         let mut given = sig.ret.clone();
         if core {
+            if f == "operator" {
+                let sign = if let Some(ExprKind::Str(t)) = a.args.first().map(|x| &x.kind) { t.as_str() } else { "" };
+                if !matches!(sign, "+" | "-" | "*" | "/" | "<=>") {
+                    return Err(CompileError::new("`@operator` takes `\"+\"`, `\"-\"`, `\"*\"`, `\"/\"` or `\"<=>\"`", a.span));
+                }
+                if operator_swaps(a) && matches!(sign, "-" | "/") {
+                    return Err(CompileError::new(format!("`a {sign} b` is not `b {sign} a`: write a function for the other order, with an `@operator(\"{sign}\")` of its own"), a.span));
+                }
+            }
             if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
                 return Err(CompileError::new("`@deprecated` takes the text each call warns with: `@deprecated(\"use f2\")`", a.span));
             }
@@ -7601,7 +7618,7 @@ impl FnCtx<'_> {
         if let Some(h) = &sig.handler {
             return Err(CompileError::new(format!("`{f}` is a {} of server `{s}`: it runs on a running server (`server<{s}>`), not on its state", handler_word(h)), span));
         }
-        if !sig.params.first().is_some_and(|p| p.members().iter().any(|m| matches!(m, Type::Struct(n, _) if n == s))) {
+        if !matches!(sig.params.first(), Some(Type::Struct(n, _)) if n == s) {
             return Err(CompileError::new(
                 format!("`value.{f}(...)` passes the value as the first argument, but the first parameter of `{s}.{f}` is not a `{s}`: call it as `{s}.{f}(...)`"),
                 span,
@@ -7861,19 +7878,34 @@ impl FnCtx<'_> {
         let mut inner = scopes.clone();
         inner.push(HashMap::from([(a.clone(), lt.clone()), (b.clone(), rt.clone())]));
         let var = |n: &str, at: Span| Expr::new(ExprKind::Var(n.into()), at);
-        let mut fits: Vec<(bool, String, Expr, Type)> = Vec::new();
+        let mut fits: Vec<(bool, String, Expr, Type, Expr)> = Vec::new();
         let mut takes = Vec::new();
-        for s in structs {
-            let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
-            let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.as_deref() == Some(&sign) && sig.params.len() == 2).collect();
-            named.sort_by_key(|(n, _)| n.to_string());
-            for (f, sig) in named {
-                let args = vec![var(&a, l.span), var(&b, r.span)];
-                let kind = if s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.into(), f.clone(), args) };
-                let mut call = Expr::new(kind, span);
-                takes.push(format!("`{} {op} {}`", sig.params[0], sig.params[1]));
-                if let Ok(t) = self.expr(&mut call, &inner) {
-                    fits.push((sig.params[0] == *lt && sig.params[1] == *rt, format!("{s}.{f}"), call, t));
+        let mut swapped = false;
+        // As written first, then the other way around (`swap: true`, `<=>`).
+        for swap in [false, true] {
+            if !fits.is_empty() {
+                break;
+            }
+            swapped = swap;
+            for s in &structs {
+                let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
+                let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.as_ref().is_some_and(|o| o.0 == sign && (o.1 || !swap)) && sig.params.len() == 2).collect();
+                named.sort_by_key(|(n, _)| n.to_string());
+                for (f, sig) in named {
+                    let mut args = vec![var(&a, l.span), var(&b, r.span)];
+                    let mut types = [lt, rt];
+                    if swap {
+                        args.reverse();
+                        types.reverse();
+                    } else {
+                        takes.push(format!("`{} {op} {}`", sig.params[0], sig.params[1]));
+                    }
+                    let kind = if *s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.to_string(), f.clone(), args) };
+                    let mut call = Expr::new(kind, span);
+                    let written = call.clone();
+                    if let Ok(t) = self.expr(&mut call, &inner) {
+                        fits.push((sig.params[0] == *types[0] && sig.params[1] == *types[1], format!("{s}.{f}"), call, t, written));
+                    }
                 }
             }
         }
@@ -7883,7 +7915,7 @@ impl FnCtx<'_> {
         if fits.len() > 1 {
             return Err(CompileError::new(format!("`{lt} {op} {rt}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
         }
-        let Some((_, _, mut call, mut t)) = fits.pop() else {
+        let Some((_, _, mut call, mut t, written)) = fits.pop() else {
             if takes.is_empty() {
                 return Ok(None);
             }
@@ -7898,11 +7930,34 @@ impl FnCtx<'_> {
             }
             e.children_mut().into_iter().for_each(|c| put(c, name, value));
         }
+        // The left side is evaluated first, also as the second argument.
+        let plain = |e: &Expr| matches!(e.kind, ExprKind::Var(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_));
+        if swapped && !plain(l) && !plain(r) {
+            let mut both = Expr::new(
+                ExprKind::Lambda(Box::new(Lambda {
+                    params: vec![(a.clone(), Some(lt.clone()), l.span), (b.clone(), Some(rt.clone()), r.span)],
+                    ret: Some(t.clone()),
+                    body: vec![Stmt::Return { value: Some(written), span }],
+                    expr_body: true,
+                })),
+                span,
+            );
+            self.lambda(&mut both, None, scopes)?;
+            let sides = [&mut *l, &mut *r].map(|x| std::mem::replace(x, Expr::new(ExprKind::Bool(false), span)));
+            call = Expr::new(ExprKind::Apply(Box::new(both), sides.into()), span);
+        }
         for (name, side) in [(&a, &mut *l), (&b, &mut *r)] {
             let mut value = Some(std::mem::replace(side, Expr::new(ExprKind::Bool(false), span)));
             put(&mut call, name, &mut value);
         }
         if compares {
+            let op = match op {
+                BinOp::Lt if swapped => BinOp::Gt,
+                BinOp::Gt if swapped => BinOp::Lt,
+                BinOp::Le if swapped => BinOp::Ge,
+                BinOp::Ge if swapped => BinOp::Le,
+                op => op,
+            };
             let (eq, atom) = match op {
                 BinOp::Lt => (BinOp::Eq, "less"),
                 BinOp::Gt => (BinOp::Eq, "greater"),

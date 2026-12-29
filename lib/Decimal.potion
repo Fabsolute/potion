@@ -41,24 +41,28 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
     }
 
     /// `a + b`.
-    @operator("+")
-    export function add(a: Decimal | int, b: Decimal | int): Decimal {
+    @operator("+", swap: true)
+    export function add(a: Decimal, b: Decimal | int): Decimal {
         const (x, y, digits) = aligned(a, b);
         return shortest(x + y, digits);
     }
 
     /// `a - b`.
     @operator("-")
-    export function subtract(a: Decimal | int, b: Decimal | int): Decimal {
+    export function subtract(a: Decimal, b: Decimal | int): Decimal {
         const (x, y, digits) = aligned(a, b);
         return shortest(x - y, digits);
     }
 
+    /// `number - a`.
+    @operator("-")
+    export function subtract_from(number: int, a: Decimal): Decimal -> subtract(Decimal(number, 0), a);
+
     /// `a * b`, with all its digits.
-    @operator("*")
-    export function multiply(a: Decimal | int, b: Decimal | int): Decimal {
-        const (x, y) = (whole(a), whole(b));
-        return shortest(x.units * y.units, x.digits + y.digits);
+    @operator("*", swap: true)
+    export function multiply(a: Decimal, b: Decimal | int): Decimal {
+        const other = whole(b);
+        return shortest(a.units * other.units, a.digits + other.digits);
     }
 
     /// `a / b`, rounded to `digits` digits after the point, halves away from
@@ -79,7 +83,7 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
 
     /// Whether `a` is less than `b`, equal to it or greater.
     @operator("<=>")
-    export function compare(a: Decimal | int, b: Decimal | int): #less | #equal | #greater {
+    export function compare(a: Decimal, b: Decimal | int): #less | #equal | #greater {
         const (x, y, _) = aligned(a, b);
         return x < y ? #less : x == y ? #equal : #greater;
     }
@@ -127,10 +131,10 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
     };
 
     // The units of both with the same number of digits.
-    function aligned(a: Decimal | int, b: Decimal | int): (int, int, int) {
-        const (left, other) = (whole(a), whole(b));
-        const digits = Int.max(left.digits, other.digits);
-        return (left.units * power(digits - left.digits), other.units * power(digits - other.digits), digits);
+    function aligned(a: Decimal, b: Decimal | int): (int, int, int) {
+        const other = whole(b);
+        const digits = Int.max(a.digits, other.digits);
+        return (a.units * power(digits - a.digits), other.units * power(digits - other.digits), digits);
     }
 
     // Without zeros at the end, so that equal numbers are equal values.
