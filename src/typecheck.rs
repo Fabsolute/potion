@@ -1240,8 +1240,13 @@ fn extern_server_of(t: &Type) -> Option<&str> {
 }
 
 /// The message type of server `name`'s `receive`: `void` without one.
-fn receive_of(name: &str) -> Type {
-    RECEIVES.with(|r| r.borrow().get(name).cloned()).unwrap_or(Type::Void)
+fn receive_of(name: &str, args: &[Type]) -> Type {
+    let t = RECEIVES.with(|r| r.borrow().get(name).cloned()).unwrap_or(Type::Void);
+    if args.is_empty() {
+        return t;
+    }
+    let params = STRUCTS.with(|s| s.borrow().get(name).map(|(ps, _)| ps.clone())).unwrap_or_default();
+    t.subst(&|v| params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or(t)
 }
 
 /// What a value of type `t` converts to, as lib/Core.potion declares it
@@ -1261,7 +1266,7 @@ fn converted(t: &Type) -> Option<Type> {
     to.resolve(&|n, _| {
         if let Some(p) = n.strip_suffix(".receive") {
             return match param(p) {
-                Some(Type::Struct(s, _)) => Ok(receive_of(&s)),
+                Some(Type::Struct(s, xs)) => Ok(receive_of(&s, &xs)),
                 _ => Err(format!("`{n}`: `{p}` is not a server")),
             };
         }
@@ -7233,7 +7238,7 @@ impl FnCtx<'_> {
 
     /// `cache.get("tea")` on a `server<Cache>`: a `call` (waits for the
     /// reply) or `cast` (gives `void`) of the server, without the state.
-    fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+    fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, targs: &[Type], f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         if is_extern_server(s) {
             return self.extern_call(e, recv, s, f, args, scopes);
         }
@@ -7281,6 +7286,20 @@ impl FnCtx<'_> {
             names: sig.names.get(hidden..).unwrap_or_default().to_vec(),
             defaults: sig.defaults.get(hidden..).unwrap_or_default().to_vec(),
             ..sig.clone()
+        };
+        // A `server<Cache<string, int>>`: `K` and `V` are what it says.
+        let client = match self.struct_sig(s).map(|d| d.type_params.clone()) {
+            Some(ps) if !targs.is_empty() => {
+                let sub = |t: &Type| t.subst(&|v| ps.iter().position(|p| p == v).and_then(|i| targs.get(i).cloned())).map_err(|m| CompileError::new(m, span));
+                Sig {
+                    type_params: Vec::new(),
+                    params: client.params.iter().map(sub).collect::<Result<_>>()?,
+                    ret: sub(&client.ret)?,
+                    overloads: client.overloads.iter().map(|(ts, r)| Ok((ts.iter().map(sub).collect::<Result<_>>()?, sub(r)?))).collect::<Result<_>>()?,
+                    ..client
+                }
+            }
+            _ => client,
         };
         let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;
         e.kind = ExprKind::ServerCall(Box::new(recv), s.to_string(), f, args, timeout);
@@ -7888,8 +7907,8 @@ impl FnCtx<'_> {
             }
         }
         if let Type::Server(state) = &rt {
-            let Type::Struct(s, _) = &**state else { unreachable!() };
-            return self.server_call(e, recv, s, f, args, scopes);
+            let Type::Struct(s, xs) = &**state else { unreachable!() };
+            return self.server_call(e, recv, s, xs, f, args, scopes);
         }
         if f == "with" && matches!(rt, Type::Fn(..)) {
             return self.with_call(e, recv, &rt, args, scopes);

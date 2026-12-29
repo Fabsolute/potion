@@ -1210,6 +1210,8 @@ struct Parser {
     pos: usize,
     /// Inside a `server`: `call`, `cast` and `receive(` start handlers.
     in_server: bool,
+    /// The type parameters of the `server` being read, known in its body.
+    server_params: Vec<String>,
     /// Parsing a `partial struct` or `partial server`: another part may
     /// leave out the parentheses.
     partial_struct: bool,
@@ -1312,7 +1314,7 @@ impl Parser {
                 d
             })
             .collect();
-        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_native: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, server_params: Vec::new(), partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_native: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1874,6 +1876,12 @@ impl Parser {
     /// `server Cache(items: map<string, string> = {}) { handlers }` too:
     /// a struct whose fields are the server's state.
     fn structure(&mut self, server: bool) -> Result<Module> {
+        let m = self.structure_of(server);
+        self.server_params.clear();
+        m
+    }
+
+    fn structure_of(&mut self, server: bool) -> Result<Module> {
         let span = self.advance().span;
         let kind = if server {
             "server"
@@ -1886,10 +1894,13 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(CompileError::new(format!("{} {kind} name starts with an uppercase letter: `{}`", if self.extern_server { "an" } else { "a" }, upper_first(&name)), nspan));
         }
-        if (server || self.extern_server) && *self.peek() == Tok::Lt {
-            return Err(CompileError::new(format!("{} cannot take type parameters yet", if server { "a server" } else { "an extern server" }), self.span()));
+        if self.extern_server && *self.peek() == Tok::Lt {
+            return Err(CompileError::new("an extern server cannot take type parameters yet", self.span()));
         }
         let (type_params, type_defaults) = self.type_params_with_defaults()?;
+        if server {
+            self.server_params = type_params.clone();
+        }
         let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
         if *self.peek() == Tok::LBrace && self.partial_struct {
             // Another part of a `partial` struct or server: only functions.
@@ -2195,6 +2206,15 @@ impl Parser {
             }
             let mut value = self.expr()?;
             let cspan = value.span;
+            // `Cache<string, int>()`: the entry's type is written here.
+            let mut type_args = Vec::new();
+            if let ExprKind::TypeArgs(_, ts) = &value.kind {
+                type_args = ts.clone();
+            }
+            if !type_args.is_empty() {
+                let ExprKind::TypeArgs(inner, _) = value.kind else { unreachable!() };
+                value = *inner;
+            }
             let ty = match &value.kind {
                 ExprKind::Call(n, _) if n.starts_with(|c: char| c.is_ascii_uppercase()) => n.clone(),
                 ExprKind::RemoteCall(m, f, _) if f.starts_with(|c: char| c.is_ascii_uppercase()) => format!("{m}.{f}"),
@@ -2269,6 +2289,10 @@ impl Parser {
             }
             // The child's initial state, built each time it starts, in the
             // copy whose registered names start with `prefix@`.
+            if !type_args.is_empty() {
+                let at = value.span;
+                value = Expr::new(ExprKind::TypeArgs(Box::new(value), type_args.clone()), at);
+            }
             functions.push(Function {
                 infer: false,
                 found: false,
@@ -2283,7 +2307,7 @@ impl Parser {
                 params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan, default: None, label: None })
                     .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan, default: None, label: None }))
                     .collect(),
-                ret: Type::Named(ty.clone(), Vec::new()),
+                ret: Type::Named(ty.clone(), type_args),
                 receives: None,
                 handler: None,
                 clauses: Clauses::None,
@@ -3200,7 +3224,7 @@ impl Parser {
         let read = self.type_params_with_defaults();
         self.allow_bounds = false;
         self.allow_many = false;
-        let (type_params, defaults) = read?;
+        let (mut type_params, defaults) = read?;
         let bounds = std::mem::take(&mut self.bounds);
         if defaults.iter().any(Option::is_some) {
             return Err(CompileError::new(
@@ -3238,6 +3262,14 @@ impl Parser {
         let ret = if written { self.ty_before_arrow(true)? } else { Type::Void };
         let mut infer = !written && !native && handler.is_none() && !self.in_interface && !(self.in_server && matches!(name.as_str(), "init" | "terminate"));
         let gives = infer || ret != Type::Void;
+        // The server's type parameters, where the signature names them.
+        for (k, v) in self.server_params.iter().enumerate() {
+            let named = Type::Named(v.clone(), Vec::new());
+            let has = |t: &Type| format!("{t:?}").contains(&format!("{named:?}"));
+            if !type_params.contains(v) && (with_patterns.iter().any(|(p, _)| has(&p.ty)) || has(&ret)) {
+                type_params.insert(k.min(type_params.len()), v.clone());
+            }
+        }
         // `call reload(...): (int, Cache) timeout 30000`: `timeout` is contextual.
         if self.word("timeout") && matches!(self.tok_at(1), Some(Tok::Int(_))) {
             let tspan = self.advance().span;

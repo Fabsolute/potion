@@ -366,7 +366,7 @@ fn marked(parts: &[Part], package: usize) -> At<Vec<Marked>> {
                     if let Some(s) = parts.iter().find(|p| p.module.name == c.ty) {
                         types.extend(s.module.implements.iter().map(|(t, _)| t.clone()));
                     }
-                    types.push(Type::Server(Box::new(Type::Struct(c.ty.clone(), Vec::new()))));
+                    types.push(Type::Server(Box::new(Type::Struct(c.ty.clone(), Vec::new()) /* TODO type args */)));
                 }
             }
             let name = format!("{}.{}", p.module.name, path.join("."));

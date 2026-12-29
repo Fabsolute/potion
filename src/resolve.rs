@@ -520,7 +520,11 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<
                         let names: Vec<String> = fields.iter().map(|x| format!("`{}`", x.name)).collect();
                         return Err(CompileError::new(format!("server `{}` has no field `{k}` (it has: {})", c.ty, names.join(", ")), c.span));
                     };
-                    p.ty = field.ty.clone();
+                    let given = match &g.ret {
+                        Type::Named(_, ts) | Type::Struct(_, ts) => ts.clone(),
+                        _ => Vec::new(),
+                    };
+                    p.ty = field.ty.subst(&|v| server.type_params.iter().position(|q| q == v).and_then(|i| given.get(i).cloned())).unwrap_or(field.ty.clone());
                 }
             }
             continue;
