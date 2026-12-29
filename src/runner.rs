@@ -5,7 +5,7 @@
 //! The functions that run are compiled as for the BEAM alone (no native
 //! code), apart from the program's output, with only what they reach (see
 //! `compute` in lib.rs). One process compiles and loads them all and makes
-//! the calls one after another, each within [`LIMIT`] and [`MEMORY`]. A
+//! the calls one after another, each within a time (`compile_timeout` in potion.toml, else [`LIMIT`]) and [`MEMORY`]. A
 //! build ends the process once it has its answers; the language server keeps
 //! it ([`keep_running`]), and answers are kept by what was asked.
 
@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::regex::writer;
 
-/// How long one call may take.
-pub const LIMIT: Duration = Duration::from_secs(5);
+/// How long one call may take, in milliseconds, unless potion.toml says it.
+pub const LIMIT: u32 = 1000;
 /// How much memory one call may use, in megabytes.
 pub const MEMORY: usize = 512;
 
@@ -29,8 +29,8 @@ pub enum Answer {
     Value(Term),
     /// It raised an error: its text.
     Raised(String),
-    /// It took longer than [`LIMIT`].
-    Late,
+    /// It took longer than it may: than these milliseconds.
+    Late(u32),
     /// It used more than [`MEMORY`].
     Memory,
 }
@@ -72,9 +72,10 @@ pub enum Failed {
 }
 
 /// Loads `modules` (abstract format) and calls the functions without
-/// parameters `calls` (module, name): an answer for each.
-pub fn run(modules: &[&str], calls: &[(String, String)]) -> Result<Vec<Answer>, Failed> {
-    RUNNER.lock().unwrap_or_else(|e| e.into_inner()).run(modules, calls)
+/// parameters `calls` (module, name), each for `limit` milliseconds at most:
+/// an answer for each.
+pub fn run(modules: &[&str], calls: &[(String, String)], limit: u32) -> Result<Vec<Answer>, Failed> {
+    RUNNER.lock().unwrap_or_else(|e| e.into_inner()).run(modules, calls, limit)
 }
 
 /// Keeps the Erlang process for the next [`run`] (the language server).
@@ -100,16 +101,16 @@ struct Runner {
 const MAX_KNOWN: usize = 50;
 
 impl Runner {
-    fn run(&mut self, modules: &[&str], calls: &[(String, String)]) -> Result<Vec<Answer>, Failed> {
-        let request = request(modules, calls);
+    fn run(&mut self, modules: &[&str], calls: &[(String, String)], limit: u32) -> Result<Vec<Answer>, Failed> {
+        let request = request(modules, calls, limit);
         if let Some(known) = self.known.get(&request) {
             return Ok(known.clone());
         }
         let kept = self.process.is_some();
-        let mut result = self.ask(&request, calls.len());
+        let mut result = self.ask(&request, calls.len(), limit);
         // One that died since the last time is started again.
         if kept && result.is_err() {
-            result = self.ask(&request, calls.len());
+            result = self.ask(&request, calls.len(), limit);
         }
         if !self.keep {
             self.process = None;
@@ -122,11 +123,11 @@ impl Runner {
         Ok(answers)
     }
 
-    fn ask(&mut self, request: &str, calls: usize) -> Result<Vec<Answer>, Failed> {
+    fn ask(&mut self, request: &str, calls: usize, limit: u32) -> Result<Vec<Answer>, Failed> {
         if self.process.is_none() {
             self.process = Some(Process::start().ok_or(Failed::NoErlang)?);
         }
-        let result = self.process.as_mut().expect("started").ask(request, calls);
+        let result = self.process.as_mut().expect("started").ask(request, calls, limit);
         if result.is_err() {
             self.process = None;
         }
@@ -135,7 +136,7 @@ impl Runner {
 }
 
 /// The request as one Erlang term: `{Modules, Calls, Ms, Words}.`
-fn request(modules: &[&str], calls: &[(String, String)]) -> String {
+fn request(modules: &[&str], calls: &[(String, String)], limit: u32) -> String {
     let mut out = String::from("{[");
     for (i, forms) in modules.iter().enumerate() {
         out.push_str(if i > 0 { ",[" } else { "[" });
@@ -147,7 +148,7 @@ fn request(modules: &[&str], calls: &[(String, String)]) -> String {
     out.push_str("],[");
     let calls: Vec<String> = calls.iter().map(|(m, f)| format!("{{{},{}}}", crate::codegen::atom(m), crate::codegen::atom(f))).collect();
     out.push_str(&calls.join(","));
-    out.push_str(&format!("],{},{}}}.\n", LIMIT.as_millis(), MEMORY * 1024 * 1024 / 8));
+    out.push_str(&format!("],{limit},{}}}.\n", MEMORY * 1024 * 1024 / 8));
     out
 }
 
@@ -253,17 +254,17 @@ impl Process {
         Some(Process { child, input: Some(input), answers })
     }
 
-    fn ask(&mut self, request: &str, calls: usize) -> Result<Vec<Answer>, Failed> {
+    fn ask(&mut self, request: &str, calls: usize, limit: u32) -> Result<Vec<Answer>, Failed> {
         let _ = self.input.as_ref().expect("open while it runs").send(request.to_string());
         let mut answers = Vec::new();
         while answers.len() < calls {
             // (The process limits each call itself; compiling takes a while.)
-            let line = self.answers.recv_timeout(LIMIT + Duration::from_secs(60)).map_err(|_| Failed::Ended)?;
+            let line = self.answers.recv_timeout(Duration::from_millis(limit.into()) + Duration::from_secs(60)).map_err(|_| Failed::Ended)?;
             let (kind, rest) = line.split_once(' ').unwrap_or((&line, ""));
             answers.push(match kind {
                 "value" => Answer::Value(read(&mut rest.split_ascii_whitespace()).ok_or_else(|| Failed::Broken("an answer that is no value".into()))?),
                 "raised" => Answer::Raised(text(rest)),
-                "late" => Answer::Late,
+                "late" => Answer::Late(limit),
                 "memory" => Answer::Memory,
                 "broken" => return Err(Failed::Broken(text(rest))),
                 _ => return Err(Failed::Broken(line)),

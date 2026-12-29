@@ -14,6 +14,7 @@ beam_fallback = false    # also compile pure functions to BEAM code
 no_nif = false           # true: build no Rust; pure functions run on the BEAM
 erlang = false           # true: also compile the .erl files in the source directories
 elixir = false           # true: also compile the .ex files, and write Elixir bridges
+compile_timeout = 1000   # milliseconds for each `@validates` call and `@embed` JSON file
 rust = false             # true: the .rs files are Rust modules for `extern rust`
 
 [dependencies]           # Hex packages
@@ -42,7 +43,9 @@ migrate.database = "App.Db"   # optional: the entry `potion migrate` uses, of se
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
 set; `no_nif = true` with `beam_fallback = false` is an error, because pure
-functions would have no code at all.
+functions would have no code at all. `compile_timeout` is for the code that
+runs while compiling ([`@validates`](language.md) and JSON of `@embed`); the
+project's own holds for its packages too.
 
 ## Building
 

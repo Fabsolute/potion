@@ -32,7 +32,7 @@ use crate::error::{CompileError, Span};
 use crate::resolve::{candidates_in, upper};
 
 /// A module by its full name (see `resolve::qualified_types`).
-type Loader<'a> = &'a dyn Fn(&str) -> Option<Module>;
+type Loader<'a> = &'a dyn Fn(&str) -> Option<Rc<Module>>;
 
 /// Said by a lookup at parse time that needs the other modules: the use
 /// is left for [`expand`].
@@ -215,7 +215,7 @@ impl<'a> Finder<'a> {
         if let Some(m) = self.loaded.borrow().get(name) {
             return m.clone();
         }
-        let m = loader(name).map(Rc::new);
+        let m = loader(name);
         self.loaded.borrow_mut().insert(name.to_string(), m.clone());
         m
     }
@@ -227,11 +227,10 @@ impl<'a> Finder<'a> {
             return c.clone();
         }
         let c = if self.loader.is_some() {
-            crate::builtin::modules().iter().find(|m| m.name == "Core").expect("lib/Core.potion").clone()
+            crate::builtin::core()
         } else {
-            crate::builtin::core_unresolved().clone()
+            Rc::new(crate::builtin::core_unresolved().clone())
         };
-        let c = Rc::new(c);
         *self.core.borrow_mut() = Some(c.clone());
         c
     }

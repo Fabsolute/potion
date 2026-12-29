@@ -1,6 +1,7 @@
 //! Static type checking. Annotates every expression with its type.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::resolve::KEYED;
@@ -176,7 +177,61 @@ impl External {
 pub type Interface = HashMap<String, Sig>;
 
 /// Interfaces of the other modules a module may call, by module name.
-pub type Interfaces = HashMap<String, Interface>;
+/// A map whose copies share the interfaces: every module is checked with a
+/// copy of its own, in which few of them change.
+#[derive(Debug, Clone, Default)]
+pub struct Interfaces(HashMap<String, Rc<Interface>>);
+
+impl Interfaces {
+    pub fn new() -> Interfaces {
+        Interfaces::default()
+    }
+
+    pub fn get(&self, module: &str) -> Option<&Interface> {
+        self.0.get(module).map(|i| &**i)
+    }
+
+    pub fn get_mut(&mut self, module: &str) -> Option<&mut Interface> {
+        self.0.get_mut(module).map(Rc::make_mut)
+    }
+
+    /// The interface of `module`, an empty one if it has none yet.
+    pub fn at(&mut self, module: &str) -> &mut Interface {
+        Rc::make_mut(self.0.entry(module.to_string()).or_default())
+    }
+
+    pub fn contains_key(&self, module: &str) -> bool {
+        self.0.contains_key(module)
+    }
+
+    pub fn insert(&mut self, module: String, interface: Interface) {
+        self.0.insert(module, Rc::new(interface));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Interface)> {
+        self.0.iter().map(|(m, i)| (m, &**i))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Interface> {
+        self.0.values().map(|i| &**i)
+    }
+}
+
+impl Extend<(String, Interface)> for Interfaces {
+    fn extend<I: IntoIterator<Item = (String, Interface)>>(&mut self, all: I) {
+        self.0.extend(all.into_iter().map(|(m, i)| (m, Rc::new(i))));
+    }
+}
+
+impl FromIterator<(String, Interface)> for Interfaces {
+    fn from_iter<I: IntoIterator<Item = (String, Interface)>>(all: I) -> Interfaces {
+        Interfaces(all.into_iter().map(|(m, i)| (m, Rc::new(i))).collect())
+    }
+}
 
 /// Signatures of every function of a parsed (not necessarily checked) module,
 /// and for a struct its fields (under [`STRUCT`]).
@@ -727,7 +782,7 @@ fn extern_tag(sig: &Sig) -> Option<&str> {
 /// may reach other declarations, through its functions.
 pub fn add_extern_structs(ifaces: &mut Interfaces, module: &Module) {
     for s in module.externs.iter().filter_map(|e| e.structure.as_ref()) {
-        ifaces.entry(s.name.clone()).or_default().insert(STRUCT.to_string(), extern_struct_sig(s));
+        ifaces.at(&s.name).insert(STRUCT.to_string(), extern_struct_sig(s));
     }
 }
 
@@ -853,7 +908,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
         local.values_mut().for_each(|s| s.exported = true);
-        let shared = all.entry(ext.name.clone()).or_default();
+        let shared = all.at(&ext.name);
         for (name, sig) in local {
             if sig.arities.is_empty() {
                 add_function(shared, &name, sig);
@@ -862,7 +917,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
     }
     // The extern structs it can name, with their fields as it sees them.
     for st in module.visible_extern_structs() {
-        all.entry(st.name.clone()).or_default().insert(STRUCT.to_string(), extern_struct_sig(st));
+        all.at(&st.name).insert(STRUCT.to_string(), extern_struct_sig(st));
     }
     Ok(all)
 }
@@ -1635,7 +1690,11 @@ pub fn default_sigs(all: &mut Interfaces) {
     // A struct of `interface Live for T: Html.Renderable` implements both.
     let more: Vec<(String, Vec<(Type, Span)>)> = all
         .iter()
-        .filter_map(|(n, i)| Some((n.clone(), with_parents(&i.get(STRUCT)?.iface.as_ref()?.implements, all))))
+        .filter_map(|(n, i)| {
+            let written = &i.get(STRUCT)?.iface.as_ref()?.implements;
+            let with = with_parents(written, all);
+            (with.len() != written.len()).then(|| (n.clone(), with))
+        })
         .collect();
     for (n, implements) in more {
         if let Some(info) = all.get_mut(&n).and_then(|i| i.get_mut(STRUCT)).and_then(|s| s.iface.as_mut()) {

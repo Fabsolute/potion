@@ -12,6 +12,7 @@
 //! no_nif = false           # true: no Rust NIF; pure functions run as BEAM code
 //! erlang = false           # true: also compile the .erl files of `source`
 //! elixir = false           # true: also compile the .ex files of `source`
+//! compile_timeout = 1000   # milliseconds for one call that runs while compiling
 //!
 //! [dependencies]           # Hex packages, and Potion packages in a folder
 //! jason = "~> 1.4"
@@ -69,6 +70,8 @@ pub struct Project {
     pub erlang: bool,
     /// Compile the `.ex` files of the source directories too (needs Elixir).
     pub elixir: bool,
+    /// How long one call that runs while compiling may take, in milliseconds.
+    pub compile_timeout: Option<u32>,
     /// Hex packages: name → version requirement (`"~> 1.4"`).
     pub dependencies: BTreeMap<String, String>,
     /// Potion packages in a folder (`geo_tools = { path = "../geo_tools" }`):
@@ -209,6 +212,7 @@ struct BuildSection {
     erlang: bool,
     #[serde(default)]
     elixir: bool,
+    compile_timeout: Option<u32>,
     #[serde(default)]
     rust: bool,
 }
@@ -222,6 +226,7 @@ impl Default for BuildSection {
             no_nif: false,
             erlang: false,
             elixir: false,
+            compile_timeout: None,
             rust: false,
         }
     }
@@ -442,6 +447,9 @@ impl Project {
         if parsed.build.source.is_empty() {
             return Err("`build.source` needs at least one directory".into());
         }
+        if parsed.build.compile_timeout.is_some_and(|ms| !(1..=3_600_000).contains(&ms)) {
+            return Err("`build.compile_timeout` is in milliseconds, from 1 to 3_600_000 (an hour)".into());
+        }
         if parsed.build.no_nif && parsed.build.beam_fallback == Some(false) {
             return Err("`no_nif = true` needs the BEAM copy of pure functions: remove `beam_fallback = false` \
                         (with no_nif, beam_fallback is on by default)"
@@ -517,6 +525,7 @@ impl Project {
             no_nif: parsed.build.no_nif,
             erlang: parsed.build.erlang,
             elixir: parsed.build.elixir,
+            compile_timeout: parsed.build.compile_timeout,
             dependencies,
             path_dependencies,
             package: parsed.package,
@@ -619,6 +628,8 @@ mod tests {
         assert!(p.no_nif && p.beam_fallback);
         std::fs::write(dir.join(FILE), "[project]\nname = \"shop\"\n[build]\nno_nif = true\nbeam_fallback = false\n").unwrap();
         assert!(Project::find(&dir).unwrap().unwrap_err().contains("`no_nif = true` needs"));
+        std::fs::write(dir.join(FILE), "[project]\nname = \"shop\"\n[build]\ncompile_timeout = 0\n").unwrap();
+        assert!(Project::find(&dir).unwrap().unwrap_err().contains("in milliseconds"));
         std::fs::write(dir.join(FILE), "[project]\nname = \"shop\"\n[build]\nsorce = [\"x\"]\n").unwrap();
         let err = Project::find(&dir).unwrap().unwrap_err();
         assert!(err.contains("unknown field `sorce`"), "{err}");
