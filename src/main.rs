@@ -585,6 +585,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("wrote {}", file.display());
         return Ok(());
     }
+    if let Some(p) = &project {
+        dep_paths.extend(potion::deps::link_priv(p).map_err(|e| format!("error: {e}"))?);
+    }
     // `[application]`: started first (`run`), or only (`start`); not for
     // tests, which start what they need.
     let app = app.filter(|_| cmd != "test");

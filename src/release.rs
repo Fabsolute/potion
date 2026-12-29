@@ -113,6 +113,14 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
         std::fs::copy(nif, nif_dir.join(nif.file_name().unwrap())).map_err(io(nif))?;
     }
     modules.sort();
+    // The `priv` folders. Those of packages are the application's too, next
+    // to its own, as their modules are: so `update` brings them, and their
+    // versions do not count (`Application.priv` looks there).
+    for (name, dir) in crate::deps::priv_dirs(p)? {
+        let app = extra.join("lib").join(format!("{}-{}", p.name, p.version));
+        let to = if name == p.name { app } else { app.join("packages").join(name) };
+        crate::deps::copy_files(&dir, &to.join(crate::deps::PRIV))?;
+    }
     let elixir = inputs.dep_paths.iter().any(|d| d.join("elixir.app").is_file()) && p.elixir;
     std::fs::write(ebin.join(format!("{}.app", p.name)), app_file(p, &modules, inputs.dep_apps, elixir)).map_err(io(&ebin))?;
 

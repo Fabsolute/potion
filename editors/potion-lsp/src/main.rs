@@ -1179,10 +1179,34 @@ fn other_interfaces(path: Option<&Path>, r: &resolve::Resolved) -> HashMap<Strin
             }
             if let Some((_, tr)) = struct_file(path, r, i) {
                 if let Some(d) = tr.local_struct(i).filter(|d| d.kind == resolve::DeclKind::Interface) {
-                    out.insert(i.clone(), d.functions.iter().map(|(n, _)| n.clone()).collect());
+                    let mut names: Vec<String> = d.functions.iter().map(|(n, _)| n.clone()).collect();
+                    // (And those of the interfaces that it is made from.)
+                    for p in all_interfaces(path, r, &d.implements) {
+                        if let Some(d) = interface_text("", path, r, &p).and_then(|(_, pr)| pr.local_struct(&p).cloned()) {
+                            names.extend(d.functions.iter().map(|(n, _)| n.clone()));
+                        }
+                    }
+                    out.insert(i.clone(), names);
                 }
             }
         }
+    }
+    out
+}
+
+/// The interfaces of `list`, and the ones they are made from, in any file.
+fn all_interfaces(path: Option<&Path>, r: &resolve::Resolved, list: &[String]) -> Vec<String> {
+    let mut out = list.to_vec();
+    let mut k = 0;
+    while k < out.len() {
+        if let Some((_, ir)) = interface_text("", path, r, &out[k]) {
+            for p in ir.local_struct(&out[k]).map(|d| d.implements.clone()).unwrap_or_default() {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        k += 1;
     }
     out
 }
@@ -1533,8 +1557,7 @@ fn remote_target_by_name(
                 Some(s) => s,
                 // a default of an interface in yet another file
                 None => {
-                    let implements = sd.implements.clone();
-                    for i in implements {
+                    for i in all_interfaces(Some(&path), &tr, &sd.implements) {
                         if let Some(p) = module_file(&i) {
                             if let Some((ip, it, itr)) = open(p) {
                                 if let Some(s) = itr.local_struct(&i).filter(|d| d.kind == resolve::DeclKind::Interface).and_then(|_| itr.member(&i, f)) {
@@ -1649,7 +1672,7 @@ fn only_database_calls(items: &mut Vec<CompletionItem>) {
 /// The functions of `implements` declared outside `text` (in-file ones
 /// are already in [`struct_members`]), that the struct does not write.
 fn add_other_interfaces(items: &mut Vec<CompletionItem>, implements: &[String], text: &str, path: Option<&Path>, r: &resolve::Resolved, dot: bool) {
-    for i in implements {
+    for i in &all_interfaces(path, r, implements) {
         if r.local_struct(i).is_some() {
             continue;
         }
@@ -1739,14 +1762,13 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
     // not write itself (their defaults) come with it.
     let mut children = s.children.clone().unwrap_or_default();
     let mut inherited: Vec<String> = Vec::new();
-    if let Some((_, after)) = s.detail.as_deref().and_then(|d| d.rsplit_once("):")) {
-        for i in after.split(',').map(|i| i.split('<').next().unwrap_or("").trim().rsplit('.').next().unwrap_or("").to_string()) {
-            let Some(id) = find(all.clone(), &i).filter(|d| d.kind == SymbolKind::INTERFACE) else { continue };
-            for f in id.children.unwrap_or_default() {
-                if f.kind == SymbolKind::FUNCTION && !children.iter().any(|c| c.name == f.name) {
-                    inherited.push(f.name.clone());
-                    children.push(f);
-                }
+    // (An interface that is made from others has theirs too.)
+    for i in resolve::resolve(text).and_then(|r| r.local_struct(short).map(|d| d.implements.clone())).unwrap_or_default() {
+        let Some(id) = find(all.clone(), &i).filter(|d| d.kind == SymbolKind::INTERFACE) else { continue };
+        for f in id.children.unwrap_or_default() {
+            if f.kind == SymbolKind::FUNCTION && !children.iter().any(|c| c.name == f.name) {
+                inherited.push(f.name.clone());
+                children.push(f);
             }
         }
     }
@@ -3454,7 +3476,7 @@ fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocume
         syms.iter().find_map(|s| if s.kind == SymbolKind::INTERFACE && s.name == name { Some(s.clone()) } else { find(s.children.as_deref().unwrap_or_default(), name) })
     }
     let mut items = Vec::new();
-    for i in &sd.implements {
+    for i in &all_interfaces(path, &r, &sd.implements) {
         let Some((itext, ir)) = interface_text(text, path, &r, i) else { continue };
         let Some(id) = ir.local_struct(i) else { continue };
         let Some(entry) = find(&document_symbols(&itext), i) else { continue };
@@ -7670,6 +7692,36 @@ mod tests {
     }
 
     #[test]
+    fn interfaces_made_from_others() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-parents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = "interface Named for T {\n    function name(s: T): string;\n}\n";
+        let card = "interface Card for T: Named, Html.Renderable {\n    function price(c: T): int;\n    function label(c: T): string -> c.name();\n}\n";
+        let tea = "struct Tea(kind: string): Card {\n    \n}\nmodule Main {\n    export function f(t: Tea, c: Card): string -> t.label() + c.name();\n}\n";
+        for (f, t) in [("Named.potion", named), ("Card.potion", card), ("Tea.potion", tea)] {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        for (path, text) in [(Some(dir.join("Tea.potion")), tea.to_string()), (None, format!("{tea}{card}{named}"))] {
+            let path = path.as_deref();
+            let r = analyze(path, &text).unwrap();
+            assert_eq!(labels(members_anywhere(&text, path, &r, "Card", true, false).unwrap()).iter().filter(|l| ["price", "label", "name"].contains(&l.as_str())).count(), 3);
+            assert_eq!(labels(members_anywhere(&text, path, &r, "Tea", true, false).unwrap()).iter().filter(|l| ["kind", "price", "label", "name"].contains(&l.as_str())).count(), 4);
+            let uri = path.map_or("file:///Tea.potion".parse().unwrap(), |p| path_to_uri(p).unwrap());
+            let missing = labels(missing_interface_functions(&text, path, &TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(1, 4) }));
+            assert!(missing.starts_with(&["export function price".into(), "export function name".into()]), "{missing:?}");
+        }
+        // `t.label()` and `c.name()` from another file
+        let path = dir.join("Tea.potion");
+        for (needle, file) in [("label", "Card.potion"), ("name()", "Named.potion")] {
+            let col = tea.lines().nth(4).unwrap().find(needle).unwrap();
+            let (found, ..) = remote_target(&Docs::new(), Some(&path), tea, 4, col).unwrap();
+            assert_eq!(found.file_name().unwrap(), file);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn constraints() {
         let src = "interface Money for T {\n    function empty(): T;\n    function add(a: T, b: T): T;\n}\n\ninterface Named for T {\n    function name(n: T): string;\n}\n\nmodule M {\n    export function total<T: Money & Named>(ms: list<T>): string {\n        let all = T.empty();\n        for (const m in ms) {\n            all = all.add(m);\n        }\n        return all.name();\n    }\n}\n";
         let r = resolve_typed(None, src).unwrap();
@@ -8052,7 +8104,7 @@ mod tests {
     #[test]
     fn extern_structs() {
         // examples/elixir_structs: `export struct Day(...)` in elixir.potion,
-        // used bare in Schedule.potion and App.potion; `URI` kept to Links.potion.
+        // used bare in Schedule.potion and App.potion; `ExURI` kept to Links.potion.
         let dir = std::env::temp_dir().join(format!("potion-lsp-extern-structs-{}", std::process::id()));
         let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/elixir_structs/";
         for f in ["potion.toml", "src/elixir.potion", "src/Schedule.potion", "src/Links.potion", "src/App.potion"] {
@@ -8082,10 +8134,10 @@ mod tests {
         let (app, at) = file("App.potion");
         assert!(shown(&app, &at, "year,", 0).starts_with("```potion\nDay.year: int"));
         // a struct of another file, from its function's result
-        assert!(shown(&app, &at, "port,", 0).starts_with("```potion\nURI.port: int | #nil"));
+        assert!(shown(&app, &at, "port,", 0).starts_with("```potion\nExURI.port: int | #nil"));
         let (links, lt) = file("Links.potion");
-        assert!(shown(&links, &lt, "host)", 0).starts_with("```potion\nURI.host: string | #nil"));
-        assert!(shown(&links, &lt, "parse(text).host", 0).starts_with("```potion\nfunction parse(text: string): URI"));
+        assert!(shown(&links, &lt, "host)", 0).starts_with("```potion\nExURI.host: string | #nil"));
+        assert!(shown(&links, &lt, "parse(text).host", 0).starts_with("```potion\nfunction parse(text: string): ExURI"));
         // completion: fields only, the module's functions, the copy's fields, the names
         let complete = |path: &Path, text: &str, old: &str, new: &str| -> Vec<String> {
             let edited = text.replacen(old, new, 1);
@@ -8111,7 +8163,7 @@ mod tests {
         assert_eq!(complete(&links, &lt, "return URI.text(uri);", "return URI.@;"), ["parse", "text"]);
         assert_eq!(complete(&links, &lt, "uri = {...uri, port: 8443};", "uri = {...uri, port: 8443, @};"), ["host", "path", "scheme"]);
         let names = complete(&links, &lt, "return URI.text(uri);", "return @;");
-        assert!(names.contains(&"URI".to_string()) && names.contains(&"Day".to_string()), "{names:?}");
+        assert!(names.contains(&"ExURI".to_string()) && names.contains(&"Day".to_string()), "{names:?}");
         let names = complete(&elixir, &et, "export function add(", "export function add(date: D@, x: Day): Day;\n    export function add2(");
         assert!(names.contains(&"Day".to_string()) && names.contains(&"DateRange".to_string()), "{names:?}");
         std::fs::remove_dir_all(&dir).ok();

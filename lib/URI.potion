@@ -1,0 +1,46 @@
+extern module uri_string {
+    unchecked function quote(text: string): string;
+    unchecked function percent_decode(text: string): string | (#error, atom, unknown);
+    unchecked function compose_query(pairs: list<(string, string)>): string;
+}
+
+/// Texts in a web address (a URI, or URL): `%C3%A7` for `ç`, and
+/// `name=value&...` for a query.
+module URI {
+    /// `text` as one part of an address: everything but letters, digits and
+    /// `-._~` is percent-encoded, a `/` too. `encode("a b/ç")` is
+    /// `"a%20b%2F%C3%A7"`.
+    export function encode(text: string): string -> uri_string.quote(text);
+
+    /// The text that `encode` made it from: `decode("a%20b")` is `Ok("a b")`.
+    /// `#none` for one that is wrong (`"%zz"`) or not UTF-8. A `+` stays (see
+    /// `decode_query`).
+    export function decode(text: string): Option<string> -> match (try uri_string.percent_decode(text)) {
+        // (Erlang lets a `%` at the end pass.)
+        Ok((decoded: string)) -> Regex.matches(text, r"%[0-9A-Fa-f]?\z") ? #none : Ok(decoded),
+        _ -> #none,
+    };
+
+    /// Names and values as a query, or as a form sends them:
+    /// `encode_query([("q", "tea & cake"), ("page", "2")])` is
+    /// `"q=tea+%26+cake&page=2"`.
+    export function encode_query(pairs: list<(string, string)>): string -> pairs == [] ? "" : uri_string.compose_query(pairs);
+
+    /// The names and values of a query, or of a form, in order, a name that is
+    /// given twice too: `decode_query("q=tea+%26+cake&new")` is
+    /// `Ok([("q", "tea & cake"), ("new", "")])`. `#none` when one of them is
+    /// wrong, as in `decode`.
+    export function decode_query(query: string): Option<list<(string, string)>> {
+        let pairs: list<(string, string)> = [];
+        for (const pair in String.split(query, "&")) {
+            if (pair != "") {
+                const [name, ...rest] = String.split(pair, "=");
+                pairs = [(plain(name)?, plain(String.join(rest, "="))?), ...pairs];
+            }
+        }
+        return Ok(List.reverse(pairs));
+    }
+
+    // (A `+` is a space here.)
+    function plain(text: string): Option<string> -> decode(String.join(String.split(text, "+"), " "));
+}

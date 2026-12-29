@@ -185,6 +185,63 @@ pub fn code_paths(project: &Project) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// The folder of a project whose files go with the program, as OTP has it.
+pub const PRIV: &str = "priv";
+
+/// `<output>/apps/<name>/priv` for the project and each of its packages that
+/// has a [`PRIV`] folder: a link to it, so that a changed file counts at
+/// once. Returns the `ebin` folders beside them (empty: the modules are in the
+/// output directory), with which on the code path `code:priv_dir(name)` finds
+/// the folder. (In a release: see [`crate::release`].)
+pub fn link_priv(project: &Project) -> Result<Vec<PathBuf>, String> {
+    let apps = project.output.join("apps");
+    let dirs = priv_dirs(project)?;
+    // (Those that are right stay: another `potion start` may be using them.)
+    for entry in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
+        let to = entry.path().join(PRIV);
+        let right = dirs.iter().any(|(name, from)| entry.file_name() == name.as_str() && from.canonicalize().ok() == std::fs::read_link(&to).ok());
+        if !right {
+            std::fs::remove_dir_all(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        }
+    }
+    let mut paths = Vec::new();
+    for (name, from) in dirs {
+        let app = apps.join(name);
+        let ebin = app.join("ebin");
+        std::fs::create_dir_all(&ebin).map_err(|e| format!("{}: {e}", ebin.display()))?;
+        let to = app.join(PRIV);
+        if !to.exists() {
+            let from = from.canonicalize().unwrap_or(from);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            #[cfg(not(unix))]
+            copy_files(&from, &to)?;
+        }
+        paths.push(ebin);
+    }
+    Ok(paths)
+}
+
+/// The [`PRIV`] folders of the project and its packages, by their names.
+pub fn priv_dirs(project: &Project) -> Result<Vec<(String, PathBuf)>, String> {
+    let packages = project.packages()?;
+    Ok(std::iter::once(project).chain(&packages).map(|p| (p.name.clone(), p.root.join(PRIV))).filter(|(_, dir)| dir.is_dir()).collect())
+}
+
+/// Copies the files of a folder, and of those in it (links are followed).
+pub fn copy_files(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
+        let (path, dest) = (entry.path(), to.join(entry.file_name()));
+        if path.is_dir() {
+            copy_files(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Elixir's standard library `ebin` directories, if Elixir is installed.
 /// (`eex` too: Plug needs it.)
 pub fn elixir_paths() -> Vec<PathBuf> {

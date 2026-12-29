@@ -2591,18 +2591,18 @@ fn elixir_structs() {
                      export function at(range: DateRange, index: int): Day | #nil;
                  }",
             ),
-            // `URI` only for this file.
+            // `ExURI` only for this file.
             (
                 "src/Links.potion",
                 "extern elixir module URI {
-                     struct URI(scheme: string | #nil, host: string | #nil, port: int | #nil);
-                     function parse(text: string): URI;
-                     function to_string as text(uri: URI): string;
+                     struct ExURI(scheme: string | #nil, host: string | #nil, port: int | #nil);
+                     function parse(text: string): ExURI;
+                     function to_string as text(uri: ExURI): string;
                  }
                  extern elixir module Map as Maps {
-                     function delete as drop(uri: URI, key: atom): URI;
-                     function put(uri: URI, key: atom, value: string): URI;
-                     unchecked function put as put_unchecked(uri: URI, key: atom, value: string): URI;
+                     function delete as drop(uri: ExURI, key: atom): ExURI;
+                     function put(uri: ExURI, key: atom, value: string): ExURI;
+                     unchecked function put as put_unchecked(uri: ExURI, key: atom, value: string): ExURI;
                  }
                  extern elixir module DateTime as ExDateTime {
                      function utc_now as now(): Day;
@@ -2619,19 +2619,19 @@ fn elixir_structs() {
                      }
                      export function kind(text: string): string {
                          return match (URI.parse(text)) {
-                             URI(scheme: \"https\", host: h: string) -> \"secure ${h}\",
-                             URI(scheme: #nil) -> \"relative\",
+                             ExURI(scheme: \"https\", host: h: string) -> \"secure ${h}\",
+                             ExURI(scheme: #nil) -> \"relative\",
                              _ -> \"other\",
                          };
                      }
-                     export function parse(text: string): URI { return URI.parse(text); }
-                     export function no_host(): URI { return Maps.drop(URI.parse(\"http://a\"), #host); }
-                     export function bad_port(): URI { return Maps.put(URI.parse(\"http://a\"), #port, \"x\"); }
-                     export function trusted_port(): URI { return Maps.put_unchecked(URI.parse(\"http://a\"), #port, \"x\"); }
+                     export function parse(text: string): ExURI { return URI.parse(text); }
+                     export function no_host(): ExURI { return Maps.drop(URI.parse(\"http://a\"), #host); }
+                     export function bad_port(): ExURI { return Maps.put(URI.parse(\"http://a\"), #port, \"x\"); }
+                     export function trusted_port(): ExURI { return Maps.put_unchecked(URI.parse(\"http://a\"), #port, \"x\"); }
                      export function wrong_struct(): int { return ExDateTime.now().year; }
                  }",
             ),
-            // Names `Day`, not `URI`; holds a `URI` and reads its fields.
+            // Names `Day`, not `ExURI`; holds a `ExURI` and reads its fields.
             (
                 "src/App.potion",
                 "module App {
@@ -2735,8 +2735,8 @@ fn elixir_structs() {
         "'Potion.Links':kind(<<\"/docs\">>) =:= <<\"relative\">>".to_string(),
         "'Potion.Links':kind(<<\"ftp://x\">>) =:= <<\"other\">>".to_string(),
         // A result is checked: its `__struct__` and each listed field.
-        raises("'Potion.Links':no_host()", "{'Elixir.Map', delete, 2}", "URI"),
-        raises("'Potion.Links':bad_port()", "{'Elixir.Map', put, 3}", "URI"),
+        raises("'Potion.Links':no_host()", "{'Elixir.Map', delete, 2}", "ExURI"),
+        raises("'Potion.Links':bad_port()", "{'Elixir.Map', put, 3}", "ExURI"),
         raises("'Potion.Links':wrong_struct()", "{'Elixir.DateTime', utc_now, 0}", "Day"),
         "maps:get(port, 'Potion.Links':trusted_port()) =:= <<\"x\">>".to_string(),
         "'Potion.App':week() =:= {2027, 1, 1}".to_string(),
@@ -2773,37 +2773,37 @@ fn elixir_structs() {
 #[test]
 fn elixir_struct_errors() {
     let uri = "extern elixir module URI {
-                   struct URI(host: string | #nil, port: int | #nil);
-                   function parse(text: string): URI;
+                   struct ExURI(host: string | #nil, port: int | #nil);
+                   function parse(text: string): ExURI;
                }\n";
     let one = |src: &str| compile_error(&[("A.potion", src)], &potion::Options::default());
     let module = "\nmodule A { export function f(): int { return 1; } }";
     let cases: Vec<(String, &str)> = vec![
         (format!("extern module maps {{ struct M(a: int); }}{module}"), "a struct is declared only in an `extern elixir module` block"),
-        (format!("extern elixir module URI {{ struct URI(host: string); struct Other(x: int); }}{module}"), "an extern block declares one struct"),
-        (format!("extern elixir module URI {{ struct URI<T>(host: T); }}{module}"), "an extern struct takes no type parameters"),
-        (format!("extern elixir module URI {{ struct URI(port: int = 80); }}{module}"), "an extern struct's fields have no defaults"),
-        (format!("extern elixir module URI {{ struct URI(port: int) {{ }} }}{module}"), "an extern struct has no functions of its own"),
-        (format!("extern elixir module URI {{ struct URI(port: int): Show; }}{module}"), "an extern struct cannot implement an interface"),
-        (format!("extern elixir module URI {{ unchecked struct URI(port: int); }}{module}"), "`unchecked` is for functions"),
-        (format!("extern elixir module URI {{ struct URI(__struct__: atom); }}{module}"), "`__struct__` is the struct's tag"),
-        (format!("extern elixir module URI {{ struct URI(port: int, port: int); }}{module}"), "field `port` is declared twice"),
-        (format!("extern elixir module URI {{ struct URI(port: void); }}{module}"), "field `port` cannot have type `void`"),
+        (format!("extern elixir module URI {{ struct ExURI(host: string); struct Other(x: int); }}{module}"), "an extern block declares one struct"),
+        (format!("extern elixir module URI {{ struct ExURI<T>(host: T); }}{module}"), "an extern struct takes no type parameters"),
+        (format!("extern elixir module URI {{ struct ExURI(port: int = 80); }}{module}"), "an extern struct's fields have no defaults"),
+        (format!("extern elixir module URI {{ struct ExURI(port: int) {{ }} }}{module}"), "an extern struct has no functions of its own"),
+        (format!("extern elixir module URI {{ struct ExURI(port: int): Show; }}{module}"), "an extern struct cannot implement an interface"),
+        (format!("extern elixir module URI {{ unchecked struct ExURI(port: int); }}{module}"), "`unchecked` is for functions"),
+        (format!("extern elixir module URI {{ struct ExURI(__struct__: atom); }}{module}"), "`__struct__` is the struct's tag"),
+        (format!("extern elixir module URI {{ struct ExURI(port: int, port: int); }}{module}"), "field `port` is declared twice"),
+        (format!("extern elixir module URI {{ struct ExURI(port: void); }}{module}"), "field `port` cannot have type `void`"),
         (format!("extern elixir module Potion.User {{ struct U(name: string); }}{module}"), "`Potion.User` is a module of Potion's"),
         (format!("extern elixir module Date as D {{ struct Date(year: int); }}{module}"), "extern struct `Date` has the name of the lib's `Date`"),
-        (format!("{uri}struct URI(x: int);{module}"), "extern struct `URI` has the name of struct `URI`"),
-        (format!("{uri}extern elixir module URI as U {{ struct Link(host: string); }}{module}"), "Elixir's `URI` struct is declared twice: as `Link` here and as `URI`"),
-        (format!("{uri}module A {{ export function f(): URI {{ return URI(host: \"a\", port: 1); }} }}"), "`URI` is Elixir's `URI` struct, which Potion cannot build"),
-        (format!("{uri}module A {{ export function f(): int {{ return URI.parse(\"x\").size(); }} }}"), "`URI` is an extern struct, with no functions of its own"),
-        (format!("{uri}module A {{ export function f(): string {{ return URI.parse(\"x\").path; }} }}"), "extern struct `URI` lists no field `path`"),
-        (format!("{uri}module A {{ export function f(): URI {{ return {{...URI.parse(\"x\"), path: \"/\"}}; }} }}"), "extern struct `URI` lists no field `path`"),
-        (format!("{uri}module A {{ export function f(): URI {{ let u = URI.parse(\"x\"); u.path = \"/\"; return u; }} }}"), "extern struct `URI` lists no field `path`"),
-        (format!("{uri}module A {{ export function f(): int {{ return match (URI.parse(\"x\")) {{ URI(path: p) -> 1, _ -> 2 }}; }} }}"), "extern struct `URI` lists no field `path`"),
-        (format!("{uri}module A {{ export function f(): URI {{ return {{...URI.parse(\"x\"), port: \"80\"}}; }} }}"), "type mismatch: expected `#nil | int`, found `string`"),
+        (format!("{uri}struct ExURI(x: int);{module}"), "extern struct `ExURI` has the name of struct `ExURI`"),
+        (format!("{uri}extern elixir module URI as U {{ struct Link(host: string); }}{module}"), "Elixir's `URI` struct is declared twice: as `Link` here and as `ExURI`"),
+        (format!("{uri}module A {{ export function f(): ExURI {{ return ExURI(host: \"a\", port: 1); }} }}"), "`ExURI` is Elixir's `URI` struct, which Potion cannot build"),
+        (format!("{uri}module A {{ export function f(): int {{ return URI.parse(\"x\").size(); }} }}"), "`ExURI` is an extern struct, with no functions of its own"),
+        (format!("{uri}module A {{ export function f(): string {{ return URI.parse(\"x\").path; }} }}"), "extern struct `ExURI` lists no field `path`"),
+        (format!("{uri}module A {{ export function f(): ExURI {{ return {{...URI.parse(\"x\"), path: \"/\"}}; }} }}"), "extern struct `ExURI` lists no field `path`"),
+        (format!("{uri}module A {{ export function f(): ExURI {{ let u = URI.parse(\"x\"); u.path = \"/\"; return u; }} }}"), "extern struct `ExURI` lists no field `path`"),
+        (format!("{uri}module A {{ export function f(): int {{ return match (URI.parse(\"x\")) {{ ExURI(path: p) -> 1, _ -> 2 }}; }} }}"), "extern struct `ExURI` lists no field `path`"),
+        (format!("{uri}module A {{ export function f(): ExURI {{ return {{...URI.parse(\"x\"), port: \"80\"}}; }} }}"), "type mismatch: expected `#nil | int`, found `string`"),
         (format!("{uri}module A {{ export function f(): string {{ return Json.encode(URI.parse(\"x\")); }} }}"), "an extern struct lists only some of its fields"),
         (format!("{uri}module A {{ export function f(): string {{ const u = URI.parse(\"x\"); return \"${{u}}\"; }} }}"), "put in its fields"),
-        (format!("{uri}module A {{ export pure function f(u: URI): int {{ return 1; }} }}"), "cannot use the extern struct `URI` in a pure function"),
-        (format!("{uri}module A {{ export function f(u: URI<int>): int {{ return 1; }} }}"), "extern struct `URI` takes no type arguments"),
+        (format!("{uri}module A {{ export pure function f(u: ExURI): int {{ return 1; }} }}"), "cannot use the extern struct `ExURI` in a pure function"),
+        (format!("{uri}module A {{ export function f(u: ExURI<int>): int {{ return 1; }} }}"), "extern struct `ExURI` takes no type arguments"),
         (
             format!("extern elixir module Plug.Conn as PlugConn {{ struct Conn(status: int); }}\nmodule A {{ export function f(c: PlugConn.Conn): int {{ return c.status; }} }}"),
             "write `Conn`: an extern struct's name is global",
@@ -2813,8 +2813,8 @@ fn elixir_struct_errors() {
             "`Conn` is an extern struct, with no functions of its own: declare `size` in the extern block of `Plug.Conn`",
         ),
         (
-            format!("extern elixir module URI {{ struct URI(host: string); export function parse(t: string): URI; }}{module}"),
-            "exported function `parse` uses extern struct `URI`, which only this file sees",
+            format!("extern elixir module URI {{ struct ExURI(host: string); export function parse(t: string): ExURI; }}{module}"),
+            "exported function `parse` uses extern struct `ExURI`, which only this file sees",
         ),
         (
             format!("extern elixir module Date as D {{ struct Day(year: int); }}\nextern elixir module Date.Range {{ export struct DateRange(first: Day); }}{module}"),
@@ -2836,15 +2836,15 @@ fn elixir_struct_errors() {
             Err(e) => format!("{} {}", e.path.display(), e.error.message),
         }
     };
-    let a = ("src/A.potion", "extern elixir module URI { struct URI(host: string | #nil); function parse(t: string): URI; }\nmodule A { export function f(): URI { return URI.parse(\"x\"); } }");
+    let a = ("src/A.potion", "extern elixir module URI { struct ExURI(host: string | #nil); function parse(t: string): ExURI; }\nmodule A { export function f(): ExURI { return URI.parse(\"x\"); } }");
     // Without `export`, only its own file names it.
-    let err = project_error("private", &[a, ("src/B.potion", "module B { export function g(u: URI): int { return 1; } }")]);
-    assert!(err.contains("B.potion") && err.contains("unknown type `URI`"), "{err}");
+    let err = project_error("private", &[a, ("src/B.potion", "module B { export function g(u: ExURI): int { return 1; } }")]);
+    assert!(err.contains("B.potion") && err.contains("unknown type `ExURI`"), "{err}");
     // One declaration of each name, and of each Elixir struct, among the files.
-    let err = project_error("twice", &[a, ("src/B.potion", "extern elixir module Date as D { struct URI(year: int); }\nmodule B { export function g(): int { return 1; } }")]);
-    assert!(err.contains("extern struct `URI` is declared twice: here and in") && err.contains("A.potion") && err.contains("B.potion"), "{err}");
+    let err = project_error("twice", &[a, ("src/B.potion", "extern elixir module Date as D { struct ExURI(year: int); }\nmodule B { export function g(): int { return 1; } }")]);
+    assert!(err.contains("extern struct `ExURI` is declared twice: here and in") && err.contains("A.potion") && err.contains("B.potion"), "{err}");
     let err = project_error("tag", &[a, ("src/B.potion", "extern elixir module URI as U { struct Link(host: string); }\nmodule B { export function g(): int { return 1; } }")]);
-    assert!(err.contains("Elixir's `URI` struct is declared twice: as `Link` here and as `URI` in") && err.contains("A.potion"), "{err}");
+    assert!(err.contains("Elixir's `URI` struct is declared twice: as `Link` here and as `ExURI` in") && err.contains("A.potion"), "{err}");
     let shared = ("src/ext.potion", "extern elixir module URI { export struct Links(host: string | #nil); export function parse(t: string): Links; }");
     let err = project_error("module", &[shared, ("src/Links.potion", "module Links { export function g(): int { return 1; } }")]);
     assert!(err.contains("extern struct `Links` has the name of module `Links` in") && err.contains("Links.potion:1"), "{err}");
@@ -16075,6 +16075,8 @@ fn potion_packages() {
     let app = base.join("geo_app");
     copy_dir(Path::new("examples/geo_tools"), &lib_dir);
     copy_dir(Path::new("examples/geo_app"), &app);
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Rooms", "areas"]).current_dir(&app).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{ok,#{<<\"Hall\">> => 4,<<\"Kitchen\">> => 16}}", "{}", String::from_utf8_lossy(&out.stderr));
     for d in [&lib_dir, &app] {
         let _ = std::fs::remove_dir_all(d.join("_build"));
         let _ = std::fs::remove_dir_all(d.join("doc"));
@@ -16092,7 +16094,7 @@ fn potion_packages() {
     assert!(built.iter().any(|f| f.starts_with("Potion.GeoTools.Area@nif") && f.ends_with(".so")), "{built:?}");
     // `check` and `doc` are about the project's own declarations.
     let (_, stdout, _) = potion(&app, &["check"]);
-    assert_eq!(stdout, "ok: module Labels\nok: struct Centimetres\nok: module Plan\n");
+    assert_eq!(stdout, "ok: module Labels\nok: struct Centimetres\nok: module Plan\nok: module Rooms\n");
     let (_, stdout, _) = potion(&app, &["run", "Labels", "main"]);
     assert!(stdout.starts_with("400 cm\n400 cm, 1600 cm around\n"), "{stdout}");
     let (code, _, _) = potion(&app, &["doc"]);
@@ -18690,6 +18692,209 @@ module All {
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(want), "{value}: {message}");
     }
+}
+
+/// `URI` and `MIME`; a program's own ones come before them.
+#[test]
+fn lib_uri_and_mime() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("lib_uri_and_mime");
+    let own = "extern elixir module URI { function parse(text: string): unknown; }\nmodule Own { export function f(): unknown -> URI.parse(\"/a\"); }";
+    let uses = "module Uses { export function all(): unknown -> (URI.encode(\"\"), URI.decode(\"\"), URI.encode_query([]), URI.decode_query(\"\"), MIME.from_path(\"\")); }";
+    build_files(&[("Addresses.potion", &read_example("Addresses.potion")), ("Uses.potion", uses)], &potion::Options::default(), &dir);
+    build_files(&[("Own.potion", own)], &potion::Options::default(), &out_dir("own_uri"));
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Addresses':link(<<195, 167, \"ay & kek\">>, 2) =:= <<\"/search/%C3%A7ay%20%26%20kek?q=%C3%A7ay+%26+kek&page=2\">>",
+            "'Potion.Addresses':page(<<\"q=tea&page=3&page=4\">>) =:= 4",
+            "'Potion.Addresses':page(<<\"page=%zz\">>) =:= 1",
+            "'Potion.Uses':all() =:= {<<>>, {ok, <<>>}, <<>>, {ok, []}, <<\"application/octet-stream\">>}",
+            "'Potion.URI':decode(<<\"a+b%2Fc\">>) =:= {ok, <<\"a+b/c\">>}",
+            "['Potion.URI':decode(T) || T <- [<<\"%zz\">>, <<\"%\">>, <<\"%f\">>, <<\"%ff\">>]] =:= [none, none, none, none]",
+            "'Potion.URI':decode_query(<<\"a=1;2&b&&c=x+y%2B=z&a=%C3%A7&=\">>) =:= \
+             {ok, [{<<\"a\">>, <<\"1;2\">>}, {<<\"b\">>, <<>>}, {<<\"c\">>, <<\"x y+=z\">>}, {<<\"a\">>, <<195, 167>>}, {<<>>, <<>>}]}",
+            "'Potion.URI':decode_query(<<\"a=1&b=%ff\">>) =:= none",
+            "['Potion.MIME':from_path(P) || P <- [<<\"a/logo.PNG\">>, <<\"site.css\">>, <<\"x.tar.gz\">>, <<\".js\">>, <<\"none\">>]] =:= \
+             [<<\"image/png\">>, <<\"text/css\">>, <<\"application/gzip\">>, <<\"application/octet-stream\">>, <<\"application/octet-stream\">>]",
+        ],
+    );
+}
+
+/// The `priv` folders of a project and of a package it uses: while
+/// developing, in a release, and in the package.
+#[test]
+fn priv_folders() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("priv_folders");
+    let write = |path: &str, text: &str| {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("tools/potion.toml", "[project]\nname = \"tools\"\nversion = \"0.1.0\"\n[package]\ndescription = \"T\"\nlicenses = [\"MIT\"]\n");
+    write("tools/src/tools.potion", "namespace Tools;\nmodule Names { export function all(): string -> File.read(Application.priv(#tools, \"names/all.txt\")) |> Result.unwrap_or(\"none\"); }");
+    write("tools/priv/names/all.txt", "saw");
+    write("shop/potion.toml", "[project]\nname = \"shop\"\nversion = \"0.2.0\"\n[dependencies]\ntools = { path = \"../tools\" }\n");
+    write(
+        "shop/src/shop.potion",
+        "module Shop {\n\
+         export function demo(): (string, string, string) -> (text(), Tools.Names.all(), Path.name(Application.priv(#shop)));\n\
+         function text(): string -> File.read(Application.priv(#shop, \"hello.txt\")) |> Result.unwrap_or(\"none\");\n\
+         export function none(): string -> Application.priv(#nothing);\n}",
+    );
+    write("shop/priv/hello.txt", "hello");
+    let shop = dir.join("shop");
+    let potion = |at: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(at).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let run = |want: &str| {
+        let (ok, out, err) = potion(&shop, &["run", "Shop", "demo"]);
+        assert!(ok, "{err}");
+        assert_eq!(out, want);
+    };
+    run("{<<\"hello\">>,<<\"saw\">>,<<\"priv\">>}");
+    // A changed file, and a folder that is somewhere else now.
+    write("shop/priv/hello.txt", "bye");
+    std::fs::rename(dir.join("tools"), dir.join("kit")).unwrap();
+    write("shop/potion.toml", "[project]\nname = \"shop\"\nversion = \"0.2.0\"\n[dependencies]\ntools = { path = \"../kit\" }\n");
+    run("{<<\"bye\">>,<<\"saw\">>,<<\"priv\">>}");
+    let (ok, _, err) = potion(&shop, &["run", "Shop", "none"]);
+    assert!(!ok && err.contains("application `nothing` has no `priv` folder"), "{err}");
+
+    let (ok, _, err) = potion(&shop, &["release"]);
+    assert!(ok, "{err}");
+    let pkg = dir.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(shop.join("_build/release/shop-0.2.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    std::fs::rename(&shop, dir.join("gone")).unwrap();
+    std::fs::rename(dir.join("kit"), dir.join("gone_too")).unwrap();
+    let out = Command::new(pkg.join("bin/shop")).args(["run", "Shop", "demo"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{<<\"bye\">>,<<\"saw\">>,<<\"priv\">>}", "{}", String::from_utf8_lossy(&out.stderr));
+
+    let kit = dir.join("gone_too");
+    let (ok, _, err) = potion(&kit, &["package"]);
+    assert!(ok, "{err}");
+    assert_eq!(std::fs::read_to_string(kit.join("_build/package/tools-0.1.0/priv/names/all.txt")).unwrap(), "saw");
+}
+
+/// `Process.pid`: the pid of a server with a name, one of a key and one
+/// that does not run, and what is a pid already.
+#[test]
+fn process_pid() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("process_pid");
+    build("ServerPid.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.ServerPid':demo() =:= [none, {ok, 0}, {ok, 0}]",
+            "'Potion.Process':pid(self()) =:= {ok, self()}",
+            "'Potion.Process':pid({'Potion.Shop.Prices', 'nowhere@localhost'}) =:= none",
+        ],
+    );
+}
+
+/// `interface Card for T: Html.Renderable, Named`.
+#[test]
+fn interfaces_made_from_others() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interfaces_made_from_others");
+    let named = "interface Named for T { function name(t: T): string; function shout(t: T): string -> String.upper(t.name()); }";
+    let bag = "interface Bag<A> for T: Named { function items(t: T): list<A>; function first(t: T): Option<A> -> List.first(t.items()); }";
+    let card = "interface Card<A> for T: Html.Renderable, Bag<A> {\n\
+                function title(t: T): string -> \"${t.shout()}:${List.length(t.items())}\";\n\
+                }";
+    let all = r#"struct Tea(label: string): Card<int> {
+    export function name(t: Tea): string -> t.label;
+    export function items(t: Tea): list<int> -> [1, 2];
+    export function render(t: Tea): Html -> html"<b>${t.title()}</b>";
+}
+struct Plain(): Named { export function name(t: Plain): string -> "plain"; }
+module All {
+    function named(n: Named): string -> n.shout();
+    function names(ns: list<Named>): list<string> -> List.map(ns, Named.name);
+    function bagged(b: Bag<int>): Option<int> -> b.first();
+    function bounded<T: Card<int>>(t: T): string -> "${named(t)} ${only(t)} ${t.title()} ${Html.to_string(t.render())}";
+    function only<T: Named>(t: T): string -> t.name();
+    function card(c: Card<int>): list<string> {
+        const shout = c.shout;
+        return [c.name(), shout(), only(c), named(c), c.title(), Html.to_string(html"<i>${c}</i>"), Html.to_string(c.render())];
+    }
+    export function run(): (list<string>, list<string>, Option<int>, string) {
+        const tea = Tea("tea");
+        const c: Card<int> = tea;
+        return (card(c), names([c, Plain()]), bagged(c), bounded(tea));
+    }
+}
+"#;
+    build_bodies(&[("Named.potion", named), ("Bag.potion", bag), ("Card.potion", &card), ("All.potion", all)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.All':run() =:= {[<<\"tea\">>, <<\"TEA\">>, <<\"tea\">>, <<\"TEA\">>, <<\"TEA:2\">>, <<\"<i><b>TEA:2</b></i>\">>, <<\"<b>TEA:2</b>\">>], \
+          [<<\"tea\">>, <<\"plain\">>], {ok, 1}, <<\"TEA tea TEA:2 <b>TEA:2</b>\">>}"],
+    );
+    for (src, want) in [
+        ("interface A for T: B { function a(t: T): int; }\ninterface B for T: A { function b(t: T): int; }", "is made from itself"),
+        ("interface A for T: A { function a(t: T): int; }", "interface `A` is made from itself"),
+        ("struct S(x: int);\ninterface A for T: S { function a(t: T): int; }", "is not an interface"),
+        ("interface B for T { function b(t: T): int; }\ninterface A for T: B, B { function a(t: T): int; }", "`B` is listed twice"),
+        ("interface B for T { function b(t: T): int; }\ninterface A for T: B { function b(t: T): int; }", "`b` is a function of `B`, which `A` is made from"),
+        ("interface B for server { call b(): int; }\ninterface A for T: B { function a(t: T): int; }", "is an interface `for server`"),
+        ("interface A for T: Json.Tagged<#a> { function a(t: T): int; }", "each declaration lists it itself"),
+        (
+            "interface B for T { function b(t: T): int; }\ninterface A for T: B { function a(t: T): int; }\nstruct S(x: int): A { export function a(s: S): int -> 1; }",
+            "`S` implements `B`, so it writes `export function b(t: S): int`",
+        ),
+        (
+            "interface B for T { function b(t: T): int; }\ninterface A for T: B { function a(t: T): int; }\nmodule M { export function f(a: A): int -> A.b(a); }",
+            "it is declared in `B`, so write `B.b`",
+        ),
+    ] {
+        let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+/// A struct in a page stays there until the page is written.
+#[test]
+fn html_keeps_renderables() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("html_keeps_renderables");
+    let src = r#"struct Loud(n: int): Html.Renderable {
+    export function render(l: Loud): Html -> l.n < 0 ? raise_it() : html"<b>${l.n}</b>";
+    function raise_it(): Html { raise "negative"; }
+}
+module Q {
+    export function same(): bool -> html"<p>${Loud(1)}</p>" == html"<p>${Loud(1)}</p>";
+    export function made(n: int): Html -> html"<p>${[Loud(n)]}</p>";
+    export function text(n: int): string -> Html.to_string(made(n));
+}"#;
+    build_bodies(&[("Q.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "length(element(3, 'Potion.Q':made(-1))) =:= 1",
+            "'Potion.Q':text(2) =:= <<\"<p><b>2</b></p>\">>",
+            "element(1, (catch 'Potion.Q':text(-1))) =:= 'EXIT'",
+        ],
+    );
 }
 
 #[test]

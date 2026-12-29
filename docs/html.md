@@ -94,11 +94,13 @@ module Offers {
 ```
 
 - `Html.Renderable` is an [interface](language.md#interfaces) with one
-  function, `render(value: T): Html`. Between tags, `${euro}` is
-  `${euro.render()}`.
+  function, `render(value: T): Html`. Between tags, `${euro}` writes what
+  `euro.render()` gives.
 - So it is in a list and in a union: `${offers}` writes each offer, and
   `cents == 0 ? "free" : Euro(cents)` writes the text or the `Euro`.
-- `render` runs when the `html"..."` around it is made.
+- The `Html` keeps the struct as it is. `render` runs when the page is
+  written (`Html.to_string`), so an error in it shows there, and two pages
+  with equal structs are equal. (A server's `render` is called at once.)
 - Different structs go in one list as a `list<Html.Renderable>`. A function
   for any of them takes a `<T: Html.Renderable>`.
 - An attribute, a `<title>` and a `<textarea>` hold only text, so there a

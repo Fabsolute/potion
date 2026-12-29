@@ -1,0 +1,36 @@
+// A supervisor's server is known by its name, which stays when it starts
+// again. `Process.pid` gives the pid that runs it now, for an Erlang function
+// that takes nothing else.
+extern module erlang {
+    unchecked function process_info(process: pid<unknown>, item: #message_queue_len): (#message_queue_len, int) | #undefined;
+}
+
+server Cart(id: int, items: int = 0) {
+    export call add(state: Cart): (int, Cart) -> (state.items + 1, {...state, items: state.items + 1});
+}
+
+server Prices(tea: int = 3) {
+    export call tea(state: Prices): int -> state.tea;
+}
+
+supervisor Shop {
+    Prices() as Prices;
+    Cart(id: _) as Cart;
+}
+
+module ServerPid {
+    /// How many messages wait for a server.
+    function waiting(server: unknown): Option<int> {
+        const process = Process.pid(server)?;
+        return match (erlang.process_info(process, #message_queue_len)) {
+            (_, n) -> Ok(n),
+            #undefined -> #none,
+        };
+    }
+
+    export function demo(): list<Option<int>> {
+        const before = waiting(Shop.Prices);      // #none: not started
+        Shop.start();
+        return [before, waiting(Shop.Prices), waiting(Shop.Cart(42))];
+    }
+}

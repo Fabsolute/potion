@@ -186,9 +186,9 @@ fields Potion uses:
 
 ```potion
 extern elixir module URI {
-    struct URI(scheme: string | #nil, host: string | #nil, port: int | #nil);
-    function parse(text: string): URI;
-    function to_string as text(uri: URI): string;
+    struct ExURI(scheme: string | #nil, host: string | #nil, port: int | #nil);
+    function parse(text: string): ExURI;
+    function to_string as text(uri: ExURI): string;
 }
 
 module Links {
@@ -207,7 +207,7 @@ module Links {
 }
 ```
 
-- `struct URI(...)` names the struct of the block's module, `%URI{}`
+- `struct ExURI(...)` names the struct of the block's module, `%URI{}`
   (`'__struct__' => 'Elixir.URI'`), which stays Elixir's map (a struct of
   the program is a native record): one per block, and only in
   `extern elixir module` (Erlang and Rust modules have no structs). Its
@@ -221,7 +221,7 @@ module Links {
   `__struct__`, and each listed field with its type (other structs, lists
   and maps inside it too). A wrong one raises `{bad_return_type, ...}`;
   `unchecked function` passes it through.
-- Listed fields are read (`uri.host`), matched (`URI(host: #nil)`) and
+- Listed fields are read (`uri.host`), matched (`ExURI(host: #nil)`) and
   changed (`{...uri, port: 8443}`, `uri.port = 8443;`) with type checks; the
   fields the block does not list stay as they are. Reading or changing an
   unlisted field is an error: add it to the declaration.
@@ -234,12 +234,12 @@ module Links {
 ```potion
 // error: which Potion cannot build
 extern elixir module URI {
-    struct URI(host: string | #nil);
+    struct ExURI(host: string | #nil);
 }
 
 module Links {
-    export function make(): URI {
-        return URI(host: "example.com");
+    export function make(): ExURI {
+        return ExURI(host: "example.com");
     }
 }
 ```
@@ -271,9 +271,9 @@ module Schedule {
   An exported function or struct of the file cannot use it.
 - A struct is declared once among the files compiled together: one
   declaration for each name, and for each Elixir struct. Its name cannot be
-  the name of a Potion declaration or of a lib module: Elixir's `%Date{}`
-  is `Day` here, since the lib's `Date` is another struct. A clash is an
-  error that shows both places.
+  the name of a Potion declaration or of a lib module: Elixir's `%URI{}` is
+  `ExURI` here, since the lib has a `URI` of its own. A clash is an error
+  that shows both places.
 - [examples/elixir_structs](../examples/elixir_structs) uses Elixir's
   `URI`, `Date` and `Date.Range` structs.
 

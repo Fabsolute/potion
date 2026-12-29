@@ -1,5 +1,5 @@
-// `Html.Renderable`: a struct that stands in a page by itself. `html"..."`
-// calls its `render`.
+// `Html.Renderable`: a struct that stands in a page by itself. Its `render`
+// is called when the page is written.
 struct Euro(cents: int): Html.Renderable {
     export function render(e: Euro): Html -> html"<b>${e.cents / 100}.${e.cents % 100}</b> EUR";
 }

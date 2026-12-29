@@ -131,6 +131,35 @@ into it, without stopping it:
   the program again in a new VM, with a message that says why.
 - Ctrl-C stops the system.
 
+## Files that go with the program
+
+Files that a program reads while it runs (a mail's text, a site's images and
+scripts) are in the folder `priv/`, next to `potion.toml`, as in every Erlang
+and Elixir project:
+
+```potion
+module Mail {
+    export function welcome(): Result<string, File.FileError> ->
+        File.read(Application.priv(#shop, "mail/welcome.txt"));
+}
+```
+
+- `Application.priv(#shop, path)` is the path of the file, for project `shop`;
+  `Application.priv(#shop)` is the folder's. It raises when the application
+  has no such folder. Erlang's `code:priv_dir(shop)` gives the folder too.
+- `run`, `start` and `test` use the files where they are, so a change counts
+  at once. `potion release` packs them, and `bin/<name> update` brings the
+  new version's.
+- A package has a `priv/` of its own, which `potion package` puts in it, and
+  a project that uses it has the files without doing anything:
+  `Application.priv(#geo_tools, ...)`. (In a release they are with the
+  project's modules, where only `Application.priv` finds them.)
+- `priv` is for "private to the application": nothing in it is sent to anyone
+  unless the program does so, as with `Http.static` of
+  [potion_web](https://github.com/potion-language/web).
+
+Example: [examples/geo_app](../examples/geo_app).
+
 ## Environment variables
 
 Code reads environment variables with the lib's `Env` module, on the
@@ -523,7 +552,7 @@ geo_tools = { path = "../geo_tools" }
 `potion publish` uploads it:
 
 - the `.potion` files (not test files or `test/`), `potion.toml`, the
-  README, LICENSE and CHANGELOG files, and the `.rs` files of `rust = true`;
+  `priv/` folder, the README, LICENSE and CHANGELOG files, and the `.rs` files of `rust = true`;
 - the generated Erlang code in `src/` (with the Elixir bridges), pure
   functions as BEAM code, as with `no_nif`; an `extern rust` function needs
   a Potion body, or the package cannot be built;

@@ -164,6 +164,9 @@ repository that they were last tested with.
 | [web/examples/orders](https://github.com/potion-language/web/tree/main/examples/orders) | JSON APIs on the `potion_web` package ([web](https://github.com/potion-language/web)): a `Controller` struct per path name (`index`, `show`, `create`, `update`, `delete`, the others a 405), `Router.routes({"orders": Orders(store), ...})`, `Http.body<OrderInput>(req)?` (a 422 on bad JSON), `Http.json(order, status: 201)`, the user from `Auth.user(req)?`, middleware piped on (`|> Http.logged() |> Http.cors("*")`), `WebServer(port: ..., handler: ...) as Web` on Bandit under the supervisor; a test over real HTTP requests (`test/api.test.potion`) |
 | [examples/TextBlocks.potion](examples/TextBlocks.potion) | `"""..."""`: text of several lines, `"` inside, the closing line's indentation taken off, `${...}` over several lines |
 | [examples/Pages.potion](examples/Pages.potion) | HTML: `html"""..."""`, a layout, lists and conditions, attributes (`disabled=${closed}`), URLs, escaping, `Html.raw`, `Html.to_string` |
+| [examples/Addresses.potion](examples/Addresses.potion) | `URI` and `MIME`: texts in a web address, its query, and the type of a file by its name |
+| [examples/ServerPid.potion](examples/ServerPid.potion) | `Process.pid(App.Cache)`: the pid that runs a server now, for an Erlang function that wants one (`process_info`) |
+| [examples/InterfaceParents.potion](examples/InterfaceParents.potion) | An interface made from others (`interface Card for T: Named, Html.Renderable`) |
 | [examples/Renderable.potion](examples/Renderable.potion) | `Html.Renderable`: structs with a `render`, written in `html"..."` as they are (`${Euro(450)}`), in lists and as one case of several |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
@@ -200,7 +203,7 @@ repository that they were last tested with.
 | [examples/geo_tools](examples/geo_tools) | a package (`[package]`, `namespace GeoTools;`) with `///` documentation; `potion doc` writes HTML pages with search, `potion package` its Hex package, `potion publish --dry-run` the tarball |
 | [examples/KeywordLists.potion](examples/KeywordLists.potion) | keyword lists: `[port: 4000, #inet]` values and `[port: int, #inet]` types, string and computed keys, spreads, `[port: p, ...rest]` patterns, passed to Erlang's `proplists` |
 | [examples/repl/session.txt](examples/repl/session.txt) | inputs for the prompt, `potion repl`: values with their types, a declaration, a `let` declared again that reads the old value, `/type` |
-| [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern`, and provides another `Unit` than the package does |
+| [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern`, and provides another `Unit` than the package does; a file in `priv/`, read with `Application.priv` |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
 | [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |

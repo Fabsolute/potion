@@ -3,7 +3,13 @@ extern module erlang as Made {
     unchecked function element(n: int, made: (unknown,)): Html;
 }
 
+// A call of a function of a struct, or of a server, found from the value.
+extern module "Potion.iface@" as Renderables {
+    unchecked function call(value: unknown, name: atom, args: list<unknown>): Html;
+}
+
 extern module erlang {
+    unchecked function is_record(value: unknown): bool;
     unchecked function iolist_to_binary(pieces: unknown): string;
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
@@ -27,8 +33,12 @@ module Html {
     export function to_string(html: Html): string -> erlang.iolist_to_binary(pieces(html));
 
     // A `Html` is `{'$potion_html', Texts, Values}` (see src/html.rs): the
-    // texts and values in order, nested as they are (an iolist).
+    // texts and values in order, nested as they are (an iolist). A
+    // `Html.Renderable` in it is a struct, whose `render` is called here.
     function pieces(html: unknown): unknown {
+        if (erlang.is_record(html)) {
+            return pieces(Renderables.call(html, #render, []));
+        }
         return match (html) {
             (#"$potion_html", texts: list<unknown>, values: list<unknown>) -> woven(texts, values),
             items: list<unknown> -> [item in items -> pieces(item)],
@@ -49,14 +59,22 @@ module Html {
 // The run-time part of `html"..."`: the compiler calls these with each
 // `${...}`'s value, by the place it is in.
 module "Potion.html@" {
-    // Between tags: a `Html` and a list of them stay as they are.
+    // Between tags: a `Html`, a list of them and a `Html.Renderable` stay as
+    // they are.
     export function text(value: unknown): unknown {
+        if (erlang.is_record(value)) {
+            return value;
+        }
         return match (value) {
             (_, _, _) -> value,
             _: list<unknown> -> value,
             _ -> plain(value),
         };
     }
+
+    // A `Html.Renderable`: a struct stays as it is, for whoever writes the
+    // page. A server gives its `Html` now.
+    export function kept(value: unknown): unknown -> erlang.is_record(value) ? value : Renderables.call(value, #render, []);
 
     // In an attribute's quotes, or in an element that holds only text.
     export function plain(value: unknown): string -> escape(written(value));

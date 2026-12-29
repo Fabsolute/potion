@@ -1,0 +1,21 @@
+extern module "Potion.monitor@" as Monitor {
+    unchecked function running(target: unknown): unknown;
+}
+extern module erlang {
+    unchecked function is_pid(value: unknown): bool;
+    unchecked function element as as_pid(n: int, made: (unknown,)): pid<unknown>;
+}
+
+/// Processes of the BEAM.
+module Process {
+    /// The pid of the process that runs `server` now, or `#none` when none
+    /// does. A supervisor's server (`App.Cache`) and one of a key
+    /// (`App.Cart(42)`) are known by a name, which stays when they start
+    /// again; an Erlang function such as `process_info` wants the pid. A pid
+    /// is given back as it is, and for a server of a node that cannot be
+    /// reached it is `#none`.
+    export function pid(server: unknown): Option<pid<unknown>> {
+        const found = Monitor.running(server);
+        return erlang.is_pid(found) ? Ok(erlang.as_pid(1, (found,))) : #none;
+    }
+}
