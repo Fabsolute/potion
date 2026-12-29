@@ -1,0 +1,29 @@
+// The program's log: `Log` writes a line for each event, to the standard
+// error, with fields that a search finds.
+// Run: potion run examples/Logging.potion demo
+
+struct Order(id: int, total: float, items: list<string>);
+
+module Logging {
+    function pay(order: Order): Result<void, atom> {
+        // Not written: the level is `#info`, unless the settings say
+        // otherwise (`logger: [level: #debug]`).
+        Log.debug("asking the bank", {id: order.id});
+        if (order.total > 100.0) {
+            return Error(#card_declined);
+        }
+        Log.info("order paid", {id: order.id, total: order.total, items: order.items});
+        return Ok();
+    }
+
+    export function demo(): void {
+        // Each later line of this process has `request`.
+        Log.context({request: "a1b2"});
+        for (const order in [Order(1, 4.5, ["green tea"]), Order(2, 250.0, ["pot", "cups"])]) {
+            if (const Error(reason) = pay(order)) {
+                Log.error("payment failed", {id: order.id, reason});
+            }
+        }
+        Log.warning("stock is low", {item: "green tea", left: 2});
+    }
+}

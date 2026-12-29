@@ -5343,6 +5343,127 @@ fn lib_markdown() {
     assert_erlang(&dir, &checks);
 }
 
+/// `Log`: its lines, its settings, and that none is lost at the end.
+#[test]
+fn lib_log() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("lib_log");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+    write("potion.toml", "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[application]\nsupervisor = \"App\"\nconfig = \"Settings.all\"\n");
+    let settings = |list: &str| write("src/Settings.potion", &format!("module Settings {{\n    export function all() -> {{logger: [{list}]}};\n}}\n"));
+    write("src/App.potion", "supervisor App {\n    Counter();\n}\n");
+    write("src/Counter.potion", "server Counter(count: int = 0) {\n    export call crash(state: Counter): int {\n        if (state.count == 0) {\n            raise \"broken\";\n        }\n        return state.count;\n    }\n}\n");
+    write("src/Point.potion", "struct Point(x: int, y: int);\n");
+    write(
+        "src/Main.potion",
+        r#"extern module logger {
+    unchecked function notice(format: string, args: list<unknown>): #ok;
+}
+
+module Main {
+    export function lines(): void {
+        const none: Option<int> = #none;
+        Log.debug("hidden");
+        Log.info("çay\n2026 fake", {id: 3, name: "green tea", eq: "a=b", empty: "", kind: #big, gift: true, none, time: 1.5, tags: ["a", "ç"], more: {b: [1]}, at: Point(1, 2)});
+        Log.context({request: "a1"});
+        Log.context({user: 7});
+        Log.warning("low", {user: 8});
+        Log.error("bad");
+        logger.notice("from ~p", [#erlang]);
+    }
+
+    export function crash(): void {
+        spawn { App.Counter.crash(); };
+        sleep(300);
+    }
+
+    export function many(): void {
+        for (const i in 1..5000) {
+            Log.info("n", {i});
+        }
+    }
+}
+"#,
+    );
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // The lines without their times.
+    let untimed = |text: &str| {
+        text.lines()
+            .map(|l| match l.split_once("Z ") {
+                Some((time, rest)) if time.len() == 23 && time.starts_with("20") => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    settings("level: #info");
+    let (ok, out, err) = potion(&["run", "Main", "lines"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "ok");
+    assert_eq!(
+        untimed(&err),
+        "info çay at=\"#'Potion.Point':'Point'{x = 1,y = 2}\" empty=\"\" eq=\"a=b\" gift=true id=3 kind=big more={\"b\":[1]} name=\"green tea\" none=none tags=[\"a\",\"ç\"] time=1.5\n    2026 fake\n\
+         warning low request=a1 user=8\nerror bad request=a1 user=7\nnotice from erlang request=a1 user=7"
+    );
+    // A server's crash is a line of the log; its start is none.
+    let (_, _, err) = potion(&["run", "Main", "crash"]);
+    assert!(untimed(&err).starts_with("error ** Generic server 'Potion.App.Counter' terminating"), "{err}");
+    assert!(!err.contains("FORMATTER CRASH") && !err.contains("progress"), "{err}");
+    // None is lost, however fast they come and however soon the program ends.
+    let (_, _, err) = potion(&["run", "Main", "many"]);
+    assert_eq!(err.lines().filter(|l| l.contains(" info n i=")).count(), 5000);
+
+    settings("level: #debug, format: #json");
+    let (_, _, err) = potion(&["run", "Main", "lines"]);
+    let lines: Vec<serde_json::Value> = err.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+    let text = |i: usize, k: &str| lines[i][k].to_string();
+    assert!(err.starts_with("{\"time\":\"20"), "{err}");
+    assert_eq!((lines.len(), text(0, "level"), text(0, "message")), (5, "\"debug\"".into(), "\"hidden\"".into()), "{err}");
+    assert_eq!((text(1, "message"), text(1, "tags"), text(1, "more")), ("\"çay\\n2026 fake\"".into(), "[\"a\",\"ç\"]".into(), "{\"b\":[1]}".into()));
+    assert!(text(1, "time").starts_with("\"20"), "{err}");
+    assert_eq!((text(3, "request"), text(3, "user")), ("\"a1\"".into(), "7".into()));
+
+    // A file, in a folder that is made.
+    settings("file: \"log/shop.log\"");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(ok && err.is_empty(), "{err}");
+    let (_, _, _) = potion(&["run", "Main", "lines"]);
+    let file = std::fs::read_to_string(root.join("log/shop.log")).unwrap();
+    assert_eq!(file.matches("warning low request=a1 user=8").count(), 2, "{file}");
+    // In a release its path starts at the release's folder.
+    let (ok, _, err) = potion(&["release"]);
+    assert!(ok, "{err}");
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/shop-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    let o = Command::new(pkg.join("bin/shop")).args(["run", "Main", "lines"]).current_dir(std::env::temp_dir()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read_to_string(pkg.join("log/shop.log")).unwrap().contains(" error bad request=a1 user=7\n"));
+
+    // What cannot be: said at the start.
+    settings("file: \"potion.toml/shop.log\"");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(!ok && err.contains("error: the log did not start: cannot write to the file potion.toml/shop.log (`file` of `logger`)"), "{err}");
+    settings("level: #loud");
+    let (ok, _, err) = potion(&["run", "Main", "lines"]);
+    assert!(!ok && err.contains("error: the log did not start: the setting `level` of `logger`"), "{err}");
+
+    // Without a project; at the prompt, where `Log` comes later.
+    write("One.potion", "module One {\n    export function f(): void {\n        Log.info(\"one\");\n    }\n}\n");
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "One.potion", "f"]).current_dir(&root).output().unwrap();
+    assert_eq!(untimed(&String::from_utf8_lossy(&o.stderr)), "info one");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn lib_command() {
     let src = r#"

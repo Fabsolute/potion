@@ -5076,6 +5076,7 @@ module LibTour {
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped; the interface `Html.Renderable` (see [HTML](html.md)) |
+| `Log` | `debug(text, fields = {})`, `info(...)`, `warning(...)`, `error(...)`, `context(fields)`: `void` (see [the log](#the-log)) |
 | `Markdown` | `to_html(text)`: `Html` (see [Markdown](#markdown)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
@@ -5640,6 +5641,68 @@ and each `${...}` is escaped for the place it is in (text, an attribute, a
 URL). `html"""..."""` may have `"` in it. `Html.to_string(page)` gives the
 text. A struct that is a `Html.Renderable` is written by its `render`. See
 [HTML](html.md).
+
+### The log
+
+```potion
+module Orders {
+    export function paid(id: int, total: float): void {
+        Log.info("order paid", {id, total});
+    }
+
+    export function handle(request: string, id: int): void {
+        Log.context({request});               // on each later line of this process
+        Log.error("payment failed", {id, reason: "card declined"});
+    }
+}
+```
+
+```
+2026-12-29T03:34:20.154Z info order paid id=3 total=4.5
+2026-12-29T03:34:20.163Z error payment failed id=3 reason="card declined" request=a1b2
+```
+
+- `Log.debug`, `Log.info`, `Log.warning` and `Log.error` write a line: the
+  time (UTC), the level, the text and the fields, by name.
+- A field's value is of any type. Lists and maps are written as JSON. A
+  struct or a tuple is written as Erlang's text of it, with all it holds:
+  give the fields you want, not a user with a password in it.
+- `Log.context(fields)` adds fields to every later line of the process that
+  calls it. A process it starts does not have them.
+- Text of several lines goes on in indented lines, so a user's text cannot
+  look like a line of the log.
+- The lines go to the standard error, apart from what the program prints.
+
+The settings are those of `logger` in the program's
+[settings function](projects.md#settings-of-applications):
+
+```potion
+module Settings {
+    export function all() -> {
+        logger: [level: #info, format: #json, file: "log/shop.log"],
+    };
+}
+```
+
+- `level`: the lowest level that is written, `#debug`, `#info`, `#notice`,
+  `#warning`, `#error` (also `#all`, `#none` and Erlang's `#critical`,
+  `#alert`, `#emergency`). Without it, `#info`, or the `logger_level` the
+  [VM boots with](projects.md#settings-the-vm-boots-with).
+- `format`: `#text`, as above, or `#json`, an object on each line:
+  `{"time":"...","level":"info","message":"order paid","id":3}`. A field
+  named `time`, `level` or `message` is left out there.
+- `file`: the lines go to this file and not to the standard error. A file of
+  10 MB is renamed to `shop.log.0` and a new one begun; five old ones are
+  kept. The path starts at the folder the program is started in, in a
+  [release](projects.md#releases) at the release's folder. Folders on the way
+  are made.
+- A wrong setting, or a file that cannot be written, stops the start with a
+  message.
+
+`Log` writes with Erlang's `logger`. In a program that uses it, or a package
+that does, the lines of Erlang and Elixir libraries and the reports of servers
+that crashed look the same and follow the same settings. An Erlang or Elixir
+program that uses a Potion package keeps its own log.
 
 ### Markdown
 

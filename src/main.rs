@@ -607,8 +607,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // `[application]`: started first (`run`), or only (`start`); not for
     // tests, which start what they need.
     let app = app.filter(|_| cmd != "test");
-    // The `[application] config` function runs first, before anything starts.
-    let config = if project.is_some() { potion::config_call(&outputs) } else { String::new() };
+    // The `[application] config` function runs first, before anything starts,
+    // then the log starts.
+    let config = potion::config_call(&outputs);
     let only_app = app.map(|(p, _)| {
         format!(
             "case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ",
@@ -721,11 +722,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // run: call Module:Function(Args...) in a fresh VM and print the result.
     let (func, fargs) = rest.split_first().ok_or("error: `run` needs a function name")?;
     let call = format!(
-        "{}io:format(\"~tp~n\", [{}:{}({})]), halt().",
+        "{}io:format(\"~tp~n\", [{}:{}({})]), {}halt().",
         start_app.unwrap_or_default(),
         potion::codegen::atom(&potion::codegen::beam_module(&module)),
         potion::codegen::atom(func),
-        fargs.join(", ")
+        fargs.join(", "),
+        potion::LOG_WRITTEN
     );
     let status = Command::new(&erl)
         // `+pc unicode`: print UTF-8 binaries (strings) as text. Text goes
