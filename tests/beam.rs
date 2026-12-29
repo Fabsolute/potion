@@ -14386,6 +14386,10 @@ fn json_own_check_errors() {
 
 #[test]
 fn validated_annotations() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(validated_annotations_in).unwrap().join().unwrap();
+}
+
+fn validated_annotations_in() {
     // The keys come from a program's own annotation, on the BEAM and in Rust.
     let extra = r#"struct Row(@ValidatedAnnotations.column("n") @K.even n: int, @K.long("a", up: true) t: string);
 module K {
