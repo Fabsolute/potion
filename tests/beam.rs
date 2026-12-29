@@ -15341,8 +15341,46 @@ fn server_interfaces() {
     let outs = build_bodies(&[("Shop.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(&dir2, &["'Potion.Shop':demo() =:= [2, 20, 40]"]);
+    // A function that gives nothing is a server's `cast`.
+    let src = r#"
+interface Logger for T { function log(l: T, line: string): void; function name(l: T): string; }
+struct Console(at: pid<string>): Logger {
+    export function log(c: Console, line: string): void { send(c.at, line); }
+    export function name(c: Console): string -> "console";
+}
+server LogStore(lines: list<string> = []): Logger {
+    export cast log(state: LogStore, line: string): LogStore -> {...state, lines: [line, ...state.lines]};
+    export call name(state: LogStore): string -> "store";
+    export call lines(state: LogStore): list<string> -> state.lines;
+}
+supervisor App { LogStore(); LogStore(lines: _) as Keyed; }
+module Logs {
+    function twice<T: Logger>(l: T): string { l.log("bound"); T.log(l, "type"); return l.name(); }
+    function each(ls: list<Logger>): void { for (const l in ls) { l.log("a"); Logger.log(l, "b"); } }
+    export function main(): (list<string>, list<string>, list<string>, list<string>, list<string>) receives string {
+        App.start();
+        const s = LogStore.start();
+        const console = Console(self());
+        each([console, s, App.LogStore, App.Keyed(["k"])]);
+        const names = [twice(console), twice(s)];
+        const f = Logger.log;
+        f(s, "value");
+        const sent = [_ in 1..4 -> receive { line -> line, after 1000 -> "none" }];
+        return (names, sent, s.lines(), App.LogStore.lines(), App.Keyed(["k"]).lines());
+    }
+}
+"#;
+    let dir3 = out_dir("server_interfaces_casts");
+    let outs = build_bodies(&[("Logs.potion", src)], &potion::Options::default(), &dir3);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir3,
+        &[r#"'Potion.Logs':main() =:= {[<<"console">>, <<"store">>], [<<"a">>, <<"b">>, <<"bound">>, <<"type">>], [<<"value">>, <<"type">>, <<"bound">>, <<"b">>, <<"a">>], [<<"b">>, <<"a">>], [<<"b">>, <<"a">>, <<"k">>]}"#],
+    );
     let example = read_example("ServerInterfaces.potion");
     let errors = [
+        ("interface I for T { function f(t: T): void; }\nserver X(a: int): I { export call f(state: X): int -> 1; }\nmodule Q { export function f(): int -> 0; }", "`f` implements `I`, so it is `export cast f(state: X): X`"),
+        ("interface I<R> for T { function f(t: T): R; }\nserver X(a: int): I<void> { export cast f(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server cannot implement `I` here"),
         ("struct X(a: int): Store { }\nmodule Q { export function f(): int -> 0; }", "`Store` is an interface `for server`: only a server implements it, and `X` is a struct"),
         ("interface Money for T { function empty(): T; }\nserver X(a: int): Money { export call empty(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server implements `Money` only if each of its functions takes the `T` first and only there"),
         ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> #none; export cast put(state: X, key: string, value: string): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`X` implements `Store`, so it writes `export call size(state: X): int`"),

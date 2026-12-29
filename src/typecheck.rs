@@ -1538,9 +1538,11 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             // A server's: `call get(state: S, key: string): R` (or `(R, S)`),
             // `cast put(state: S, ...): S`.
             if module.server {
-                let handler = sig.handler.clone().unwrap_or(Handler::Call { timeout: 5000 });
+                // An ordinary interface's function that gives nothing is a
+                // `cast`: a `call` has an answer.
+                let handler = sig.handler.clone().unwrap_or(if sig.ret == Type::Void { Handler::Cast } else { Handler::Call { timeout: 5000 } });
                 if handler != Handler::Cast && want_ret == Type::Void {
-                    return Err(CompileError::new(format!("a server cannot implement `{short}`: its `{name}` gives nothing, and a server's `call` gives an answer"), span));
+                    return Err(CompileError::new(format!("a server cannot implement `{short}` here: its `{name}` would give `void`, and a server's `call` gives an answer"), span));
                 }
                 let state = me.clone();
                 let shown_params = |ps: &[(String, Type)]| ps.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
@@ -7543,7 +7545,7 @@ impl FnCtx<'_> {
             let first = args.remove(0);
             let _ = short;
             let list = Expr::new(ExprKind::List(args), span);
-            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "call".into(), args: vec![first, name, list], check: false, rust: None }
+            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![first, name, list], check: false, rust: None }
         };
         e.kind = ExprKind::ExternCall(call);
         e.ty = Some(ty.clone());
@@ -7917,7 +7919,7 @@ impl FnCtx<'_> {
                 let atom = crate::arity::plain(&f).to_string();
                 let name = Expr { ty: Some(Type::AtomLit(atom.clone())), ..Expr::new(ExprKind::Atom(atom), span) };
                 let list = Expr::new(ExprKind::List(all), span);
-                e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "call".into(), args: vec![recv, name, list], check: false, rust: None });
+                e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![recv, name, list], check: false, rust: None });
                 e.ty = Some(ty.clone());
                 return Ok(ty);
             }

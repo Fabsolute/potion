@@ -1756,7 +1756,11 @@ module Stores {
   servers implement it, and it has no default bodies.
 - A server implements an ordinary interface too, with `call`s, if each of
   its functions takes the `T` first and nowhere else (not as a result, not
-  as another parameter, no `empty(): T`). It writes every function itself.
+  as another parameter, no `empty(): T`). It writes every function itself. A
+  function that gives nothing (`function log(l: T, line: string): void`) is
+  a `cast` in the server, `export cast log(state: LogStore, line: string):
+  LogStore`: through the interface, `l.log("x")` returns when a struct's
+  function has ended, and at once for a server.
 - A `server<MemoryStore>` converts to `Store` and `Describe`, and a
   `list<Describe>` may hold structs and servers. A call through the
   interface is a `gen_server:call` (or `cast`), so it works on a started

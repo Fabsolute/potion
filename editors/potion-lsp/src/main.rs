@@ -3542,6 +3542,11 @@ fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocume
                 None => ("function".to_string(), sig),
             };
             let server = sd.kind == resolve::DeclKind::Server;
+            // A server's function that gives nothing is a `cast`.
+            let (kind, sig) = match sig.strip_suffix(": void").or(sig.ends_with(')').then_some(sig.as_str())) {
+                Some(head) if server && kind == "function" => ("cast".to_string(), head.to_string()),
+                _ => (kind, sig),
+            };
             let sig = if server {
                 // the state first: in place of the `T` of an ordinary
                 // interface, or added to a server interface's call
