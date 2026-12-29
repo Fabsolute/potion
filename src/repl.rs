@@ -1007,16 +1007,9 @@ fn start_vm(setup: &Setup, printer: Printer) -> Result<Vm, String> {
     use std::os::unix::process::CommandExt;
     let helper = setup.own.join("helper");
     std::fs::create_dir_all(&helper).map_err(|e| format!("error: {}: {e}", helper.display()))?;
-    for (module, forms) in [
-        ("Potion.repl@", FORMS),
-        (crate::watch::MODULE, crate::watch::FORMS),
-    ] {
-        let file = helper.join(format!("{module}.abstr"));
-        std::fs::write(&file, forms).map_err(|e| format!("error: {}: {e}", file.display()))?;
-        crate::erlc(&file, &helper)?;
-    }
     // Its answers name errors as `try` does; the watcher converts states.
-    crate::write_runtime_modules(&["monitor@", "migrate@"], &helper, &helper)?;
+    let tools = [("Potion.repl@", FORMS), (crate::watch::MODULE, crate::watch::FORMS)];
+    crate::write_runtime_modules(&["monitor@", "migrate@"], &tools, &helper, &helper)?;
     let mut child = std::process::Command::new(&setup.erl)
         .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
         .arg(&setup.out_dir)

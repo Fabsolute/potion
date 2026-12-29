@@ -11613,6 +11613,36 @@ fn start_watch_loads_changes() {
     assert_eq!(probe("net_adm:ping(N)"), "pang");
 }
 
+/// All modules are compiled in one Erlang VM; one that fails is named, and
+/// the others are still written.
+#[test]
+fn compiles_modules_together() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("together");
+    std::fs::create_dir_all(&dir).unwrap();
+    let forms = |name: &str, body: &str| {
+        let path = dir.join(format!("{name}.abstr"));
+        std::fs::write(&path, format!("{{attribute,1,module,{name}}}.\n{{attribute,1,export,[{{f,0}}]}}.\n{{function,1,f,0,[{{clause,1,[],[],[{body}]}}]}}.\n")).unwrap();
+        path
+    };
+    let mut all: Vec<PathBuf> = (0..40).map(|n| forms(&format!("m{n}"), &format!("{{integer,1,{n}}}"))).collect();
+    potion::erlc_all(&all, &dir).unwrap();
+    for path in &all {
+        let beam = potion::beam_path(path, &dir);
+        assert!(beam.exists());
+        std::fs::remove_file(beam).unwrap();
+    }
+    all.insert(3, forms("broken", "{var,1,'X'}"));
+    let e = potion::erlc_all(&all, &dir).unwrap_err();
+    assert!(e.contains("broken.abstr: not compiled") && e.contains("variable 'X' is unbound"), "{e}");
+    assert!(potion::beam_path(&all[40], &dir).exists());
+    assert!(!dir.join("broken.beam").exists());
+    potion::erlc_all(&[], &dir).unwrap();
+}
+
 /// `potion start --watch` and an extern server: a new entry starts and a
 /// removed one stops; a changed argument applies when the library's process
 /// starts again; its functions change at once (they run in the caller).
@@ -17429,7 +17459,7 @@ fn runtime_modules_compile_alone() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("potion_runtime_alone_{}", std::process::id()));
-    potion::write_runtime_modules(&["monitor@"], &dir, &dir).unwrap();
+    potion::write_runtime_modules(&["monitor@"], &[], &dir, &dir).unwrap();
     let out = Command::new("erl")
         .args(["-noshell", "-pa"])
         .arg(&dir)

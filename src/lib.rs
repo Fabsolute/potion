@@ -1493,13 +1493,20 @@ pub fn runtime_modules(names: &[&str]) -> Result<Vec<CompileOutput>, String> {
 }
 
 /// Writes the [`runtime_modules`] `names` to `forms_dir` and compiles them
-/// to `out_dir`.
-pub fn write_runtime_modules(names: &[&str], forms_dir: &Path, out_dir: &Path) -> Result<(), String> {
-    for out in runtime_modules(names)? {
-        let forms = write_forms(&out, forms_dir).map_err(|e| format!("error: {}: {e}", forms_dir.display()))?;
-        erlc(&forms, out_dir)?;
+/// to `out_dir`, together with the `tools`: modules written in Erlang, each
+/// with its abstract format.
+pub fn write_runtime_modules(names: &[&str], tools: &[(&str, &str)], forms_dir: &Path, out_dir: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("error: {}: {e}", forms_dir.display());
+    let mut forms = Vec::new();
+    for (module, text) in tools {
+        let path = forms_dir.join(format!("{module}.abstr"));
+        std::fs::write(&path, text).map_err(failed)?;
+        forms.push(path);
     }
-    Ok(())
+    for out in runtime_modules(names)? {
+        forms.push(write_forms(&out, forms_dir).map_err(failed)?);
+    }
+    erlc_all(&forms, out_dir)
 }
 
 /// The run-time modules written in Erlang that `outputs` call.
@@ -2407,31 +2414,75 @@ pub fn otp_version_ok() -> Result<(), String> {
         .clone()
 }
 
-/// Runs `erlc` on a `.abstr` file, producing `<out_dir>/<Module>.beam` with
-/// `debug_info` (so the debugger, `cover`, `xref` and Dialyzer can use it).
+/// Compiles one `.abstr` file: [`erlc_all`] of it alone.
+pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    erlc_all(&[forms_path.to_path_buf()], out_dir)?;
+    Ok(beam_path(forms_path, out_dir))
+}
+
+/// The `.beam` file [`erlc_all`] makes of `<Module>.abstr`.
+pub fn beam_path(forms_path: &Path, out_dir: &Path) -> PathBuf {
+    out_dir.join(format!("{}.beam", forms_path.file_stem().unwrap().to_string_lossy()))
+}
+
+/// Compiles `.abstr` files as `erlc` does, each to `<out_dir>/<Module>.beam`
+/// with `debug_info` (so the debugger, `cover`, `xref` and Dialyzer can use
+/// it). All of them in one Erlang VM, as many at a time as it has
+/// schedulers: starting a VM takes far longer than compiling a module.
 ///
 /// Also deletes `<out_dir>/<Module>.so` left by a build from before native
 /// functions had a module of their own per build (`Module@nif<hash>`, whose
 /// library [`build_nif`] writes next to it).
-pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+pub fn erlc_all(forms_paths: &[PathBuf], out_dir: &Path) -> Result<(), String> {
+    if forms_paths.is_empty() {
+        return Ok(());
+    }
     otp_version_ok()?;
-    let stem = forms_path.file_stem().unwrap().to_string_lossy().to_string();
     let nif_ext = if cfg!(windows) { "dll" } else { "so" };
-    if !stem.contains("@nif") {
+    let stems: Vec<String> = forms_paths.iter().map(|p| p.file_stem().unwrap().to_string_lossy().to_string()).collect();
+    for stem in stems.iter().filter(|s| !s.contains("@nif")) {
         let _ = std::fs::remove_file(out_dir.join(format!("{stem}.{nif_ext}")));
     }
-    let erlc = std::env::var("ERLC").unwrap_or_else(|_| "erlc".to_string());
-    let output = Command::new(&erlc)
-        // Warnings (such as an unused private function) are not the user's to fix
-        // in generated code; Potion's own checks already ran.
-        .args(["+debug_info", "-W0", "-o"])
+    // `compile:file` with the options `erlc +debug_info` gives it. Its
+    // warnings (such as an unused private function) are not the user's to fix
+    // in generated code, so they are not shown; Potion's own checks already
+    // ran. Each module is compiled in a process of its own; one that fails
+    // does not stop the others.
+    let script = "[Out | Files] = init:get_plain_arguments(), \
+                  Compile = fun(F) -> \
+                      spawn_monitor(fun() -> \
+                          case compile:file(F, [from_abstr, debug_info, report_errors, {outdir, Out}]) of \
+                              {ok, _} -> ok; \
+                              _ -> exit(failed) \
+                          end \
+                      end) end, \
+                  Wait = fun(Running) -> \
+                      receive {'DOWN', R, process, _, Why} when is_map_key(R, Running) -> \
+                          Why =:= normal orelse io:format(\"~ts: not compiled~n\", [maps:get(R, Running)]), \
+                          {maps:remove(R, Running), Why =:= normal} \
+                      end end, \
+                  Max = erlang:system_info(schedulers_online), \
+                  Loop = fun L([], Running, Ok) when map_size(Running) =:= 0 -> Ok; \
+                             L([F | Fs], Running, Ok) when map_size(Running) < Max -> \
+                                 {_, R} = Compile(F), \
+                                 L(Fs, Running#{R => F}, Ok); \
+                             L(Fs, Running, Ok) -> \
+                                 {Left, Fine} = Wait(Running), \
+                                 L(Fs, Left, Ok andalso Fine) end, \
+                  case Loop(Files, #{}, true) of true -> halt(0); false -> halt(1) end.";
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let output = Command::new(&erl)
+        // As `erlc`: a user's `~/.erlang` does not run. And it is never a
+        // node, also when `$ERL` names one (that of `start --watch` runs).
+        .args(["-boot", "no_dot_erlang", "-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "start_distribution", "false", "-eval", script, "-extra"])
         .arg(out_dir)
-        .arg(forms_path)
+        .args(forms_paths)
+        .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("could not run `{erlc}` (is Erlang/OTP installed?): {e}"))?;
+        .map_err(|e| format!("could not run `{erl}` (is Erlang/OTP installed?): {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "erlc failed on the generated Erlang code (this is a Potion compiler bug):\n{}{}",
+            "Erlang could not compile the generated code (this is a Potion compiler bug):\n{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ));
@@ -2439,7 +2490,7 @@ pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     // Before BEAM names had the `Potion.` prefix, module `X` was `X.beam`:
     // remove such a leftover (recognised by the `X.abstr` it was compiled
     // from) so nothing can load the old code by mistake.
-    if let Some(old) = stem.strip_prefix("Potion.") {
+    for old in stems.iter().filter_map(|s| s.strip_prefix("Potion.")) {
         let old_beam = out_dir.join(format!("{old}.beam"));
         let marker = format!("{old}.abstr");
         if std::fs::read(&old_beam).is_ok_and(|b| b.windows(marker.len()).any(|w| w == marker.as_bytes())) {
@@ -2447,7 +2498,7 @@ pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
             let _ = std::fs::remove_file(out_dir.join(format!("{old}.{nif_ext}")));
         }
     }
-    Ok(out_dir.join(format!("{stem}.beam")))
+    Ok(())
 }
 
 /// Pretty-prints a `.abstr` file as readable Erlang source, `<out_dir>/<Module>.erl`

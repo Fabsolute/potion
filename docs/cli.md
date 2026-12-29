@@ -210,7 +210,7 @@ keeps no history: `potion repl < session.txt`.
 | `-o <dir>` | output directory (default `_build`, or the project's `build.output`) |
 | `-I <dir>` | extra directory to search for modules and shared externs (repeatable) |
 | `--emit-erl` | also write the generated code as readable Erlang (`Potion.<Module>.erl`) |
-| `--keep-abstr` | keep the Erlang abstract format file that `erlc` compiled (`Potion.<Module>.abstr`) |
+| `--keep-abstr` | keep the Erlang abstract format file that Erlang compiled (`Potion.<Module>.abstr`) |
 | `--no-nif` | build no Rust; pure functions run as BEAM code |
 | `--beam-fallback` | also compile pure functions to BEAM code, used when the native code cannot produce a result |
 
@@ -221,8 +221,8 @@ In a project, the output directory, `beam_fallback` and `no_nif` come from
 
 | Variable | Default | Used for |
 |---|---|---|
-| `ERLC` | `erlc` | compiling `.beam` files |
-| `ERL` | `erl` | `potion run`, `potion test`, `potion repl` |
+| `ERLC` | `erlc` | compiling a project's `.erl` files |
+| `ERL` | `erl` | compiling `.beam` files, `potion run`, `potion test`, `potion repl` |
 | `POTION_HISTORY` | `~/.potion_history` | the prompt's history (empty: none) |
 | `CARGO` | `cargo` | building NIFs |
 | `MIX` | `mix` | Hex packages |

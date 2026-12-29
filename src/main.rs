@@ -471,6 +471,10 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
 
     let mut linux_nifs = Vec::new();
     let mut loaded: Vec<String> = Vec::new();
+    // Every module's code, then all of them compiled at once.
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut stale: Vec<PathBuf> = Vec::new();
+    let mut stamps: Vec<(PathBuf, &str)> = Vec::new();
     for out in outputs.iter().filter(|o| !o.extern_only) {
         if let Some(t) = target {
             let dir = out_dir.join("release").join("native-out");
@@ -483,18 +487,30 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         // `potion repl` starts often with the same build: a module whose
         // code did not change is not compiled again.
         let stamp = out_dir.join(".repl").join(format!("{}.stamp", out.beam()));
-        let beam_file = out_dir.join(format!("{}.beam", out.beam()));
+        let beam_file = potion::beam_path(&forms_path, out_dir);
         // (A beam written after its stamp, by `/reload` or `potion build`,
         // is not trusted.)
         let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let same = cmd == "repl"
             && matches!((modified(&beam_file), modified(&stamp)), (Some(b), Some(s)) if b <= s)
             && std::fs::read_to_string(&stamp).is_ok_and(|s| s == out.forms);
-        let beam = if same { beam_file } else { potion::erlc(&forms_path, out_dir)? };
-        if cmd == "repl" && !same {
-            let _ = std::fs::create_dir_all(out_dir.join(".repl"));
-            let _ = std::fs::write(&stamp, &out.forms);
+        if !same {
+            stale.push(forms_path.clone());
+            if cmd == "repl" {
+                stamps.push((stamp, &out.forms));
+            }
         }
+        written.push(forms_path);
+    }
+    potion::erlc_all(&stale, out_dir)?;
+    if !stamps.is_empty() {
+        let _ = std::fs::create_dir_all(out_dir.join(".repl"));
+        for (stamp, forms) in stamps {
+            let _ = std::fs::write(&stamp, forms);
+        }
+    }
+    for (out, forms_path) in outputs.iter().filter(|o| !o.extern_only).zip(written) {
+        let beam = potion::beam_path(&forms_path, out_dir);
         let erl = if opts.emit_erl { Some(potion::write_erl(&forms_path, out_dir)?) } else { None };
         if !opts.keep_abstr {
             let _ = std::fs::remove_file(&forms_path);
@@ -902,10 +918,7 @@ fn watch(
     std::fs::create_dir_all(&helper).map_err(|e| format!("error: {}: {e}", helper.display()))?;
     // The watcher, and the run time it converts states with: a project
     // with no server or struct state does not build that one.
-    let forms = helper.join(format!("{}.abstr", potion::watch::MODULE));
-    std::fs::write(&forms, potion::watch::FORMS).map_err(|e| format!("error: {}: {e}", forms.display()))?;
-    potion::erlc(&forms, &helper)?;
-    potion::write_runtime_modules(&["migrate@"], &helper, &helper)?;
+    potion::write_runtime_modules(&["migrate@"], &[(potion::watch::MODULE, potion::watch::FORMS)], &helper, &helper)?;
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
     let start = |config: &str, env_vars: &[(String, String)], boot: &[String]| -> Result<(std::process::Child, std::process::ChildStdin), String> {
         let call = format!(

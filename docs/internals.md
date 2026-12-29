@@ -1,7 +1,7 @@
 # How the compiler works
 
 ```text
-.potion → lexer → parser → AST → name resolution → type checker ─┬→ Erlang abstract format → erlc → .beam
+.potion → lexer → parser → AST → name resolution → type checker ─┬→ Erlang abstract format → Erlang's compiler → .beam
                                                                  └→ Rust (pure functions) → cargo → .so (NIF)
 ```
 
@@ -54,7 +54,8 @@ front end (`src/main.rs`).
 
 Potion does what Elixir does: it builds the **Erlang abstract format**, the
 tree the Erlang compiler works on after reading a `.erl` file, and hands it to
-`erlc` (as a `.abstr` file of terms). So the output gets every OTP
+that compiler as a `.abstr` file of terms, as `erlc` would. All modules of a
+build are compiled in one Erlang VM, several at a time. So the output gets every OTP
 optimization, and Erlang tools understand it:
 
 - `.beam` files carry `debug_info`, so the debugger, `cover`, `xref` and

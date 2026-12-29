@@ -57,11 +57,14 @@ pub fn build_stage(outputs: &[CompileOutput], stage: &Path, target_dir: &Path, n
         }
     }
     std::fs::create_dir_all(stage).map_err(|e| format!("{}: {e}", stage.display()))?;
-    for out in outputs.iter().filter(|o| !o.extern_only) {
-        let forms = crate::write_forms(out, stage).map_err(|e| e.to_string())?;
-        crate::erlc(&forms, stage)?;
-        let _ = std::fs::remove_file(&forms);
-        if !no_nif {
+    let built = || outputs.iter().filter(|o| !o.extern_only);
+    let forms = built().map(|out| crate::write_forms(out, stage)).collect::<std::io::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    crate::erlc_all(&forms, stage)?;
+    for path in &forms {
+        let _ = std::fs::remove_file(path);
+    }
+    if !no_nif {
+        for out in built() {
             crate::build_nif(out, stage, Some(target_dir))?;
         }
     }

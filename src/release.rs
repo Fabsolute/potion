@@ -189,10 +189,7 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
     if !status.success() {
         return Err("could not compile potion_update.erl".into());
     }
-    let path = work.join(format!("{}.abstr", crate::watch::MODULE));
-    std::fs::write(&path, crate::watch::FORMS).map_err(io(&path))?;
-    crate::erlc(&path, &tools)?;
-    crate::write_runtime_modules(&["migrate@"], &work, &tools)?;
+    crate::write_runtime_modules(&["migrate@"], &[(crate::watch::MODULE, crate::watch::FORMS)], &work, &tools)?;
 
     let builder = work.join("builder.escript");
     std::fs::write(&builder, BUILDER).map_err(io(&builder))?;
