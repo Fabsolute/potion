@@ -14096,6 +14096,149 @@ module K {
     }
 }
 
+/// `@embed("file")`: texts, bytes and JSON, alone and in a project.
+#[test]
+fn embedded_files() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let d = out_dir("embed");
+    let write = |name: &str, content: &[u8]| {
+        std::fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
+        std::fs::write(d.join(name), content).unwrap();
+    };
+    write("potion.toml", b"[project]\nname = \"em\"\nversion = \"0.1.0\"\n");
+    write("texts/hi.txt", "Ho\u{15f} geldin \"${x}\"\n".as_bytes());
+    write("src/logo.png", b"\x89PNG\0\xff\"\\");
+    write("src/empty", b"");
+    write("src/plans.json", br#"[{"name": "Free", "price": 0, "tags": []},
+        {"plan": 1, "name": "Pro", "price": 12.5, "tags": ["a"], "limit": -10, "period": {"months": 1}, "kind": "paid"}]"#);
+    write("src/three.json", b"3");
+    write("src/any.json", br#"{"x": [1, 2.5, null, true, "s"]}"#);
+    write("src/tree.json", br#"{"v": 1, "kids": [{"v": 2, "kids": []}]}"#);
+    write("src/dates.json", br#"["2026-01-02"]"#);
+    write("src/Plans.potion", br#"namespace Shop;
+struct Period(months: int, days: int = 0);
+// (Its function uses the constant that is read as this struct.)
+struct Plan(name: string, @Checks.good() price: float, tags: list<string>, limit: Option<int> = #none, period: Period = Period(12), kind: #free | #paid = #free) {
+    export function find(name: string): Option<Plan> -> List.find(Plans.ALL, p -> p.name == name);
+}
+module Plans {
+    @embed("plans.json")
+    export const ALL: list<Plan>;
+    @embed("three.json") export const THREE: int;
+    @embed("three.json") export const TEXT: string;
+    @embed("any.json") export const ANY: Json;
+    @embed("dates.json") export const DATES: list<Date>;
+    export const FOUR = THREE + 1;
+}
+"#);
+    write("src/Checks.potion", br#"namespace Shop;
+module Checks {
+    const LEAST = 0.0;
+    @annotation<Field> export pure function good(): Json.Check<float> -> (n -> above(n), "too cheap");
+    pure function above(n: float): bool { let least = LEAST; return n >= least; }
+}
+"#);
+    write("src/Main.potion", r#"use Shop;
+module Main {
+    struct Tree(v: int, kids: list<Tree>);
+    type Id = int;
+    @embed("../texts/hi.txt") const HI: string;
+    @embed("logo.png") const LOGO: bytes;
+    @embed("logo.png") export const SAME: bytes;
+    @embed("empty") const NONE: bytes;
+    @embed("tree.json") const TREE: Tree;
+    @embed("three.json") const ID: Id;
+    const TWICE = "${HI}${HI}";
+    const COPY = LOGO;
+
+    function starts(b: bytes): int -> match (b) { LOGO -> 1, bytes[0x89, ..._rest] -> 2, _ -> 3 };
+    pure function longer(): bytes -> bytes[...LOGO, 0x01];
+    pure function which(n: int): string -> match (n) { Plans.THREE -> "three", Plans.FOUR -> "four", _ -> "?" };
+    function sum(t: Tree): int -> t.v + List.sum([k in t.kids -> sum(k)]);
+
+    function must(ok: bool): void { if (!ok) { raise "wrong"; } }
+
+    export function main(): void {
+        must(HI == "Hoş geldin \"\${x}\"\n" && TWICE == String.join([HI, HI], ""));
+        must(LOGO == bytes[0x89, "PNG", 0x00, 0xFF, 0x22, 0x5C] && COPY == SAME && NONE == bytes[]);
+        must((starts(LOGO), starts(bytes[0x89]), starts(NONE)) == (1, 2, 3));
+        must(longer() == bytes[0x89, "PNG", 0x00, 0xFF, 0x22, 0x5C, 0x01]);
+        must((which(3), which(4), which(5), Plans.TEXT) == ("three", "four", "?", "3"));
+        must(Json.encode(Plans.ALL) == """[{"name":"Free","price":0.0,"tags":[],"limit":null,"period":{"months":12,"days":0},"kind":"free"},{"name":"Pro","price":12.5,"tags":["a"],"limit":-10,"period":{"months":1,"days":0},"kind":"paid"}]""");
+        must(Json.encode(Plans.ANY) == """{"x":[1,2.5,null,true,"s"]}""");
+        must(Json.encode(Plans.DATES) == """["2026-01-02"]""");
+        const Ok(p) = Plan.find("Pro") else { raise "no Pro"; };
+        must(p.limit == Ok(-10) && sum(TREE) + ID == 6);
+        IO.println("all fine");
+    }
+}
+"#.as_bytes());
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&d).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+    let said = potion(&["run", "Main", "main", "--no-nif"]);
+    assert!(said.contains("all fine"), "{said}");
+    if have_erlang() {
+        let said = potion(&["run", "Main", "main"]);
+        assert!(said.contains("all fine"), "{said}");
+    }
+    // One file alone, as the editor checks it.
+    let said = potion(&["check", "src/Main.potion"]);
+    assert!(said.starts_with("ok: module Main"), "{said}");
+
+    // What a build depends on.
+    let project = potion::project::Project::find(&d.join("src/Main.potion")).unwrap().unwrap();
+    let seen: Vec<String> = potion::watch::snapshot(&project).into_keys().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+    for f in ["hi.txt", "logo.png", "plans.json", "tree.json"] {
+        assert!(seen.contains(&f.to_string()), "{f} in {seen:?}");
+    }
+
+    // Errors, at the path.
+    let outside = d.parent().unwrap().join(format!("{}.txt", d.file_name().unwrap().to_string_lossy()));
+    std::fs::write(&outside, "x").unwrap();
+    let up = format!("../../{}", outside.file_name().unwrap().to_string_lossy());
+    write("src/bad.txt", b"a\xff");
+    write("src/bad.json", b"[1,");
+    write("src/low.json", br#"[{"name": "a", "price": -1, "tags": []}]"#);
+    write("src/rows.json", br#"[{"n": 5}]"#);
+    let long = format!("{up}\") const A: string;");
+    for (text, expected) in [
+        ("nofile.txt\") const A: string;", "there is no file `nofile.txt`"),
+        (long.as_str(), "is outside of the project"),
+        ("/etc/hosts\") const A: string;", "starts at the root of the disk"),
+        ("../texts\") const A: string;", "is a folder, and `@embed` takes one file"),
+        ("bad.txt\") const A: string;", "`bad.txt` is not UTF-8 text (byte 1), which a `string` is: write `const A: bytes;`"),
+        ("bad.txt\") const A: int;", "only a `.json` file is read as a value of another type (`int`)"),
+        ("bad.txt\") const A: string = \"x\";", "write `const A: string;`, without `=`"),
+        ("bad.txt\") const A;", "an embedded constant has a type"),
+        ("bad.txt\") export function a(): int -> 1;", "`@embed` goes on a constant without a value"),
+        ("bad.json\") const A: list<int>;", "bad.json: invalid JSON: the text ends before the value does"),
+        ("three.json\") const A: list<int>;", "three.json: expected array, found int"),
+        ("three.json\") const A: pid<int>;", "it has no JSON form"),
+        ("low.json\") const A: list<Shop.Plan>;", "low.json: [0].price: too cheap"),
+        // A check that uses the constant it is for, and one without an end.
+        ("rows.json\") const A: list<Row>; const LEAST = A; @annotation<Field> export pure function ok(): Json.Check<int> -> (n -> [r in A -> r.n] == [n], \"no\");", "the code that reads it uses `A` itself"),
+        ("rows.json\") const A: list<Row>; @annotation<Field> export pure function ok(): Json.Check<int> -> (n -> on(n), \"no\"); pure function on(n: int): bool -> on(n + 1);", "rows.json: reading it takes longer than 5 seconds"),
+    ] {
+        write("src/E.potion", format!("struct Row(@E.ok() n: int);\nmodule E {{ @embed(\"{text} export function f(): int -> 1; }}").replace(if text.contains("Row") { "\0" } else { "struct Row(@E.ok() n: int);" }, "").as_bytes());
+        let said = potion(&["check", "src/E.potion"]);
+        assert!(said.contains(expected), "@embed(\"{text}\n  wanted: {expected}\n  got: {said}");
+    }
+    for (text, expected) in [
+        ("const A: string;", "constant `A` has no value: write `= ...`, or `@embed(\"file.txt\")` before it"),
+        ("@deprecated(\"x\") const A = 1;", "`@deprecated` does not go on a constant"),
+        ("@embed(1) const A: string;", "takes the path of a file as a plain text"),
+    ] {
+        let message = compile_error(&[("E.potion", &format!("module E {{ {text} }}"))], &potion::Options::default());
+        assert!(message.contains(expected), "{text}\n  got: {message}");
+    }
+    std::fs::remove_file(&outside).unwrap();
+}
+
 /// `@validates` functions that the compiler does not compute itself run in
 /// Erlang while compiling: any `pure` code.
 #[test]
@@ -14176,6 +14319,25 @@ fn validating_functions_run_in() {
             }
         }
     }
+    // A file checked alone, as the editor does, with a function of another
+    // file, and one of its own that changes.
+    let d = out_dir("validated_alone");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"va\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(d.join("src/Q.potion"), decl).unwrap();
+    let path = d.join("src/S.potion");
+    let check = |text: &str| potion::check_file(&path, text, &[]).map(drop).map_err(|e| format!("{}: {}", e.span.line, e.message));
+    assert_eq!(check("struct S(@Q.hours(9, 17) a: int);"), Ok(()));
+    assert_eq!(check("struct S(b: int,\n@Q.hours(1, 30) a: int);"), Err("2: too long: 465".into()));
+    let own = |least: &str| {
+        let text = format!(
+            "struct S(@T.most(5) a: int);\nmodule T {{\n@annotation<Field> export function most(n: int): int -> n;\n\
+             @validates(most) pure function ok(n: int): Result<void, string> {{ if (n < {least}) {{ return Error(\"below {least}\"); }} return Ok(); }} }}"
+        );
+        check(&text)
+    };
+    assert_eq!(own("4"), Ok(()));
+    assert_eq!(own("6"), Err("1: below 6".into()));
     // Rust code does not run while compiling, but a Potion body does.
     for (body, expected) in [(";", "is a Rust function, and only Potion code runs while compiling"), (" { return n + 1; }", "even 3")] {
         let src = format!(

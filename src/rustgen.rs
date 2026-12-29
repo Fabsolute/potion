@@ -3126,6 +3126,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 let v = expr(cx, &seg.value);
                 match &seg.kind {
                     SegKind::Byte => write!(s, "bb.push({v} as u8); ").unwrap(),
+                    SegKind::Raw(b) => write!(s, "bb.extend_from_slice(b\"{}\"); ", b.0.escape_ascii()).unwrap(),
                     SegKind::Text | SegKind::Bytes(None) | SegKind::Rest => write!(s, "bb.extend_from_slice({v}.bytes()); ").unwrap(),
                     SegKind::Bytes(Some(n)) => write!(
                         s,

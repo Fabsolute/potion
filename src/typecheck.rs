@@ -1731,7 +1731,9 @@ fn private_struct_leaks(module: &Module) -> Result<()> {
             span,
         ))
     };
-    for f in module.functions.iter().filter(|f| f.visibility == Visibility::Export) {
+    // (`computed@0` runs while compiling, and nothing else is in that program.)
+    let compiling = |f: &Function| f.name.starts_with("computed@") || f.name.starts_with("stand_in@");
+    for f in module.functions.iter().filter(|f| f.visibility == Visibility::Export && !compiling(f)) {
         for t in f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).chain(f.receives.iter()) {
             if let Some(n) = private(t) {
                 return err(n, &format!("exported function `{}`", f.name), f.span);
@@ -2409,6 +2411,9 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         } else if !a.type_args.is_empty() {
             return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
+        }
+        if core && f == "embed" {
+            return Err(CompileError::new("`@embed` goes on a constant without a value: `@embed(\"welcome.txt\") const WELCOME: string;`", a.span));
         }
         if core && f == "validates" {
             check_validates(module, a, sigs)?;
@@ -8130,6 +8135,10 @@ impl FnCtx<'_> {
                     bits += 8 * text.len() as u64;
                     continue;
                 }
+                SegKind::Raw(b) => {
+                    bits += 8 * b.0.len() as u64;
+                    continue;
+                }
                 SegKind::Rest => {
                     if i + 1 != count {
                         return Err(CompileError::new("`...rest` stands at the end of a `bytes[...]` pattern", sspan));
@@ -8216,6 +8225,10 @@ impl FnCtx<'_> {
                 SegKind::Text => {
                     let ExprKind::Str(text) = &seg.value.kind else { unreachable!() };
                     bits += 8 * text.len() as u64;
+                    seg.value.ty = Some(Type::String);
+                }
+                SegKind::Raw(b) => {
+                    bits += 8 * b.0.len() as u64;
                     seg.value.ty = Some(Type::String);
                 }
                 SegKind::Rest => {

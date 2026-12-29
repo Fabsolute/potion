@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
             id: "potion-watch".into(),
             method: "workspace/didChangeWatchedFiles".into(),
             register_options: serde_json::to_value(DidChangeWatchedFilesRegistrationOptions {
-                watchers: ["**/potion.toml", "**/*.potion"]
+                watchers: ["**/potion.toml", "**/*.potion", "**/*.json"]
                     .iter()
                     .map(|g| FileSystemWatcher { glob_pattern: GlobPattern::String(g.to_string()), kind: None })
                     .collect(),
@@ -93,6 +93,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
 
     // One Erlang process checks the regex literals of all documents.
     potion::regex::keep_running(std::time::Duration::from_secs(3));
+    // Another runs the code that `@validates` and `@embed` need.
+    potion::runner::keep_running();
     let mut docs: Docs = HashMap::new();
     for msg in &connection.receiver {
         match msg {
@@ -140,6 +142,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         }
     }
     potion::regex::stop();
+    potion::runner::stop();
     // Close our channel ends so the writer thread can finish.
     drop(connection);
     io_threads.join()?;
@@ -4165,6 +4168,7 @@ fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPos
     };
     push("annotation".into(), "Core.annotation<Where>(unique: bool = false): marks a function as an annotation".into());
     push("validates".into(), "Core.validates(...): marks a function that validates the annotations named".into());
+    push("embed".into(), "Core.embed(path: string): gives a constant without a value the content of a file".into());
     push("deprecated".into(), "Core.deprecated(message: string): each call warns".into());
     // The module whose block the place is in (its own functions bare).
     let inside_module = {
@@ -7479,7 +7483,7 @@ mod tests {
         let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(Shop.ORDERS)").unwrap();
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
         let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert!(["annotation", "deprecated", "validates", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        assert!(["annotation", "deprecated", "validates", "embed", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
         // reading them: Core's `annotations`, and `Annotated`'s fields as
         // the receiver's type gives them
         {

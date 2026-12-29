@@ -1,0 +1,36 @@
+// `@embed("file")` gives a constant the content of a file, read while
+// compiling: the program needs the file no more. The path starts at the
+// folder of this file.
+// Run: potion run examples/Embedded.potion demo
+
+struct Plan(name: string, @Json.min(0) price: float, seats: int = 1);
+
+module Embedded {
+    // A file's text, which is UTF-8.
+    @embed("embed/welcome.txt")
+    const WELCOME: string;
+
+    // Any file's bytes.
+    @embed("embed/pixel.gif")
+    export const PIXEL: bytes;
+
+    // Any other type is read from a `.json` file, as `Json.decode<list<Plan>>`
+    // reads it: a price of -1 is a compile error, "[0].price: must be at
+    // least 0".
+    @embed("embed/plans.json")
+    export const PLANS: list<Plan>;
+
+    export function welcome(name: string, plan: string): string ->
+        String.join(String.split(String.join(String.split(WELCOME, "{name}"), name), "{plan}"), plan);
+
+    export function seats(plan: string): Option<int> ->
+        List.first([p in PLANS if p.name == plan -> p.seats]);
+
+    export function demo(): (string, Option<int>, bool) ->
+        (welcome("Ada", "Team"), seats("Team"), is_gif(PIXEL));
+
+    function is_gif(file: bytes): bool -> match (file) {
+        bytes["GIF89a", ..._rest] -> true,
+        _ -> false,
+    };
+}

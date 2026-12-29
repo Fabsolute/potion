@@ -45,6 +45,8 @@ pub enum Term {
     List(Vec<Term>),
     Tuple(Vec<Term>),
     Map(Vec<(Term, Term)>),
+    /// A struct (a native record): its Erlang module, and its fields.
+    Struct(String, Vec<(String, Term)>),
     /// A function, a pid, ...
     Other,
 }
@@ -168,6 +170,9 @@ Encode = fun
     E(V) when is_list(V) -> ["l", integer_to_list(length(V)), " ", [E(X) || X <- V]];
     E(V) when is_tuple(V) -> ["t", integer_to_list(tuple_size(V)), " ", [E(X) || X <- tuple_to_list(V)]];
     E(V) when is_map(V) -> ["m", integer_to_list(map_size(V)), " ", [[E(K), E(X)] || {K, X} <- lists:sort(maps:to_list(V))]];
+    E(V) when is_record(V) ->
+        Fields = records:get_field_names(V),
+        ["r", integer_to_list(length(Fields)), " ", E(records:get_module(V)), [[E(F), E(records:get(F, V))] || F <- Fields]];
     E(_) -> "x "
 end,
 Text = fun
@@ -302,6 +307,15 @@ fn read<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Term> {
                 entries.push((k, v));
             }
             Term::Map(entries)
+        }
+        "r" => {
+            let mut all = several(2 * rest.parse::<usize>().ok()? + 1)?.into_iter();
+            let Some(Term::Atom(module)) = all.next() else { return None };
+            let mut fields = Vec::new();
+            while let (Some(Term::Atom(k)), Some(v)) = (all.next(), all.next()) {
+                fields.push((k, v));
+            }
+            Term::Struct(module, fields)
         }
         _ => Term::Other,
     })

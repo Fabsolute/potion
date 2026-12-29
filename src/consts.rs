@@ -51,6 +51,8 @@ enum Value {
     Atom(String),
     Str(String),
     Regex(String, String),
+    /// A file's bytes (`@embed`).
+    Bytes(Raw),
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Map(Vec<(Value, Value)>),
@@ -78,6 +80,7 @@ impl Value {
             Value::Atom(a) => format!("the atom `{}`", Type::AtomLit(a.clone())),
             Value::Str(_) => "a `string`".into(),
             Value::Regex(..) => "a `regex`".into(),
+            Value::Bytes(_) => "`bytes`".into(),
             Value::List(_) => "a list".into(),
             Value::Tuple(_) => "a tuple".into(),
             Value::Map(_) => "a map".into(),
@@ -107,6 +110,7 @@ impl Value {
             Value::Atom(a) => at(ExprKind::Atom(a.clone())),
             Value::Str(s) => at(ExprKind::Str(s.clone())),
             Value::Regex(p, f) => at(ExprKind::Regex(p.clone(), f.clone())),
+            Value::Bytes(b) => at(ExprKind::Bytes(vec![Segment { kind: SegKind::Raw(b.clone()), value: at(ExprKind::Str(String::new())), span }])),
             Value::List(vs) => at(ExprKind::List(vs.iter().map(|v| v.expr(span)).collect())),
             Value::Tuple(vs) => at(ExprKind::Tuple(vs.iter().map(|v| v.expr(span)).collect())),
             Value::Map(vs) => at(ExprKind::Map(vs.iter().map(|(k, v)| (k.expr(span), v.expr(span))).collect())),
@@ -132,6 +136,10 @@ impl Value {
             Value::Map(_) => return Err("a map"),
             Value::Struct(..) => return Err("a struct"),
             Value::Regex(..) => return Err("a regex"),
+            Value::Bytes(b) => {
+                let none = Pattern::Literal(Expr::new(ExprKind::Str(String::new()), span));
+                Pattern::Bytes(vec![Segment { kind: SegKind::Raw(b.clone()), value: none, span }], span)
+            }
             Value::Typed(v, _) => v.pattern(span)?,
             // (Without the type: the pattern's place decides it.)
             Value::Int(n, _) => Pattern::Literal(Value::Int(n.clone(), None).expr(span)),
@@ -156,6 +164,7 @@ impl Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Atom(a), Value::Atom(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::List(a), Value::List(b)) => all(a, b)?,
             (Value::Tuple(a), Value::Tuple(b)) if a.len() == b.len() => all(a, b)?,
             (Value::Map(a), Value::Map(b)) => {
@@ -273,7 +282,7 @@ fn fit(v: Value, t: &Type) -> std::result::Result<Value, String> {
             Value::Atom(b) if a == b => v,
             _ => return bad(&v),
         },
-        (Type::Float, v @ Value::Float(_)) | (Type::Bool, v @ Value::Bool(_)) | (Type::Atom, v @ Value::Atom(_)) | (Type::String, v @ Value::Str(_)) => v,
+        (Type::Float, v @ Value::Float(_)) | (Type::Bool, v @ Value::Bool(_)) | (Type::Atom, v @ Value::Atom(_)) | (Type::String, v @ Value::Str(_)) | (Type::Bytes, v @ Value::Bytes(_)) => v,
         (
             Type::Float | Type::Int | Type::Int64 | Type::Bool | Type::Atom | Type::AtomLit(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..),
             v,
@@ -286,7 +295,7 @@ fn fit(v: Value, t: &Type) -> std::result::Result<Value, String> {
 fn is(v: &Value, t: &Type) -> bool {
     match (t, v.bare()) {
         (Type::Union(ts), _) => ts.iter().any(|t| is(v, t)),
-        (Type::Int | Type::Int64, Value::Int(..)) | (Type::Float, Value::Float(_)) | (Type::Bool, Value::Bool(_)) | (Type::Atom, Value::Atom(_)) | (Type::String, Value::Str(_)) => true,
+        (Type::Int | Type::Int64, Value::Int(..)) | (Type::Float, Value::Float(_)) | (Type::Bool, Value::Bool(_)) | (Type::Atom, Value::Atom(_)) | (Type::String, Value::Str(_)) | (Type::Bytes, Value::Bytes(_)) => true,
         (Type::AtomLit(a), Value::Atom(b)) => a == b,
         (Type::List(t), Value::List(vs)) => vs.iter().all(|v| is(v, t)),
         (Type::Tuple(ts), Value::Tuple(vs)) => ts.len() == vs.len() && vs.iter().zip(ts).all(|(v, t)| is(v, t)),
@@ -615,6 +624,12 @@ impl Folder<'_> {
     }
 
     fn declared(&self, home: &Rc<Module>, c: &ConstDecl) -> Eval<Value> {
+        if let Some(e) = c.embed.as_ref().filter(|e| e.json.is_some()) {
+            return match &e.problem {
+                Some(why) => Err(Fail { error: why.clone(), computing: true }),
+                None => failed(format!("the value of `{}` is not read from `{}` yet", c.name, e.path), e.span),
+            };
+        }
         let v = self.eval(home, &c.value)?;
         let Some(t) = &c.ty else { return Ok(v) };
         let t = if home.name == self.me.name { t.clone() } else { crate::resolve::expand_types(home, t, self.loader).or_else(|m| failed(m, c.span))? };
@@ -647,6 +662,10 @@ impl Folder<'_> {
             ExprKind::Atom(a) => Value::Atom(a.clone()),
             ExprKind::Str(s) => Value::Str(s.clone()),
             ExprKind::Regex(p, f) => Value::Regex(p.clone(), f.clone()),
+            ExprKind::Bytes(segs) if matches!(segs.as_slice(), [Segment { kind: SegKind::Raw(_), .. }]) => match &segs[0].kind {
+                SegKind::Raw(b) => Value::Bytes(b.clone()),
+                _ => unreachable!("matched"),
+            },
             ExprKind::List(items) => Value::List(all(items)?),
             ExprKind::Tuple(items) => Value::Tuple(all(items)?),
             ExprKind::ListCons(heads, tail) => {

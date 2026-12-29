@@ -1,0 +1,4 @@
+[
+    {"name": "Free", "price": 0},
+    {"name": "Team", "price": 12.5, "seats": 10}
+]
