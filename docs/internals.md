@@ -18,7 +18,7 @@ front end (`src/main.rs`).
 | `runner.rs` | runs `pure` code while compiling, in an Erlang process: the functions marked `@validates` that `consts.rs` cannot compute (`compute` in `lib.rs` compiles what they reach), and lib's `Json.decode` for `@embed("x.json")` (`json_constants` in `lib.rs`) |
 | `embed.rs` | `@embed("file")`: gives constants the contents of files when a file is parsed |
 | `comptime.rs` | `annotations<...>(value)`, after `inline.rs`: replaces each by the list it gives, and removes the structs' `annotations@` functions |
-| `builtin.rs` | the `lib/` modules, built into the binary with `include_str!`; their exported types are the bare names every module has |
+| `builtin.rs` | the `lib/` modules, built into the binary with `include_str!` and parsed once at each start, by several threads; their exported types are the bare names every module has |
 | `typecheck.rs` | types, returns, scopes, the pure rule, warnings, unused-function pruning |
 | `externs.rs` | finds and merges shared `extern` declarations |
 | `codegen.rs` | Erlang abstract format and Elixir bridge modules |
