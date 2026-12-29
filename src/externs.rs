@@ -363,7 +363,7 @@ impl Shared {
                         iface: None,
                         bounds: Vec::new(),
                         annotation: None,
-                        deprecated: None, operator: None,
+                        deprecated: None, operator: Vec::new(),
                         unique: false,
                         json_keys: Vec::new(),
                         json_rules: Vec::new(),

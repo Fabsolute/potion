@@ -64,6 +64,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
     ("Json/Tagged.potion", include_str!("../lib/Json/Tagged.potion")),
+    ("Operator.potion", include_str!("../lib/Operator.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),
 ];
 

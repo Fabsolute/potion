@@ -55,7 +55,7 @@ pub struct Sig {
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
     /// `@operator("+")`: a struct's function that is an operator.
-    pub operator: Option<(String, bool)>,
+    pub operator: Vec<(String, bool)>,
     /// On a struct's [`STRUCT`] entry: the fields that an annotation, as
     /// `@Json.name("...")`, gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
@@ -314,12 +314,19 @@ fn check_json_keys(module: &Module) -> Result<()> {
 
 /// The `unique` of an `@annotation<Where>(...)`: false when it is left out,
 /// `None` when the arguments are others.
-/// `@operator("*", swap: true)`.
-fn operator_swaps(a: &Annotation) -> bool {
-    let Some(x) = a.args.get(1) else { return false };
-    let x = if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x };
-    let x = if let ExprKind::Typed(v, _) = &x.kind { v } else { x };
-    matches!(x.kind, ExprKind::Bool(true))
+/// The operators function `name` is marked as (`@Operator.multiply`), and
+/// whether each also takes its sides the other way around.
+fn operator_of(module: &Module, name: &str) -> Vec<(String, bool)> {
+    let on = |a: &&Annotation| a.target == AnnotationTarget::Function(name.to_string());
+    module.annotations.iter().filter(on).filter_map(|a| {
+        let f = match a.name.strip_prefix("Operator.") {
+            Some(f) => f,
+            None => module.uses.iter().find_map(|u| u.function.as_ref().filter(|(_, n)| u.path == "Operator" && *n == a.name)).map(|(f, _)| f.as_str())?,
+        };
+        let x = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x });
+        let x = x.map(|x| if let ExprKind::Typed(v, _) = &x.kind { v } else { x });
+        Some((f.to_string(), f == "compare" || matches!(x.map(|x| &x.kind), Some(ExprKind::Bool(true)))))
+    }).collect()
 }
 
 fn is_unique(a: &Annotation) -> Option<bool> {
@@ -591,10 +598,7 @@ pub fn interface(module: &Module) -> Interface {
             iface: None,
             bounds: f.bounds.clone(),
             annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
-            operator: marked(module, &f.name, "operator").and_then(|a| match a.args.first().map(|x| &x.kind) {
-                Some(ExprKind::Str(t)) => Some((t.clone(), t == "<=>" || operator_swaps(a))),
-                _ => None,
-            }),
+            operator: operator_of(module, &f.name),
             deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
                 Some(ExprKind::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -627,7 +631,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
-            operator: None,
+            operator: Vec::new(),
             unique: false,
             json_keys: json_keys(module),
             json_rules: json_rules(module),
@@ -678,7 +682,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
-            operator: None,
+            operator: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -728,7 +732,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
-            operator: None,
+            operator: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -782,7 +786,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
-        operator: None,
+        operator: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -861,7 +865,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
-            operator: None,
+            operator: Vec::new(),
             unique: false,
             json_keys: Vec::new(),
             json_rules: Vec::new(),
@@ -2433,7 +2437,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
-                operator: None,
+                operator: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -2534,6 +2538,8 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             ));
         };
         let core = m == "Core";
+        // (The compiler reads these itself, see `struct_operator`.)
+        let operator = m == "Operator" && sig.lib;
         if core && f == "annotation" {
             if a.type_args.len() != 1 || is_unique(a).is_none() {
                 return Err(CompileError::new("`@annotation` takes what it goes on, `@annotation<Field>` or a function type such as `@annotation<Fn<..., Request, Reply>>`, and whether it goes there only once: `@annotation<Field>(unique: true)`", a.span));
@@ -2572,15 +2578,6 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         let call = annotation_call(m == module.name, &m, &f, &sig, &a.args, on, a.span);
         let mut given = sig.ret.clone();
         if core {
-            if f == "operator" {
-                let sign = if let Some(ExprKind::Str(t)) = a.args.first().map(|x| &x.kind) { t.as_str() } else { "" };
-                if !matches!(sign, "+" | "-" | "*" | "/" | "<=>") {
-                    return Err(CompileError::new("`@operator` takes `\"+\"`, `\"-\"`, `\"*\"`, `\"/\"` or `\"<=>\"`", a.span));
-                }
-                if operator_swaps(a) && matches!(sign, "-" | "/") {
-                    return Err(CompileError::new(format!("`a {sign} b` is not `b {sign} a`: write a function for the other order, with an `@operator(\"{sign}\")` of its own"), a.span));
-                }
-            }
             if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
                 return Err(CompileError::new("`@deprecated` takes the text each call warns with: `@deprecated(\"use f2\")`", a.span));
             }
@@ -2642,6 +2639,19 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
                 let name = crate::arity::plain(name);
+                if operator {
+                    let own = |p: &crate::ast::Param| matches!(&p.ty, Type::Struct(n, _) if *n == module.name);
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != 2 || !func.params.iter().any(own) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with two parameters, one of them the struct"), a.span));
+                    }
+                    if func.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                    }
+                    if f == "compare" && !list_widens(&Type::union(["less", "equal", "greater"].map(|x| Type::AtomLit(x.into())).into()).expect("atoms"), &func.ret) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a function that gives an `Ordering`, and `{name}` gives a `{}`", func.ret), a.span));
+                    }
+                    continue;
+                }
                 if !core && (func.handler.is_some() || func.inline || !func.type_params.is_empty() || func.native) {
                     let what = if func.handler.is_some() {
                         "a server's `call`, `cast` or `receive`"
@@ -7103,7 +7113,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
-                operator: None,
+                operator: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -7861,8 +7871,11 @@ impl FnCtx<'_> {
     fn struct_operator(&self, op: BinOp, l: &mut Expr, r: &mut Expr, lt: &Type, rt: &Type, span: Span, scopes: &Scopes) -> Result<Option<Type>> {
         let compares = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
         let sign = match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => op.to_string(),
-            _ if compares => "<=>".to_string(),
+            BinOp::Add => "add",
+            BinOp::Sub => "subtract",
+            BinOp::Mul => "multiply",
+            BinOp::Div => "divide",
+            _ if compares => "compare",
             _ => return Ok(None),
         };
         let mut structs: Vec<&str> = Vec::new();
@@ -7881,7 +7894,7 @@ impl FnCtx<'_> {
         let mut fits: Vec<(bool, String, Expr, Type, Expr)> = Vec::new();
         let mut takes = Vec::new();
         let mut swapped = false;
-        // As written first, then the other way around (`swap: true`, `<=>`).
+        // As written first, then the other way around (`commutative: true`, `#compare`).
         for swap in [false, true] {
             if !fits.is_empty() {
                 break;
@@ -7889,7 +7902,7 @@ impl FnCtx<'_> {
             swapped = swap;
             for s in &structs {
                 let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
-                let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.as_ref().is_some_and(|o| o.0 == sign && (o.1 || !swap)) && sig.params.len() == 2).collect();
+                let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.iter().any(|o| o.0 == sign && (o.1 || !swap)) && sig.params.len() == 2).collect();
                 named.sort_by_key(|(n, _)| n.to_string());
                 for (f, sig) in named {
                     let mut args = vec![var(&a, l.span), var(&b, r.span)];

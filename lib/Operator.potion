@@ -1,0 +1,31 @@
+/// Makes operators of a struct's functions: `v * 2.0` calls the function
+/// marked `@Operator.multiply` that takes both sides.
+///
+///     struct Vector(x: float, y: float) {
+///         @Operator.multiply(commutative: true)
+///         export function scale(v: Vector, k: float): Vector -> Vector(v.x * k, v.y * k);
+///     }
+///
+/// Such a function is exported and has two parameters; one of them, or both,
+/// is the struct. A struct may have several for one operator.
+module Operator {
+    /// `a + b`. With `commutative: true`, `b + a` too.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function add(commutative: bool = false): bool -> commutative;
+
+    /// `a - b`.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function subtract(): bool -> false;
+
+    /// `a * b`. With `commutative: true`, `b * a` too.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function multiply(commutative: bool = false): bool -> commutative;
+
+    /// `a / b`.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function divide(): bool -> false;
+
+    /// `a < b`, `a <= b`, `a > b` and `a >= b`, and the same for `b` and `a`.
+    @annotation<Fn<..., Ordering>>(unique: true)
+    export function compare(): bool -> true;
+}

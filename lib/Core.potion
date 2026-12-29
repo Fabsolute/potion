@@ -147,15 +147,9 @@ module Core {
     @annotation<Fn<..., unknown>>
     export native function deprecated(message: string): void;
 
-    /// Makes a struct's function an operator: `+`, `-`, `*`, `/`, or `<=>`,
-    /// which gives `#less`, `#equal` or `#greater` for `<`, `<=`, `>`, `>=`.
-    /// One of its two parameters is the struct. With `swap: true`, for `+` and
-    /// `*`, `b * a` is `a * b`; a `<=>` always works both ways.
-    ///
-    ///     @operator("+")
-    ///     export function add(a: Vector, b: Vector): Vector -> Vector(a.x + b.x, a.y + b.y);
-    @annotation<Fn<..., unknown>>
-    export native function operator(sign: string, swap: bool = false): void;
+    /// How a value stands to another: what `Decimal.compare` and
+    /// other functions marked `@Operator.compare` give.
+    export type Ordering = #less | #equal | #greater;
 
     /// Gives a constant without a value the content of a file, read while
     /// compiling: the program needs the file no more. `path` starts at the
