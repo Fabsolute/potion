@@ -2,16 +2,6 @@ extern module os {
     unchecked function find_executable(name: list<int>): list<int> | #false;
     unchecked function find_executable(name: list<int>, path: list<int>): list<int> | #false;
 }
-extern module erlang {
-    unchecked function open_port(name: (atom, string), options: list<unknown>): unknown;
-    unchecked function port_info(port: unknown, item: atom): unknown;
-    unchecked function port_command(port: unknown, data: string): bool;
-}
-// How the caller waits for its keeper (see `keep`).
-extern module gen_server {
-    unchecked function call(keeper: unknown, request: #run, timeout: #infinity): Result<Command.Done, CommandError>;
-    unchecked function reply(caller: (unknown, unknown), result: Result<Command.Done, CommandError>): void;
-}
 
 /// Other programs: `Command.run("git", ["status"])` starts one, waits for
 /// its end and gives its exit status and output. Not for pure functions, and
@@ -42,17 +32,14 @@ module Command {
             return Error(#no_directory);
         }
         const path = find(program, dir, env)?;
-        const keeper = spawn keep(port_options(path, dir, args, input, env), input, timeout, max_output);
-        return match (try gen_server.call(keeper, #run, #infinity)) {
+        const server = Command.Program.start_detached(port_options(path, dir, args, input, env), input, max_output);
+        const time = Int.min(Int.max(timeout, 0), LONGEST);
+        return match (try server.run(time)) {
             Ok(result) -> result,
             // Its port broke, and it was linked to it.
             Error((_, why)) -> Error((#other, why)),
         };
     }
-
-    // What the keeper gets: the caller's request, and its port's messages,
-    // which have the port in front.
-    type Message = (#"$gen_call", (unknown, unknown), #run) | (unknown, (#data, bytes) | (#exit_status, int)) | #time_up | Down<#caller>;
 
     // The program's standard input is what the port gets. A port cannot
     // close only that, so `head` gives the program the `$0` bytes of input
@@ -93,80 +80,5 @@ module Command {
             #false -> name,
             found: list<int> -> String.from_charlist(found),
         };
-    }
-
-    // The process that the program belongs to, which nothing kills: it sees
-    // the caller end and then ends the program, as a closed port alone would
-    // not. Its messages never come to the caller's mailbox.
-    function keep(options: list<unknown>, input: string, timeout: int, max: int): void receives Message {
-        receive {
-            (#"$gen_call", (caller, tag), #run) -> {
-                if (const Ok(process) = Process.pid(caller)) {
-                    monitor(process, #caller);
-                }
-                send_after(self(), #time_up, Int.min(Int.max(timeout, 0), LONGEST));
-                const result = match (try erlang.open_port((#spawn_executable, "/bin/sh"), options)) {
-                    Ok(port) -> gather(port, input, max),
-                    Error((_, why)) -> Error((#other, why)),
-                };
-                gen_server.reply((caller, tag), result);
-            },
-            // Nothing else comes before the port is open.
-            _ -> {},
-            // The caller ended before it asked.
-            after 60_000 -> {},
-        }
-    }
-
-    function gather(port: unknown, input: string, max: int): Result<Command.Done, CommandError> receives Message {
-        const process = erlang.port_info(port, #os_pid);
-        if (input != "") {
-            erlang.port_command(port, input);
-        }
-        let parts: list<bytes> = [];
-        let size = 0;
-        while (true) {
-            receive {
-                (from, (#data, data: bytes)) if from == port -> {
-                    parts = [data, ...parts];
-                    size += Bytes.size(data);
-                    if (size > max) {
-                        kill(process);
-                        return Error((#too_much_output, Bytes.to_string_lossy(Bytes.slice(joined(parts), 0, max))));
-                    }
-                },
-                (from, (#exit_status, status: int)) if from == port -> {
-                    return Ok(Command.Done(status, Bytes.to_string_lossy(joined(parts))));
-                },
-                Down(#caller, _) -> {
-                    kill(process);
-                    return Error((#other, "its caller ended"));
-                },
-                #time_up -> {
-                    kill(process);
-                    return Error((#timeout, Bytes.to_string_lossy(joined(parts))));
-                },
-                _ -> {},
-            }
-        }
-    }
-
-    function joined(parts: list<bytes>): bytes -> Bytes.concat(List.reverse(parts));
-
-    // The program and those it started: a port's program leads a process
-    // group of its own. Nothing in Erlang sends a signal, but every shell has
-    // `kill`.
-    function kill(process: unknown): void receives Message {
-        if (const (#os_pid, id: int) = process) {
-            const port = erlang.open_port((#spawn_executable, "/bin/sh"), [(#args, ["-c", "kill -s KILL -- -$0 2>/dev/null", "${id}"]), #exit_status, #hide]);
-            ended(port);
-        }
-    }
-
-    function ended(port: unknown): void receives Message {
-        receive {
-            (from, (#exit_status, _)) if from == port -> {},
-            _ -> ended(port),
-        }
     }
 }

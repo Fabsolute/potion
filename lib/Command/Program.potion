@@ -1,0 +1,71 @@
+namespace Command;
+
+extern module erlang {
+    unchecked function open_port(name: (atom, string), options: list<unknown>): unknown;
+    unchecked function port_info(port: unknown, item: atom): unknown;
+    unchecked function port_command(port: unknown, data: string): bool;
+    unchecked function exit as end_server(reason: #normal): Program;
+}
+
+// The process that the program belongs to, which nothing kills: it sees the
+// caller end and then ends the program, as a closed port alone would not.
+server Program(options: list<unknown>, input: string, max: int, port: unknown = #none, caller: Option<Caller<Result<Command.Done, CommandError>>> = #none, parts: list<bytes> = [], size: int = 0, failed: Option<CommandError> = #none) {
+    // (The server itself watches the time: it always answers, or ends.)
+    export call run(state: Program, caller: Caller<Result<Command.Done, CommandError>>, time: int): Program timeout 4_294_967_295 {
+        monitor(caller.process, #caller);
+        send_after(self(), #time_up, time);
+        state.caller = Ok(caller);
+        match (try erlang.open_port((#spawn_executable, "/bin/sh"), state.options)) {
+            Ok(port) -> { state.port = port; },
+            Error((_, why)) -> { return answer(state, Error((#other, why))); },
+        }
+        if (state.input != "") {
+            erlang.port_command(state.port, state.input);
+        }
+        return state;
+    }
+
+    receive(state: Program, message: (unknown, (#data, bytes) | (#exit_status, int)) | #time_up | Down<#caller>): Program {
+        match (message) {
+            (from, (#data, data: bytes)) if from == state.port && state.failed == #none -> {
+                state.parts = [data, ...state.parts];
+                state.size += Bytes.size(data);
+                if (state.size > state.max) {
+                    return stop(state, (#too_much_output, Bytes.to_string_lossy(Bytes.slice(joined(state), 0, state.max))));
+                }
+            },
+            (from, (#exit_status, status: int)) if from == state.port -> {
+                return answer(state, Ok(Command.Done(status, Bytes.to_string_lossy(joined(state)))));
+            },
+            Down(#caller, _) -> { return stop(state, (#other, "its caller ended")); },
+            #time_up -> { return stop(state, (#timeout, Bytes.to_string_lossy(joined(state)))); },
+            _ -> {},
+        }
+        return state;
+    }
+
+    // Kills the program and those it started: a port's program leads a
+    // process group of its own. Nothing in Erlang sends a signal, but every
+    // shell has `kill`. The answer goes out when the program has ended.
+    function stop(state: Program, why: CommandError): Program {
+        if (state.failed == #none) {
+            state.failed = Ok(why);
+            if (const (#os_pid, id: int) = erlang.port_info(state.port, #os_pid)) {
+                erlang.open_port((#spawn_executable, "/bin/sh"), [(#args, ["-c", "kill -s KILL -- -$0 2>/dev/null", "${id}"]), #exit_status, #hide]);
+            }
+        }
+        return state;
+    }
+
+    function answer(state: Program, result: Result<Command.Done, CommandError>): Program {
+        if (const Ok(caller) = state.caller) {
+            caller.reply(match (state.failed) {
+                Ok(why) -> Error(why),
+                #none -> result,
+            });
+        }
+        return erlang.end_server(#normal);
+    }
+
+    function joined(state: Program): bytes -> Bytes.concat(List.reverse(state.parts));
+}

@@ -1261,7 +1261,8 @@ pub struct Child {
 pub enum Handler {
     /// `call get(state: Cache, ...): Reply` (or `(Reply, Cache)`, which
     /// also gives the new state; see [`Function::call_reply`]), with its
-    /// `timeout` in milliseconds.
+    /// `timeout` in milliseconds. A `Caller<Reply>` after the state is given
+    /// by the server, and with it the result may be only the state.
     Call { timeout: i64 },
     /// `cast put(state: Cache, ...): Cache`.
     Cast,
@@ -1691,13 +1692,46 @@ impl Function {
         self.params.iter().rev().take_while(|p| p.name.starts_with("type@")).count()
     }
 
-    /// A `call`'s reply type, and whether it also gives the new state: it
-    /// does when it returns `(Reply, State)`, as told by its declared type.
-    pub fn call_reply(&self, state: &str) -> (Type, bool) {
-        match &self.ret {
-            Type::Tuple(ts) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == state) => (ts[0].clone(), true),
-            t => (t.clone(), false),
-        }
+    /// A `call`'s reply type, and what it returns.
+    pub fn call_reply(&self, state: &str) -> (Type, Gives) {
+        call_reply(&self.ret, self.caller(), state)
+    }
+
+    /// The `T` of the `Caller<T>` that a `call` takes right after its state:
+    /// a parameter that those who call it do not give.
+    pub fn caller(&self) -> Option<&Type> {
+        self.params.get(1).filter(|_| matches!(self.handler, Some(Handler::Call { .. }))).and_then(|p| waits_for(&p.ty))
+    }
+}
+
+/// What a server's `call` returns, as told by its declared type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gives {
+    /// `Reply`: the state stays.
+    Reply,
+    /// `(Reply, State)`.
+    Both,
+    /// `State`, from a `call` with a `Caller<T>`: it, or something later,
+    /// calls `caller.reply(...)`.
+    State,
+}
+
+/// The `T` of a `Caller<T>`.
+pub fn waits_for(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Struct(n, args) if n == crate::builtin::CALLER => args.first(),
+        _ => None,
+    }
+}
+
+/// See [`Function::call_reply`]: of a `call` that returns `ret` and takes a
+/// `Caller<caller>`.
+pub fn call_reply(ret: &Type, caller: Option<&Type>, state: &str) -> (Type, Gives) {
+    let is_state = |t: &Type| matches!(t, Type::Struct(n, _) if n == state);
+    match (ret, caller) {
+        (Type::Tuple(ts), _) if ts.len() == 2 && is_state(&ts[1]) => (ts[0].clone(), Gives::Both),
+        (t, Some(reply)) if is_state(t) => (reply.clone(), Gives::State),
+        (t, _) => (t.clone(), Gives::Reply),
     }
 }
 

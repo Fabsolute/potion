@@ -1690,6 +1690,9 @@ fn server_module(module: &Module) -> Module {
                 };
                 let mut params = f.params.clone();
                 params[0] = Param { name: "server@".into(), ty: Type::Server(Box::new(state.clone())), ..params[0].clone() };
+                if f.caller().is_some() {
+                    params.remove(1);
+                }
                 let args: Vec<Expr> = params[1..].iter().map(|p| typed(ExprKind::Var(p.name.clone()), p.ty.clone())).collect();
                 let recv = typed(ExprKind::Var("server@".into()), params[0].ty.clone());
                 let call = typed(ExprKind::ServerCall(Box::new(recv), m.name.clone(), f.name.clone(), args, timeout), ret.clone());
@@ -2051,16 +2054,24 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         let Some(h) = &f.handler else { continue };
         let plain = f.name.trim_end_matches("@handler");
         let fl = f.span.line;
-        let args: Vec<String> = (1..f.params.len()).map(|i| var(fl, &format!("A{i}"))).collect();
+        let waits = f.caller().is_some();
+        let args: Vec<String> = (1..f.params.len() - usize::from(waits)).map(|i| var(fl, &format!("A{i}"))).collect();
         let mut items = vec![format!("{{atom,{fl},{}}}", atom(plain))];
         items.extend(args.iter().cloned());
         let pattern = format!("{{tuple,{fl},[{}]}}", items.join(","));
         let mut all = vec![s.clone()];
+        if waits {
+            let (process, tag) = (var(fl, "FromPid"), var(fl, "FromTag"));
+            all.push(struct_new(fl, crate::builtin::CALLER, &[("process".into(), process), ("tag".into(), tag)]));
+        }
         all.extend(args.iter().cloned());
         let run = local(fl, &f.name, &all);
         match h {
             Handler::Call { .. } => {
-                let body = if f.call_reply(&module.name).1 {
+                let gives = f.call_reply(&module.name).1;
+                let body = if gives == Gives::State {
+                    format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run},{idle}]}}")
+                } else if gives == Gives::Both {
                     let (r, s2) = (var(fl, "R"), var(fl, "S2"));
                     format!(
                         "{{'case',{fl},{run},[{}]}}",
@@ -2069,7 +2080,8 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
                 } else {
                     format!("{{tuple,{fl},[{{atom,{fl},reply}},{run},{s},{idle}]}}")
                 };
-                calls.push(clause(fl, &[pattern, var(fl, "_From"), s.clone()], &[body]));
+                let from = if waits { format!("{{tuple,{fl},[{},{}]}}", var(fl, "FromPid"), var(fl, "FromTag")) } else { var(fl, "_From") };
+                calls.push(clause(fl, &[pattern, from, s.clone()], &[body]));
             }
             Handler::Cast => casts.push(clause(fl, &[pattern, s.clone()], &[format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run},{idle}]}}")])),
             Handler::Receive => {}

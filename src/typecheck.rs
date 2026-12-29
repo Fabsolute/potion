@@ -961,6 +961,34 @@ fn implements_database(module: &Module) -> bool {
     module.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) if n == crate::ast::SQL_DATABASE))
 }
 
+/// The `Caller<T>` of the `call` `f` (with typed clauses, of each of `defs`):
+/// the others of its name are told apart without it, and what `f` returns is
+/// what the caller waits for.
+fn check_caller(f: &Function, defs: &[&Function], module: &Module, state: &Type) -> Result<()> {
+    if let Some(g) = defs.iter().find(|g| g.params.get(1).and_then(|p| crate::ast::waits_for(&p.ty)) != f.caller()) {
+        return Err(CompileError::new(format!("the definitions of `{}` all take the same `Caller<T>` after the state, or none does", f.name), g.span));
+    }
+    if let Some(p) = f.params.iter().skip(2).find(|p| crate::ast::waits_for(&p.ty).is_some()) {
+        return Err(CompileError::new(format!("the `{}` of a `call` comes right after the state: those who call `{}` do not give it", p.ty, crate::arity::plain(&f.name)), p.span));
+    }
+    let Some(waits) = f.caller() else { return Ok(()) };
+    if let Some(p) = f.params.get(1).filter(|p| p.default.is_some()) {
+        return Err(CompileError::new("the server gives the `Caller<T>` after the state: it has no default", p.span));
+    }
+    let (reply, _) = f.call_reply(&module.name);
+    if reply != *waits {
+        return Err(CompileError::new(
+            format!("the caller of `{}` waits for `{waits}`: return a `{waits}`, `({waits}, {state})`, or only the new `{state}` and answer with `reply`; here it is `{}`", crate::arity::plain(&f.name), f.ret),
+            f.span,
+        ));
+    }
+    let same = |g: &&Function| g.span != f.span && g.handler.is_some() && !g.name.contains("@handler") && crate::arity::plain(&g.name) == crate::arity::plain(&f.name);
+    if module.functions.iter().filter(same).any(|g| crate::arity::overlap(crate::arity::given(f), crate::arity::given(g)).is_some()) {
+        return Err(CompileError::new(format!("`{}` is defined twice for those who call it: they do not give the `Caller<{waits}>`", crate::arity::plain(&f.name)), f.span));
+    }
+    Ok(())
+}
+
 fn check_server(module: &Module) -> Result<Option<Type>> {
     if !module.server && module.supervisor.is_none() {
         return Ok(None);
@@ -1021,12 +1049,13 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                 // Several definitions told apart by type: `call_reply` of the
                 // whole is the one of each.
                 let gives = f.call_reply(&module.name).1;
-                if let Some(g) = defs.iter().find(|g| g.call_reply(&module.name).1 != gives) {
+                if let Some(g) = defs.iter().find(|g| crate::ast::call_reply(&g.ret, f.caller(), &module.name).1 != gives) {
                     return Err(CompileError::new(
                         format!("either every definition of `{}` returns the new state too (`(Reply, {state})`), or none does", f.name),
                         g.span,
                     ));
                 }
+                check_caller(f, &defs, module, &state)?;
                 if *timeout <= 0 {
                     return shape("a `timeout` is a number of milliseconds above 0");
                 }
@@ -1424,7 +1453,7 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             let takes = sig.takes();
             let theirs: Vec<String> = sig.type_params[iparams.len() + 1..].to_vec();
             // Without a return type: the interface's.
-            let at = module.functions.iter().position(|f| crate::arity::plain(&f.name) == name && crate::arity::overlap(crate::arity::range(f), takes).is_some());
+            let at = module.functions.iter().position(|f| crate::arity::plain(&f.name) == name && crate::arity::overlap(crate::arity::given(f), takes).is_some());
             if let Some(k) = at.filter(|k| module.functions[*k].infer && !module.server) {
                 let own = module.functions[k].type_params[module.functions[k].type_params.len().saturating_sub(theirs.len())..].to_vec();
                 let ret = sig.ret.subst(&subst_of(&own, &theirs)).map_err(|m| CompileError::new(m, span))?;
@@ -1457,7 +1486,10 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                 let Some(w) = written else {
                     return Err(CompileError::new(format!("`{mine}` implements `{short}`, so it writes `{expected}`"), span));
                 };
-                let got: Vec<Type> = w.params.iter().map(|p| p.ty.clone()).collect();
+                let mut got: Vec<Type> = w.params.iter().map(|p| p.ty.clone()).collect();
+                if w.caller().is_some() {
+                    got.remove(1);
+                }
                 let fits = match (&w.handler, &handler) {
                     (Some(Handler::Call { .. }), Handler::Call { .. }) => w.call_reply(&module.name).0 == want_ret,
                     (Some(Handler::Cast), Handler::Cast) => w.ret == state,
@@ -2892,7 +2924,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
         let mut skip = None;
         if let (Some(crate::ast::Handler::Call { .. }), Some(state)) = (&f.handler, f.params.first()) {
             let (reply, gives) = f.call_reply(&module.name);
-            if !gives {
+            if gives == crate::ast::Gives::Reply {
                 if let Some(span) = assigns(&f.body, &state.name) {
                     let short = module.name.rsplit('.').next().unwrap_or(&module.name);
                     let st = &state.name;
@@ -3384,7 +3416,9 @@ thread_local! {
 /// type that takes exactly its type arguments, it may not: an
 /// `H<int>` holding an `Fn<int, int>` is not an `H<int | string>`, whose
 /// function takes strings. Every parameter may widen until a use says
-/// otherwise, again until nothing changes (types hold each other).
+/// otherwise, again until nothing changes (types hold each other). One that
+/// no field has says what the value is for, and it may not: a `Caller<int>`
+/// takes no string as its answer.
 fn widening(structs: &HashMap<String, (Vec<String>, Vec<Type>)>) -> HashMap<String, Vec<bool>> {
     let mut types: Vec<(String, Vec<String>, Vec<Type>)> = structs.iter().map(|(n, (ps, fs))| (n.clone(), ps.clone(), fs.clone())).collect();
     for (name, args) in crate::ast::recursive_names() {
@@ -3392,7 +3426,13 @@ fn widening(structs: &HashMap<String, (Vec<String>, Vec<Type>)>) -> HashMap<Stri
             types.push((rec_key(&name, args), params, vec![body]));
         }
     }
-    let mut out: HashMap<String, Vec<bool>> = types.iter().map(|(n, ps, _)| (n.clone(), vec![true; ps.len()])).collect();
+    let mut out: HashMap<String, Vec<bool>> = types
+        .iter()
+        .map(|(n, ps, fields)| {
+            let used = |p: &String| fields.iter().any(|f| f.subst(&|v: &str| (v == p).then_some(Type::Void)).map_or(true, |t| t != *f));
+            (n.clone(), ps.iter().map(used).collect())
+        })
+        .collect();
     loop {
         let mut changed = false;
         for (name, params, fields) in &types {
@@ -7112,8 +7152,14 @@ impl FnCtx<'_> {
         }
         let span = e.span;
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+        // The state, and the `Caller<T>` of a `call` that takes one.
+        let caller = |sig: &Sig| sig.params.get(1).filter(|_| matches!(sig.handler, Some(Handler::Call { .. }))).and_then(crate::ast::waits_for).cloned();
+        let hidden = |sig: &Sig| 1 + usize::from(caller(sig).is_some());
         let f = match iface {
-            Some(i) => pick(i, &f, &format!("{s}.{f}"), args.len() + 1, 1, s != self.module, span)?.unwrap_or(f),
+            Some(i) => match i.get(&f).and_then(|sig| sig.arities.iter().find(|(n, (least, most))| (*least..=*most).contains(&(args.len() + hidden(&i[n]))))) {
+                Some((name, _)) => name.clone(),
+                None => pick(i, &f, &format!("{s}.{f}"), args.len() + 1, 1, s != self.module, span)?.unwrap_or(f),
+            },
             None => f,
         };
         let sig = iface.and_then(|i| i.get(&f)).filter(|sig| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)));
@@ -7131,22 +7177,22 @@ impl FnCtx<'_> {
         if !sig.exported && s != self.module {
             return Err(CompileError::new(format!("`{f}` is not exported by server `{s}` (mark it `export`)"), span));
         }
-        let reply_of = |t: &Type| match (&sig.handler, t) {
-            (Some(Handler::Cast), _) => Type::Void,
-            (_, Type::Tuple(ts)) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == s) => ts[0].clone(),
-            (_, t) => t.clone(),
+        let hidden = hidden(&sig);
+        let reply_of = |t: &Type| match &sig.handler {
+            Some(Handler::Cast) => Type::Void,
+            _ => crate::ast::call_reply(t, caller(&sig).as_ref(), s).0,
         };
         let (ret, timeout) = match &sig.handler {
             Some(Handler::Call { timeout }) => (reply_of(&sig.ret), Some(*timeout)),
             _ => (Type::Void, None),
         };
         let client = Sig {
-            params: sig.params[1..].to_vec(),
+            params: sig.params[hidden..].to_vec(),
             ret: ret.clone(),
-            overloads: sig.overloads.iter().map(|(ps, r)| (ps[1..].to_vec(), reply_of(r))).collect(),
+            overloads: sig.overloads.iter().map(|(ps, r)| (ps[hidden..].to_vec(), reply_of(r))).collect(),
             handler: None,
-            names: sig.names.get(1..).unwrap_or_default().to_vec(),
-            defaults: sig.defaults.get(1..).unwrap_or_default().to_vec(),
+            names: sig.names.get(hidden..).unwrap_or_default().to_vec(),
+            defaults: sig.defaults.get(hidden..).unwrap_or_default().to_vec(),
             ..sig.clone()
         };
         let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;

@@ -130,6 +130,14 @@ pub fn separate(module: &mut Module) -> Result<()> {
     Ok(())
 }
 
+/// As [`range`], without the `Caller<T>` of a server's `call`, which those
+/// who call it do not give.
+pub fn given(f: &Function) -> (usize, usize) {
+    let (least, most) = range(f);
+    let hidden = usize::from(f.caller().is_some());
+    (least - hidden, most - hidden)
+}
+
 /// How many arguments a call gives: a server's state is not one of them.
 fn shown_count(f: &Function, n: usize) -> usize {
     n - usize::from(f.handler.is_some() && n > 0)

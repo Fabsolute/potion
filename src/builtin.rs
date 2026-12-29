@@ -16,6 +16,7 @@ use crate::ast::{Module, TypeDecl};
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
     ("Core/Field.potion", include_str!("../lib/Core/Field.potion")),
+    ("Core/Caller.potion", include_str!("../lib/Core/Caller.potion")),
     ("Core/Param.potion", include_str!("../lib/Core/Param.potion")),
     ("Core/Template.potion", include_str!("../lib/Core/Template.potion")),
     ("Core/Annotated.potion", include_str!("../lib/Core/Annotated.potion")),
@@ -25,6 +26,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Bytes.potion", include_str!("../lib/Bytes.potion")),
     ("Command.potion", include_str!("../lib/Command.potion")),
     ("Command/Done.potion", include_str!("../lib/Command/Done.potion")),
+    ("Command/Program.potion", include_str!("../lib/Command/Program.potion")),
     ("Duration.potion", include_str!("../lib/Duration.potion")),
     ("Application.potion", include_str!("../lib/Application.potion")),
     ("Env.potion", include_str!("../lib/Env.potion")),
@@ -70,6 +72,7 @@ pub const FILES: &[(&str, &str)] = &[
 /// (`ITERABLE`, `SQL_VALUE`, ...).
 pub const ANNOTATED: &str = "Core.Annotated";
 pub const FIELD: &str = "Core.Field";
+pub const CALLER: &str = "Core.Caller";
 pub const PARAM: &str = "Core.Param";
 pub const TEMPLATE: &str = "Core.Template";
 
