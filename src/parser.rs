@@ -115,7 +115,7 @@ pub fn const_name(name: &str) -> bool {
 }
 
 /// Core's native functions that work only after `@`.
-pub const ANNOTATION_FUNCTIONS: [&str; 4] = ["annotation", "deprecated", "validates", "embed"];
+pub const ANNOTATION_FUNCTIONS: [&str; 5] = ["annotation", "deprecated", "operator", "validates", "embed"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.

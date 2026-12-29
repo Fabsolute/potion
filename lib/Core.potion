@@ -147,6 +147,15 @@ module Core {
     @annotation<Fn<..., unknown>>
     export native function deprecated(message: string): void;
 
+    /// Makes a struct's function an operator: `+`, `-`, `*`, `/`, or `<=>`,
+    /// which gives `#less`, `#equal` or `#greater` for `<`, `<=`, `>`, `>=`.
+    /// One of its two parameters is the struct.
+    ///
+    ///     @operator("+")
+    ///     export function add(a: Vector, b: Vector): Vector -> Vector(a.x + b.x, a.y + b.y);
+    @annotation<Fn<..., unknown>>
+    export native function operator(sign: string): void;
+
     /// Gives a constant without a value the content of a file, read while
     /// compiling: the program needs the file no more. `path` starts at the
     /// folder of the `.potion` file, and the file is in the project. The

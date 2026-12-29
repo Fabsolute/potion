@@ -54,6 +54,8 @@ pub struct Sig {
     pub unique: bool,
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
+    /// `@operator("+")`: a struct's function that is an operator.
+    pub operator: Option<String>,
     /// On a struct's [`STRUCT`] entry: the fields that an annotation, as
     /// `@Json.name("...")`, gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
@@ -581,6 +583,10 @@ pub fn interface(module: &Module) -> Interface {
             iface: None,
             bounds: f.bounds.clone(),
             annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
+            operator: marked(module, &f.name, "operator").and_then(|a| match a.args.first().map(|x| &x.kind) {
+                Some(ExprKind::Str(t)) => Some(t.clone()),
+                _ => None,
+            }),
             deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
                 Some(ExprKind::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -613,6 +619,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operator: None,
             unique: false,
             json_keys: json_keys(module),
             json_rules: json_rules(module),
@@ -663,6 +670,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operator: None,
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -712,6 +720,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operator: None,
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -765,6 +774,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
+        operator: None,
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -843,6 +853,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operator: None,
             unique: false,
             json_keys: Vec::new(),
             json_rules: Vec::new(),
@@ -2414,6 +2425,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
+                operator: None,
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -6449,6 +6461,11 @@ impl FnCtx<'_> {
                 } else {
                     (self.expr(l, scopes)?, self.expr(r, scopes)?)
                 };
+                if let Some(t) = self.struct_operator(op, l, r, &lt, &rt, span, scopes)? {
+                    e.kind = std::mem::replace(&mut l.kind, ExprKind::Bool(false));
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
                 let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or) && !op.bitwise();
@@ -7069,6 +7086,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                operator: None,
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -7583,7 +7601,7 @@ impl FnCtx<'_> {
         if let Some(h) = &sig.handler {
             return Err(CompileError::new(format!("`{f}` is a {} of server `{s}`: it runs on a running server (`server<{s}>`), not on its state", handler_word(h)), span));
         }
-        if !matches!(sig.params.first(), Some(Type::Struct(n, _)) if n == s) {
+        if !sig.params.first().is_some_and(|p| p.members().iter().any(|m| matches!(m, Type::Struct(n, _) if n == s))) {
             return Err(CompileError::new(
                 format!("`value.{f}(...)` passes the value as the first argument, but the first parameter of `{s}.{f}` is not a `{s}`: call it as `{s}.{f}(...)`"),
                 span,
@@ -7818,6 +7836,86 @@ impl FnCtx<'_> {
         e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
         e.ty = Some(ret.clone());
         Ok(ret)
+    }
+
+    /// `a + b` where a side is a struct with a function `@operator("+")` that
+    /// takes both: its call, left in `l`. Both sides are checked already.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_operator(&self, op: BinOp, l: &mut Expr, r: &mut Expr, lt: &Type, rt: &Type, span: Span, scopes: &Scopes) -> Result<Option<Type>> {
+        let compares = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        let sign = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => op.to_string(),
+            _ if compares => "<=>".to_string(),
+            _ => return Ok(None),
+        };
+        let mut structs: Vec<&str> = Vec::new();
+        for t in [lt, rt] {
+            if let Type::Struct(s, _) = t {
+                if !structs.contains(&s.as_str()) {
+                    structs.push(s);
+                }
+            }
+        }
+        // The checked sides stand in as variables while the calls are checked.
+        let (a, b) = (fresh("left"), fresh("right"));
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(a.clone(), lt.clone()), (b.clone(), rt.clone())]));
+        let var = |n: &str, at: Span| Expr::new(ExprKind::Var(n.into()), at);
+        let mut fits: Vec<(bool, String, Expr, Type)> = Vec::new();
+        let mut takes = Vec::new();
+        for s in structs {
+            let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+            let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.as_deref() == Some(&sign) && sig.params.len() == 2).collect();
+            named.sort_by_key(|(n, _)| n.to_string());
+            for (f, sig) in named {
+                let args = vec![var(&a, l.span), var(&b, r.span)];
+                let kind = if s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.into(), f.clone(), args) };
+                let mut call = Expr::new(kind, span);
+                takes.push(format!("`{} {op} {}`", sig.params[0], sig.params[1]));
+                if let Ok(t) = self.expr(&mut call, &inner) {
+                    fits.push((sig.params[0] == *lt && sig.params[1] == *rt, format!("{s}.{f}"), call, t));
+                }
+            }
+        }
+        if fits.len() > 1 && fits.iter().any(|f| f.0) {
+            fits.retain(|f| f.0);
+        }
+        if fits.len() > 1 {
+            return Err(CompileError::new(format!("`{lt} {op} {rt}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
+        }
+        let Some((_, _, mut call, mut t)) = fits.pop() else {
+            if takes.is_empty() {
+                return Ok(None);
+            }
+            return Err(CompileError::new(format!("operator `{op}` cannot be applied to `{lt}` and `{rt}` (there is {})", takes.join(", ")), span));
+        };
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        for (name, side) in [(&a, &mut *l), (&b, &mut *r)] {
+            let mut value = Some(std::mem::replace(side, Expr::new(ExprKind::Bool(false), span)));
+            put(&mut call, name, &mut value);
+        }
+        if compares {
+            let (eq, atom) = match op {
+                BinOp::Lt => (BinOp::Eq, "less"),
+                BinOp::Gt => (BinOp::Eq, "greater"),
+                BinOp::Le => (BinOp::Ne, "greater"),
+                _ => (BinOp::Ne, "less"),
+            };
+            let atom = Expr { ty: Some(Type::AtomLit(atom.into())), ..Expr::new(ExprKind::Atom(atom.into()), span) };
+            call = Expr::new(ExprKind::Binary(eq, Box::new(call), Box::new(atom)), span);
+            t = Type::Bool;
+        }
+        call.ty = Some(t.clone());
+        *l = call;
+        Ok(Some(t))
     }
 
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
