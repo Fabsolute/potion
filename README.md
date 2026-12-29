@@ -173,7 +173,7 @@ repository that they were last tested with.
 | [examples/Renderable.potion](examples/Renderable.potion) | `Html.Renderable`: structs with a `render`, written in `html"..."` as they are (`${Euro(450)}`), in lists and as one case of several |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
-| [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
+| [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, a folder of its own with `Folder`, listing a folder, `FileError` values |
 | [examples/Commands.potion](examples/Commands.potion) | `Command.run`: other programs, their exit status and output, `input`, `dir`, `env`, `timeout`, `CommandError` values |
 | [examples/Logging.potion](examples/Logging.potion) | `Log`: `info`, `warning`, `error` and `debug` lines with fields, `Log.context` for all lines of a process |
 | [examples/MarkdownPages.potion](examples/MarkdownPages.potion) | `Markdown.to_html`: a user's Markdown in a page, with lists, a table and code; HTML and unsafe links in it do nothing |

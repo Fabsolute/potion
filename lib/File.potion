@@ -58,7 +58,12 @@ module File {
         return done(file.write_file(path, String.to_bytes(text), [#append]));
     }
 
-    /// Deletes a file (not a folder: `#is_directory`).
+    /// Adds the bytes at the end of the file, which is made if it is missing.
+    export function append_bytes(path: string, data: bytes): Result<void, FileError> {
+        return done(file.write_file(path, data, [#append]));
+    }
+
+    /// Deletes a file (not a folder: `#is_directory`; see `Folder.delete`).
     export function delete(path: string): Result<void, FileError> {
         if (filelib.is_dir(path)) {
             return Error(#is_directory);
@@ -113,7 +118,9 @@ module File {
     function done(Ok()) -> Ok();
     function done(Error(reason)) -> Error(error_of(reason));
 
-    function error_of(reason: atom): FileError;
+    /// The `FileError` of a reason that a function of Erlang's `file` gives:
+    /// `#enoent` is `#not_found`.
+    export function error_of(reason: atom): FileError;
     function error_of(#enoent) -> #not_found;
     function error_of(#eacces | #eperm) -> #no_access;
     function error_of(#eexist) -> #exists;

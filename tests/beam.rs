@@ -16118,6 +16118,38 @@ fn file_and_path() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     let root = format!("lists:all(fun(X) -> X end, 'Potion.C':all(<<\"{}\">>))", dir2.join("root").display());
     assert_erlang(&dir2, &[&root, "lists:all(fun(X) -> X end, 'Potion.C':paths())"]);
+    // `Folder` and `Process.self`, also in a lambda.
+    let folders = r#"module D {
+        export function all(): list<bool> {
+            const Ok(one) = Folder.temporary() else {
+                return [false];
+            };
+            const Ok(two) = Folder.temporary() else {
+                return [false];
+            };
+            const p = Path.join(one, "a");
+            const first = File.append_bytes(p, bytes[1]);
+            const second = File.append_bytes(p, bytes[0xff]);
+            const read = File.read_bytes(p);
+            const file = Folder.delete(p);
+            const inner = File.make_dir(Path.join(one, "x/y"));
+            const me = () -> Process.self();
+            return [one != two, File.list(two) == Ok([]), first == Ok(), second == Ok(), read == Ok(bytes[1, 0xff]),
+                file == Error(#not_directory), inner == Ok(), Folder.delete(one) == Ok(), !File.exists(one),
+                Folder.delete(one) == Error(#not_found), Folder.delete(two) == Ok(),
+                Process.pid(Process.self()) == Ok(me())];
+        }
+        export function made(): string -> Folder.temporary() ?? "";
+    }"#;
+    let dir4 = out_dir("files_folders");
+    build_bodies(&[("D.potion", folders)], &potion::Options::default(), &dir4);
+    assert_erlang(
+        &dir4,
+        &[
+            "lists:usort('Potion.D':all()) =:= [true]",
+            "begin P = 'Potion.D':made(), {ok, I} = file:read_file_info(P), ok = file:del_dir(P), element(8, I) band 8#777 =:= 8#700 end",
+        ],
+    );
     // A program's own `File` replaces the lib's.
     let own = "module File { export function read(path: string): string { return \"mine ${path}\"; } }";
     let user = "module U { export function demo(): (string, string) { return (File.read(\"x\"), Path.name(\"a/b.txt\")); } }";

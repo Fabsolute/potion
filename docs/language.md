@@ -5061,12 +5061,13 @@ module LibTour {
 | `Decimal` | exact decimal numbers: `Decimal.of("19.90")`, `Decimal.of(20)`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `append_bytes(path, data)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `Folder` | `temporary()`: `Result<string, FileError>`, a new folder of the program's own; `delete(path)`: `Result<void, FileError>`, with everything in it (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
-| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
+| `Process` | `self()`: `pid<unknown>`, the process that runs this, in any function; `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
@@ -5174,11 +5175,15 @@ module Notes {
   UTF-8), `#is_directory`, `#not_directory`, `#no_space`, or `(#other,
   reason)` with Erlang's reason (`"eloop"`).
 - `write` and `write_bytes` replace the whole file and make no missing
-  folders; `append` adds at the end and makes a missing file. `make_dir`
+  folders; `append` and `append_bytes` add at the end and make a missing file. `make_dir`
   makes the folders above too, and is `Ok()` when the folder is there
   already (`#exists` when a file is). `delete` deletes files only
-  (`#is_directory` for a folder); there is no recursive delete. `copy`
+  (`#is_directory` for a folder), `Folder.delete` a folder with everything
+  in it. `copy`
   replaces `to`; `rename` moves files and folders.
+- `Folder.temporary()` makes a new empty folder in `TMPDIR` or `/tmp` that
+  only the program's own user can open. It stays until it is deleted:
+  `defer Folder.delete(folder);`.
 - `exists` is true for files and folders, `is_directory` for folders. `list` gives the names in a
   folder (not their paths), sorted.
 - File names may have any letters and spaces: they are UTF-8 strings,

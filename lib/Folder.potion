@@ -1,0 +1,38 @@
+extern module file {
+    unchecked function make_dir(path: string): Result<void, atom>;
+    unchecked function change_mode(path: string, mode: int): Result<void, atom>;
+    unchecked function del_dir_r(path: string): Result<void, atom>;
+}
+extern module rand {
+    unchecked function bytes as random(n: int): bytes;
+}
+
+/// Whole folders. `File` makes one (`File.make_dir`) and lists what is in it
+/// (`File.list`). Nothing here can be used in pure functions.
+module Folder {
+    /// Makes a new empty folder for files that are needed for a while, and
+    /// gives its path. Only the program's own user can open it. It is in the
+    /// folder that `TMPDIR` names, or in `/tmp`, and stays until it is
+    /// deleted: `defer Folder.delete(path);`.
+    export function temporary(): Result<string, FileError> {
+        const path = Path.join(Env.get("TMPDIR") ?? "/tmp", "potion-${Bytes.to_hex(rand.random(16))}");
+        // (Fails if there is one of that name, so it is always a new one.)
+        done(file.make_dir(path))?;
+        // `rwx------`
+        done(file.change_mode(path, 448))?;
+        return Ok(path);
+    }
+
+    /// Deletes a folder and everything in it. A file is `#not_directory`; a
+    /// link in the folder is deleted, not what it points to.
+    export function delete(path: string): Result<void, FileError> {
+        if (File.exists(path) && !File.is_directory(path)) {
+            return Error(#not_directory);
+        }
+        return done(file.del_dir_r(path));
+    }
+
+    function done(result: Result<void, atom>): Result<void, FileError>;
+    function done(Ok()) -> Ok();
+    function done(Error(reason)) -> Error(File.error_of(reason));
+}

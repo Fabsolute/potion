@@ -3,11 +3,17 @@ extern module "Potion.monitor@" as Monitor {
 }
 extern module erlang {
     unchecked function is_pid(value: unknown): bool;
+    unchecked function self as own(): pid<unknown>;
     unchecked function element as as_pid(n: int, made: (unknown,)): pid<unknown>;
 }
 
 /// Processes of the BEAM.
 module Process {
+    /// The process that runs this, for a function that hands it on or
+    /// watches it. `self()` is for a function that takes messages, and knows
+    /// which (`receives T`); this one works in any function, and in a lambda.
+    export function self(): pid<unknown> -> erlang.own();
+
     /// The pid of the process that runs `server` now, or `#none` when none
     /// does. A supervisor's server (`App.Cache`) and one of a key
     /// (`App.Cart(42)`) are known by a name, which stays when they start
