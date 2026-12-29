@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::disk::same;
 use crate::ast::{ExternFunction, ExternModule, ExternStruct, Module};
 use crate::error::{CompileError, Span};
 use crate::typecheck::{add_function, External, Interface, Interfaces, Sig};
@@ -71,10 +72,6 @@ pub struct Shared {
     pub collisions: Vec<Collision>,
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
-}
-
 fn exported_only(module: &Module) -> Vec<ExternModule> {
     module
         .externs
@@ -97,7 +94,7 @@ pub fn project_roots(files: &[&Path], search: &[PathBuf]) -> Vec<PathBuf> {
         .filter(|f| f.is_file())
         .map(|f| f.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new(".")).to_path_buf());
     for dir in dirs.chain(search.iter().cloned()) {
-        if !roots.iter().any(|r| same_path(r, &dir)) {
+        if !roots.iter().any(|r| same(r, &dir)) {
             roots.push(dir);
         }
     }
@@ -206,13 +203,13 @@ impl ExternIndex {
     /// This index with `path`'s declarations taken from `module` instead of disk.
     pub fn with_file(&self, path: &Path, module: &Module) -> ExternIndex {
         let mut out = self.clone();
-        out.files.retain(|(p, _)| !same_path(p, path));
-        out.skipped.retain(|(p, _)| !same_path(p, path));
-        out.structs.retain(|(_, p)| !same_path(p, path));
+        out.files.retain(|(p, _)| !same(p, path));
+        out.skipped.retain(|(p, _)| !same(p, path));
+        out.structs.retain(|(_, p)| !same(p, path));
         out.structs.extend(module.externs.iter().filter_map(|e| e.structure.clone()).map(|st| (st, path.to_path_buf())));
         out.files.push((path.to_path_buf(), exported_only(module)));
         if out.by_content {
-            out.modules.retain(|(_, p)| !same_path(p, path));
+            out.modules.retain(|(_, p)| !same(p, path));
             if !module.is_extern_only() {
                 out.modules.push((module.name.clone(), path.to_path_buf()));
             }
@@ -302,7 +299,7 @@ impl ExternIndex {
 /// Where `st` (declared in `path`) clashes with a struct of `known`: the
 /// same name, or the same Elixir struct under another name.
 pub fn struct_collision(known: &HashMap<String, (ExternStruct, PathBuf)>, st: &ExternStruct, path: &Path) -> Option<Collision> {
-    let same = |o: &ExternStruct, p: &Path| o.span == st.span && same_path(p, path);
+    let same = |o: &ExternStruct, p: &Path| o.span == st.span && same(p, path);
     let message = if let Some((o, p)) = known.get(&st.name).filter(|(o, p)| !same(o, p)) {
         (format!("extern struct `{}` is declared twice: here and in {}:{}:{} (declare it once, with `export struct`, to use it in several files)", st.name, p.display(), o.span.line, o.span.col), p)
     } else if let Some((o, p)) = known.values().find(|(o, p)| o.tag == st.tag && !same(o, p)) {
@@ -380,11 +377,11 @@ impl Shared {
     /// `module`): one of its own declarations, or a shared module it uses.
     pub fn collision_for(&self, path: &Path, module: &Module, used: &[String]) -> Option<CompileError> {
         self.collisions.iter().find_map(|c| {
-            if same_path(&c.path, path) {
+            if same(&c.path, path) {
                 return Some(CompileError::new(c.message.clone(), c.span));
             }
             let name = c.module.as_str();
-            if same_path(&c.other, path) || used.iter().any(|u| u == name) {
+            if same(&c.other, path) || used.iter().any(|u| u == name) {
                 let span = module.externs.iter().find(|e| e.name == name).map(|e| e.span).unwrap_or(module.span);
                 return Some(CompileError::new(format!("{} ({})", c.message, c.path.display()), span));
             }
