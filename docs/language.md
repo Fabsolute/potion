@@ -1189,9 +1189,9 @@ module Mail {
   maps, `Option`, `@Json.name`, and the checks (`@Json.min(0)`, a program's
   own too). Text that does not fit is a compile error that says where:
   `plans.json: [1].price: expected float, found string`. The compiler runs
-  the lib's `Json.decode` in Erlang for it, once for a build, with 5 seconds
-  and 512 MB of memory for each constant. A check that uses the constant
-  itself is an error.
+  the lib's `Json.decode` in Erlang for it, once for a build, with 1 second
+  (`compile_timeout`, [projects.md](projects.md)) and 512 MB of memory for
+  each constant. A check that uses the constant itself is an error.
 - The path is a plain text, starts at the folder of the `.potion` file, and
   stays in the project (the folder with `potion.toml`; without one, the
   file's own folder). A missing file is a compile error. So is a folder:
@@ -2953,8 +2953,9 @@ struct Meeting(@Slots.from(9) @Slots.to(17) hour: int);
   code may call. One made of a single expression with operators and `match`
   is computed by the compiler itself; for others it starts Erlang, once for a
   build.
-- It has 5 seconds and 512 MB of memory for each use. Taking more, or
-  raising an error, is a compile error at the annotation. A function of
+- It has 1 second and 512 MB of memory for each use. `compile_timeout = 5_000`
+  under `[build]` in `potion.toml` gives it 5 seconds. Taking more, or raising
+  an error, is a compile error at the annotation. A function of
   `extern rust` runs as its Potion body, and without one it cannot be called
   here.
 

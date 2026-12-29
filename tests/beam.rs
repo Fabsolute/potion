@@ -14222,7 +14222,7 @@ module Main {
         ("low.json\") const A: list<Shop.Plan>;", "low.json: [0].price: too cheap"),
         // A check that uses the constant it is for, and one without an end.
         ("rows.json\") const A: list<Row>; const LEAST = A; @annotation<Field> export pure function ok(): Json.Check<int> -> (n -> [r in A -> r.n] == [n], \"no\");", "the code that reads it uses `A` itself"),
-        ("rows.json\") const A: list<Row>; @annotation<Field> export pure function ok(): Json.Check<int> -> (n -> on(n), \"no\"); pure function on(n: int): bool -> on(n + 1);", "rows.json: reading it takes longer than 5 seconds"),
+        ("rows.json\") const A: list<Row>; @annotation<Field> export pure function ok(): Json.Check<int> -> (n -> on(n), \"no\"); pure function on(n: int): bool -> on(n + 1);", "rows.json: reading it takes longer than 1 second (potion.toml can allow more: `compile_timeout`"),
     ] {
         write("src/E.potion", format!("struct Row(@E.ok() n: int);\nmodule E {{ @embed(\"{text} export function f(): int -> 1; }}").replace(if text.contains("Row") { "\0" } else { "struct Row(@E.ok() n: int);" }, "").as_bytes());
         let said = potion(&["check", "src/E.potion"]);
@@ -14379,7 +14379,7 @@ fn validated_annotation_errors_in() {
         ("struct S(@Q.from(5) @Q.to(2) a: int);", "5 is after 2, 9"),
         ("struct S(@Q.to(2, 4) @Q.from(1) @Q.from(5) a: int);", "5 is after 2, 4"),
         ("struct S(@Q.from(0) @Q.to(m: 1, n: 2) a: int);", "zero"),
-        ("struct S(@Q.from(51) @Q.to(60) a: int);", "`order` of `Q`, which validates `@Q.to`, takes longer than 5 seconds"),
+        ("struct S(@Q.from(51) @Q.to(60) a: int);", "`order` of `Q`, which validates `@Q.to`, takes longer than 1 second (potion.toml can allow more: `compile_timeout`"),
         ("struct S(@Q.from(\"5\") @Q.to(2) a: int);", "type mismatch: expected `int`, found `string`"),
         ("struct S(@Q.to(1) @Q.to(2) a: int);", "`@Q.to` is on field `a` twice, and it goes there once"),
         ("struct S(a: int) { @Q.once @Q.once export function f(s: S): int -> 1; }", "`@Q.once` is on function `f` twice"),
@@ -14397,6 +14397,20 @@ fn validated_annotation_errors_in() {
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{s}\n  wanted: {expected}\n  got: {message}");
     }
+    // How long they may take is potion.toml's `compile_timeout`.
+    let slow = "struct S(@Q.by(20_000_000) a: int);
+        module Q {
+            @annotation<Field> export function by(n: int): int -> n;
+            @validates(by) pure function sum(n: int): Result<void, string> {
+                let all = 0;
+                for (const i in 1..n) { all += i * i % 7; }
+                return all > 0 ? Ok() : Error(\"none\");
+            }
+        }";
+    let given = |ms| potion::Options { compile_timeout: Some(ms), ..Default::default() };
+    let message = compile_error(&[("Q.potion", slow)], &given(1));
+    assert!(message.contains("takes longer than 1 ms (potion.toml"), "{message}");
+    potion::compile_sources_with(vec![("Q.potion".into(), slow.to_string())], &[], &given(60_000)).map_err(|e| e.error.message).unwrap();
     // On the declarations.
     let from = "@annotation<Field> export function from(n: int): string -> \"\";";
     let errors = [
