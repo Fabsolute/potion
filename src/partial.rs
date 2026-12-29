@@ -48,7 +48,7 @@ pub fn main_file(path: &Path) -> PathBuf {
 pub fn same_group(a: &Path, b: &Path) -> bool {
     let dir = |p: &Path| {
         let d = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        d.canonicalize().unwrap_or_else(|_| d.to_path_buf())
+        crate::disk::real(d).map_or_else(|| d.to_path_buf(), |d| d.to_path_buf())
     };
     main_stem(a) == main_stem(b) && dir(a) == dir(b)
 }
