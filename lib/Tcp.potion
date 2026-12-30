@@ -1,6 +1,6 @@
 extern module gen_tcp {
-    unchecked function connect(host: list<int>, port: int, options: [#inet, #inet6, #binary, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool], timeout: int): Result<unknown, atom>;
-    unchecked function listen(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, reuseaddr: bool, backlog: int, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool]): Result<unknown, atom>;
+    unchecked function connect(host: list<int>, port: int, options: [#inet, #inet6, #binary, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool], timeout: int): Result<tagged<#port, #tcp>, atom>;
+    unchecked function listen(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, reuseaddr: bool, backlog: int, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool]): Result<tagged<#port, #tcp>, atom>;
 }
 
 /// TCP connections: `Tcp.connect` opens one to a server, `Tcp.Server` and

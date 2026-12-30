@@ -1,6 +1,6 @@
 extern module gen_tcp {
-    unchecked function connect(address: (#local, string), port: int, options: [#local, #binary, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool], timeout: int): Result<unknown, atom>;
-    unchecked function listen(port: int, options: [#local, #binary, ifaddr: (#local, string), backlog: int, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool]): Result<unknown, atom>;
+    unchecked function connect(address: (#local, string), port: int, options: [#local, #binary, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool], timeout: int): Result<tagged<#port, #tcp>, atom>;
+    unchecked function listen(port: int, options: [#local, #binary, ifaddr: (#local, string), backlog: int, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool]): Result<tagged<#port, #tcp>, atom>;
 }
 
 /// Connections between programs of one computer, over a socket file (Unix

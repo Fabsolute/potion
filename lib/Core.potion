@@ -22,12 +22,20 @@ module Core {
     export native type void;
 
     /// Atoms: `#ok`, `#"two words"`.
-    ///
-    /// `atom<#table>` is an atom tagged with what made it, as `ref<#timer>`
-    /// is a reference: `type Table = atom<#table>;`. The tag is only known
-    /// to the compiler. A tagged atom is an `atom` too, but an `atom`, or
-    /// one of another tag, is not a `Table`.
     export native type atom;
+
+    /// A value that only names something, tagged with what made it. `Kind`
+    /// is what it is at run time, `#atom`, `#port` or `#ref`; the tag `T` is
+    /// only known to the compiler: `type Handle = tagged<#port, #tcp>;`.
+    ///
+    /// Only a function that is `unchecked` can give one, and one of another
+    /// tag does not go in its place. `tagged<#port>` is any port, with any
+    /// tag or none.
+    export native type tagged<Kind, T>;
+
+    /// An atom tagged with what made it: `type Table = atom<#table>;`. It is
+    /// an `atom` too, but an `atom`, or one of another tag, is not a `Table`.
+    export type atom<T> = tagged<#atom, T>;
 
     /// UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
     export native type string;
@@ -169,10 +177,12 @@ module Core {
     export native function self<T>(): pid<T> receives T;
 
     /// An Erlang reference, tagged with what made it: `ref<#monitor>` from
-    /// `monitor`, `ref<#timer>` from `send_after`. The tag is only known to
-    /// the compiler: at run time a ref is just a reference, so two refs of
-    /// other tags cannot be members of one union.
-    export native type ref<T>;
+    /// `monitor`, `ref<#timer>` from `send_after`. At run time a ref is just
+    /// a reference, so two refs of other tags cannot be members of one union.
+    export type ref<T> = tagged<#ref, T>;
+
+    /// Any Erlang reference, whatever made it.
+    export type ref = tagged<#ref>;
 
     /// A regular expression: `r"\d+"`, with flags after it (`r"^hi"i`), or
     /// `Regex.parse(text)`. Used with the functions of `Regex`.

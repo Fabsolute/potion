@@ -347,6 +347,12 @@ fn type_value(t: &Type, span: Span) -> Result<Expr> {
         Type::Tuple(ts) => list("tuple", ts),
         Type::Fn(ps, r) => Ok(with("Fn", all(ps)?.into_iter().chain([type_value(r, span)?]).collect())),
         Type::Struct(n, ts) | Type::Interface(n, ts) | Type::Rec(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
+        // `(#ref, (#atom, #timer))`, as `ref<#timer>` is written.
+        Type::Native(..) if t.tagged_parts().is_some() => match t.tagged_parts() {
+            Some((k, Some(tag))) => one(k.name, tag),
+            Some((k, None)) => Ok(with(k.name, Vec::new())),
+            None => unreachable!(),
+        },
         Type::Native(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
         Type::Union(ms) => {
             let tagged = |tag: &str| {

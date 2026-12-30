@@ -466,7 +466,7 @@ const ATTRIBUTE_NAME: &str = "`${...}` cannot be an attribute or its name: write
 pub fn writable(t: &Type, place: &Place, span: Span) -> Result<()> {
     let none = Type::AtomLit("none".into());
     let content = |m: &Type| *m == html_type() || matches!(m, Type::List(e) if e.members().iter().all(|m| *m == html_type() || *m == none) || **e == Type::Void);
-    let scalar = |m: &Type| matches!(m, Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_)) || matches!(m, Type::Native(n, _) if n == "atom");
+    let scalar = |m: &Type| matches!(m, Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_)) || m.is_kind("atom");
     let members = t.members();
     let Some(bad) = members.iter().find(|m| !scalar(m) && !(*place == Place::Text && content(m))) else { return Ok(()) };
     let option = members.contains(&none) && matches!(bad, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));

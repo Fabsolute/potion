@@ -1,14 +1,14 @@
 namespace Udp;
 
 extern module gen_udp {
-    unchecked function send(socket: unknown, host: list<int>, port: int, data: bytes): Result<void, atom>;
-    unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<(IpAddress, int, bytes), atom>;
-    unchecked function close(socket: unknown): void;
+    unchecked function send(socket: tagged<#port, #udp>, host: list<int>, port: int, data: bytes): Result<void, atom>;
+    unchecked function recv(socket: tagged<#port, #udp>, size: int, timeout: int | #infinity): Result<(IpAddress, int, bytes), atom>;
+    unchecked function close(socket: tagged<#port, #udp>): void;
 }
 
 /// An open UDP socket, from `Udp.open`. `handle` is Erlang's socket, for its
 /// `inet`.
-struct Socket(handle: unknown) {
+struct Socket(handle: tagged<#port, #udp>) {
     /// Sends one packet to `port` of `host`, a name or an address. `Ok()`
     /// does not say that it arrives. A packet has 65,507 bytes at most.
     export function send(s: Socket, host: string, port: int, data: bytes): Result<void, SocketError> {

@@ -553,7 +553,8 @@ module Shapes {
 
 `atom<#table>` is an atom tagged with what made it, for libraries that hand
 out names: only what `ets.new` gave goes to `ets.insert`. `ref<#timer>` is the
-same for [references](#timers-and-refs).
+same for [references](#timers-and-refs), and `tagged<#port, #tcp>` for
+[any handle](#tagged-types).
 
 ```potion
 extern module ets {
@@ -583,6 +584,42 @@ module Prices {
 - Messages show a tagged type by the `type` name it was written with:
   ``expected `Table`, found `node` ``, and `Prices.Table` in another module.
 - They are not usable in pure functions yet.
+
+### Tagged types
+
+`atom<T>` and `ref<T>` are ordinary types of lib/Core.potion, made from one
+built-in type, `tagged<Kind, T>`:
+
+```potion skip
+export type atom<T> = tagged<#atom, T>;
+export type ref<T> = tagged<#ref, T>;
+```
+
+`Kind` is what the value is at run time: `#atom`, `#port` or `#ref`. The tag
+`T` is only known to the compiler. A program gives a handle of Erlang's its own
+type the same way:
+
+```potion
+extern module gen_tcp {
+    unchecked function listen(port: int, options: list<atom>): Result<tagged<#port, #tcp>, atom>;
+    unchecked function close(socket: tagged<#port, #tcp>): void;
+}
+
+struct Listener(handle: Handle) { // Listener("hello") does not compile
+    type Handle = tagged<#port, #tcp>;
+
+    export function close(l: Listener) {
+        gen_tcp.close(l.handle);
+    }
+}
+```
+
+- The rules are those of tagged atoms: a value of one tag does not go where
+  another is taken, and only an `unchecked` extern function gives one.
+- Without a tag, `tagged<#port>` is any port and `ref` (`tagged<#ref>`) any
+  reference. `ref<#timer>` goes where a `ref` is taken, not the other way
+  round. An extern function that gives one needs no `unchecked`: that the
+  value is a port or a reference is checked when the program runs.
 
 ## `unknown`
 
@@ -2243,7 +2280,8 @@ module Remind {
   to the compiler: `demonitor(timer)` does not compile. At run time a ref is
   just a reference, so `ref<#monitor> | ref<#timer>` is not a valid union,
   and an extern function that returns a `ref<T>` must be declared
-  `unchecked function`, as for `pid<T>`.
+  `unchecked function`, as for `pid<T>`. `ref` alone is
+  [any reference](#tagged-types).
 
 ```potion
 module Nap {

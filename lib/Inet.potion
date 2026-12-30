@@ -1,8 +1,8 @@
 extern module inet {
     unchecked function parse_strict_address(text: list<int>): Result<IpAddress, atom>;
     unchecked function ntoa(address: IpAddress): list<int>;
-    unchecked function port as port_of(socket: unknown): Result<unknown, atom>;
-    unchecked function setopts(socket: unknown, options: list<unknown>): Result<void, atom>;
+    unchecked function port as port_of(socket: tagged<#port>): Result<unknown, atom>;
+    unchecked function setopts(socket: tagged<#port>, options: list<unknown>): Result<void, atom>;
 }
 
 /// Internet addresses, and what the sockets of `Tcp`, `Unix` and `Udp` have
@@ -34,7 +34,7 @@ module Inet {
 
     /// The port of this computer that a socket has (its `handle`): `#none`
     /// when it is closed, and for a socket file.
-    export function port(handle: unknown): Option<int> {
+    export function port(handle: tagged<#port>): Option<int> {
         return match (inet.port_of(handle)) {
             Ok((n: int)) -> Ok(n),
             _ -> #none,
@@ -43,7 +43,7 @@ module Inet {
 
     /// Changes options of an open socket (its `handle`), those of Erlang's
     /// `inet:setopts`: `Inet.set_options(socket.handle, [keepalive: true])`.
-    export function set_options(handle: unknown, options: list<unknown>): Result<void, SocketError> {
+    export function set_options(handle: tagged<#port>, options: list<unknown>): Result<void, SocketError> {
         return match (inet.setopts(handle, options)) {
             Ok() -> Ok(),
             Error(reason) -> Error(Tcp.error_of(reason)),
