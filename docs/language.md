@@ -93,7 +93,8 @@ module Greet {
   (`#weekday | #weekend`).
 - Any other type is an error: a union such as `int | #none` or
   `Option<T>` (take it apart with `match` or `??` first),
-  a struct (nothing is called by itself: write `${order.to_string()}`),
+  a struct (write `${order.to_string()}`), unless it has an [implicit
+  cast](#casts-of-structs) to `string`,
   lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
   and type parameters.
 - A lone `$` is an ordinary character (`"$5"`), and `\${` writes `${`.
@@ -3401,7 +3402,7 @@ From lowest to highest precedence:
 | `<< >>` | shifts |
 | `+ -` | numbers |
 | `* / %` | `int / int` and `int64 / int64` are integer division (`div`); `float / float` is float division; `%` needs two integers of the same type |
-| unary `-`, `!`, `~`, casts | `~` flips the bits of an integer |
+| unary `-`, `!`, `~`, casts | `~` flips the bits of an integer; `(float) n` for numbers, and [structs that say how](#casts-of-structs) |
 | `m[key]`, `m.key`, calls | postfix, tightest |
 
 `...` is not an operator: it only appears inside list and map literals and
@@ -3448,7 +3449,8 @@ module Motion {
   function by its name.
 - `commutative: true` says that `b * a` is `a * b`, so one function does
   both. `add`, `multiply`, `bit_and`, `bit_or` and `bit_xor` take it. For
-  `100 - price`, write a function with the `int` first.
+  `100 - price`, write a function with the `int` first, or give the struct an
+  [implicit cast](#casts-of-structs) from `int`.
 - `compare` gives an `Ordering`, `#less`, `#equal` or `#greater`, and works
   both ways by itself: `10 < price` asks how `price` stands to 10.
 - The left side is computed first, always.
@@ -3460,6 +3462,63 @@ module Motion {
 - In the lib, [`Decimal`](#decimal-numbers) has them, `DateTime` has
   `t + duration`, `t - duration` and the comparisons, and `Date` the
   comparisons.
+
+### Casts of structs
+
+```potion
+struct Celsius(degrees: float) {
+    @Operator.cast
+    export function of(degrees: float): Celsius -> Celsius(degrees);
+
+    @Operator.cast
+    export function to_fahrenheit(c: Celsius): Fahrenheit -> Fahrenheit(c.degrees * 1.8 + 32.0);
+}
+
+struct Fahrenheit(degrees: float);
+
+struct Tag(name: string) {
+    @Operator.cast(implicit: true)
+    export function of(name: string): Tag -> Tag(name);
+
+    @Operator.cast(implicit: true)
+    export function to_string(t: Tag): string -> "#${t.name}";
+}
+
+module Labels {
+    export function boiling(): Fahrenheit -> (Fahrenheit) (Celsius) 100.0;
+
+    export function tags(): list<Tag> -> ["tea", "hot"];           // Tag.of of each
+
+    export function show(t: Tag): string -> "tagged ${t}";         // "tagged #tea"
+}
+```
+
+- `@Operator.cast` goes on an `export`ed function of a struct with one
+  parameter. It takes the struct and gives another type, or takes another
+  type and gives the struct: `(T) x` calls the one that takes the `x` and
+  gives a `T`. Between two structs, either may have it. When two fit equally
+  well, the cast is an error: call the function by its name.
+- A cast gives a `T`, never an `Option` or a `Result`: a function that gives
+  one of those cannot be a cast, and is called by its name
+  (`Decimal.parse(text)`). A cast may raise, as `(int64) n` does.
+- `(Decimal) -5` is an error, as `(LIMIT) - 5` subtracts: write
+  `(Decimal) (-5)`. What follows is a name, a number, a string or a
+  parenthesis. `T` is `string`, a number type, `bool` or a name:
+  `(Shop.Money) x`, `(Box<int>) x`, or a `type` of the module.
+- With `implicit: true` the cast also happens by itself where a `T` is
+  expected and an `x` is given: an argument, a `return`, a variable or a
+  field with a type, an entry of a list, tuple or map literal, a side of an
+  [operator](#operators-of-structs). `"${tag}"` uses an implicit cast to
+  `string`, and so does [`html"..."`](html.md).
+- What fits as it is comes first: of two definitions
+  `show(d: Decimal)` and `show(s: string)`, a `Decimal` goes to the first.
+- Only one cast happens by itself, not one after another. A `list<string>`
+  that is there already does not become a `list<Tag>`, a union does not
+  convert, and `==` converts nothing.
+- A function with type parameters, or an `inline` one, may be a cast, not an
+  implicit one.
+- Use `implicit` for what loses nothing and cannot fail. In the lib,
+  [`Decimal`](#decimal-numbers) has casts.
 
 ### Numbers that are either: `number`
 
@@ -3743,7 +3802,8 @@ Example: [examples/Bits.potion](../examples/Bits.potion).
   arithmetic gives an `int`.
 - Casts: `(int) x` and `(int64) x` truncate a float toward zero, like
   Erlang's `trunc` (`(int) -2.7` is `-2`); `(float) n` converts to `float`.
-  A cast binds like unary `-`: `(int) x * 2` is `((int) x) * 2`.
+  A cast binds like unary `-`: `(int) x * 2` is `((int) x) * 2`. Structs
+  can have [casts of their own](#casts-of-structs).
 
 ```potion
 module Conversions {
@@ -5181,7 +5241,7 @@ module LibTour {
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
-| `Decimal` | exact decimal numbers: `Decimal.of("19.90")`, `Decimal.of(20)`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.remainder(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
+| `Decimal` | exact decimal numbers: `(Decimal) "19.90"` or `Decimal.of("19.90")`, `(Decimal) 0.5`; `(float) price`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.remainder(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `append_bytes(path, data)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>`; `lines(path)`: `Result<stream<string>, FileError>`, `chunks(path, size)`: `Result<stream<bytes>, FileError>`, `write_lines(path, lines)`, `write_chunks(path, parts)`: `Result<void, FileError>` (see [files](#files-and-paths)) |
@@ -5189,7 +5249,7 @@ module LibTour {
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
-| `Operator` | annotations that make a struct's function an operator: `@Operator.add`, `@Operator.multiply(commutative: true)`, `@Operator.compare`, ... (see [operators of structs](#operators-of-structs)); `compare` functions give an `Ordering`, `#less \| #equal \| #greater` |
+| `Operator` | annotations that make a struct's function an operator: `@Operator.add`, `@Operator.multiply(commutative: true)`, `@Operator.compare`, ... (see [operators of structs](#operators-of-structs)), or a cast: `@Operator.cast(implicit: true)` (see [casts of structs](#casts-of-structs)); `compare` functions give an `Ordering`, `#less \| #equal \| #greater` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
 | `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
@@ -5420,7 +5480,7 @@ struct Item(name: string, price: Decimal, quantity: int);
 module Till {
     export function total(items: list<Item>): string {
         const net = Decimal.sum([i in items -> i.price * i.quantity]);
-        const tax = net * Decimal.of("0.25");
+        const tax = net * (Decimal) "0.25";
         return (net + tax).format(2);                  // "24.88" for one of 19.90
     }
 
@@ -5434,16 +5494,21 @@ module Till {
 }
 ```
 
-- `Decimal.of("19.90")` is for numbers written in the program: it raises if
-  the text is not a number. `Decimal.parse(text)` gives an `Option`, for
+- `(Decimal) "19.90"`, or `Decimal.of("19.90")`, is for numbers written in
+  the program: it raises if the text is not a number. `Decimal.parse(text)` gives an `Option`, for
   text from elsewhere: digits, with a sign, a point and an exponent of up to
   four digits (`"-1.5e3"`) if there are any, and nothing else.
-- `+ - * %`, `-price` and `< <= > >=` work, with a `Decimal` or an `int` on
-  either side: `3 * price`, `100 - price`, `10 < price`. They call `add`,
+- An `int` becomes a `Decimal` by itself where one is expected, and a
+  `Decimal` a `string`, so `"${price}"` works (see [casts of
+  structs](#casts-of-structs)). A `float` does not: `(Decimal) 19.9` is
+  19.9, the number as it is written, but what a calculation with floats has
+  lost stays lost, and `(Decimal) (0.1 + 0.2)` is 0.30000000000000004.
+  `(float) price` gives the nearest `float`.
+- `+ - * %`, `-price` and `< <= > >=` work, with an `int` on either side
+  too: `3 * price`, `100 - price`, `10 < price`. They call `add`,
   `subtract`, `multiply`, `remainder`, `negate` and `compare` (see
-  [operators of structs](#operators-of-structs)). A `float` is refused:
-  round it yourself with `Float.to_string`. `==` takes two `Decimal`s:
-  `price == Decimal.of(5)`.
+  [operators of structs](#operators-of-structs)). `==` takes two
+  `Decimal`s: `price == (Decimal) 5`.
 - There is no `/`: `a.divide(b, digits)` says how many digits the result has after the point,
   since a division may never end. It and `round` round halves away from
   zero, as `Float.round` does. Dividing by 0 raises `badarith`.

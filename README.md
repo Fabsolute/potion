@@ -142,6 +142,7 @@ repository that they were last tested with.
 | [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> #zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
 | [examples/Dates.potion](examples/Dates.potion) | `Date`, `DateTime` and `Duration`: parsing, adding days and durations, offsets, comparing |
 | [examples/Operators.potion](examples/Operators.potion) | operators of structs: `@Operator.add`, `@Operator.multiply(commutative: true)`, `@Operator.compare`, for `a + b`, `2.0 * v`, `a < b` |
+| [examples/Casts.potion](examples/Casts.potion) | casts of structs: `@Operator.cast` for `(Fahrenheit) today`, and `implicit: true` for `"${tag}"` and an `int` where a `Decimal` is expected |
 | [examples/Decimals.potion](examples/Decimals.potion) | `Decimal`: exact numbers for money, `3 * price`, `price < 10`, `divide(3, 2)`, `round`, `format(2)`; `JsonValue<string>`: a struct that gives its own JSON |
 | [examples/Interfaces.potion](examples/Interfaces.potion) | Interfaces: `interface Shape for T { ... }`, structs that implement them (`struct Circle(...): Shape`), default bodies, `list<Shape>`, `Shape.describe` as a value, `match` on struct types, generic `Bag<Item>` |
 | [examples/Fields.potion](examples/Fields.potion) | `fields<T>()`: an interface that writes a schema, a row and a text from the fields of any struct, and builds the struct back |

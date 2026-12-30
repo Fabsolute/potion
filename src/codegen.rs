@@ -2625,6 +2625,8 @@ fn const_code(l: usize, e: &Expr) -> String {
         ),
         ExprKind::StructLit(name, fields) => remote(l, &beam_module(name), NEW_STRUCT, &fields.iter().map(|(_, x)| const_code(l, x)).collect::<Vec<_>>()),
         ExprKind::RemoteCall(m, f, _) if crate::provide::is_call(e) => remote(l, &beam_module(m), crate::provide::written(f), &[]),
+        // An implicit cast, as of the 5 in `price: Decimal = 5`.
+        ExprKind::RemoteCall(m, f, args) => remote(l, &beam_module(m), f, &args.iter().map(|x| const_code(l, x)).collect::<Vec<_>>()),
         // Left out from Erlang or Elixir: nothing provides it.
         ExprKind::Provided(p) => remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},not_provided}},{}]}}", binary_lit(l, &p.ty.to_string()))]),
         _ => unreachable!("the type checker allows only constants as defaults"),

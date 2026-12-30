@@ -13066,7 +13066,7 @@ fn operator_errors() {
         (uses("export function g(a: A): A -> -a;"), "cannot negate a `A`"),
         (uses("export function g(a: A): bool -> a && a;"), "operator `&&` cannot be applied to `A` and `A`"),
         (uses("export pure function g(a: A): A -> a * 2;"), "pure"),
-        (uses("export function g(p: Decimal): Decimal -> 1.5 * p;"), "(there is `Decimal * (Decimal | int)`)"),
+        (uses("export function g(p: Decimal): Decimal -> 1.5 * p;"), "(there is `Decimal * Decimal`)"),
         (uses("export function g(p: Decimal): Decimal -> p / 2;"), "operator `/` cannot be applied to `Decimal` and `int`"),
         (uses("export function g(p: Decimal): int -> match (p) { x if (x > 3) -> 1, _ -> 2 };"), "a guard can only call"),
         (
@@ -13075,6 +13075,138 @@ fn operator_errors() {
                 .into(),
             "`A + B` may be `A.f` or `B.g`: call the one you mean",
         ),
+    ] {
+        let got = err(&src);
+        assert!(got.contains(want), "{src}\n{got}");
+    }
+}
+
+/// Casts of structs, `@Operator.cast`, written and implicit.
+#[test]
+fn struct_casts() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("struct_casts");
+    let src = r##"use Operator.cast as conversion;
+extern module erlang { unchecked function put(key: atom, value: int): unknown; unchecked function get(key: atom): int; }
+struct Mark(text: string) {
+    @conversion(implicit: true) export function show(t: Mark): string -> "#${t.text}";
+    @Operator.cast(implicit: true) export function of(text: string): Mark -> Mark(text);
+    export function own(): string -> Mark("o").join();
+    export function join(a: Mark, b: Mark = "z"): string -> "${a}${b}";
+}
+struct Metres(n: float) {
+    @Operator.cast(implicit: true) export function of(n: float): Metres -> Metres(n);
+    @Operator.cast(implicit: true) export function feet(m: Metres): Feet -> Feet(m.n * 3.0);
+    @Operator.subtract export function minus(a: Metres, b: Metres): float -> a.n - b.n;
+}
+struct Feet(n: float);
+struct Box<A>(value: A) {
+    @Operator.cast export function wrap<A>(value: A): Box<A> -> Box(value);
+    @Operator.cast export function filled(b: Box<A>): bool -> true;
+}
+struct Entry(tag: Mark = "none", price: Decimal = 3);
+module M {
+    type Marks = list<Mark>;
+    const LIMIT = 10;
+    const FEE: Decimal = 5;
+    function seen(n: int): int { erlang.put(#seen, n); return n; }
+    function show(d: Decimal): string -> "Decimal";
+    function show(s: string): string -> "string";
+    function label(n: int): string -> "int";
+    function label(s: string): string -> "string";
+    export function with(price: Decimal = 5, tag: Mark = "d"): string -> "${price}${tag}";
+    function count(xs: Marks): int -> List.length(xs);
+    function wide(n: int64): Decimal { return n; }
+    function maybe(n: int): Option<Decimal> { return Ok(n); }
+    export function written(): list<string> {
+        const n = 4;
+        const p = (Decimal) "19.90";
+        return ["${(LIMIT) - 5}", (string) p, (string) (Decimal) n, (string) (Decimal) (-5), "${(float) p * 2.0}",
+            "${(Decimal) 19.9} ${(Decimal) (0.1 + 0.2)} ${(Decimal) 1.0e22}", "${((Box<int>) n).value} ${(bool) Box(1)}", "${(Decimal) p}"];
+    }
+    export function once(): (string, int) {
+        const text = (string) (Decimal) seen(4);
+        return (text, erlang.get(#seen));
+    }
+    export function places(): list<string> {
+        const p = Entry();
+        const n = 3;
+        const t: Mark = n > 2 ? "x" : "y";
+        let d: Decimal = LIMIT;
+        d = 7;
+        d += 1;
+        const m: map<string, Decimal> = {"a": 1};
+        const all: list<Decimal> = [1, n, (Decimal) "2.5"];
+        return ["${p.tag} ${p.price}", with(), with(6, "q"), with(tag: "w"), Mark("a").join(), Mark("a").join("b"), Mark.own(), "${count(["a", "b"])}",
+            "${wide(4)}", "${t} ${d} ${m["a"]} ${FEE}", "${Decimal.sum(all)}", "${maybe(3) ?? 0}", Html.to_string(html"<p title=${t}>${d} ${t}</p>"), p.price];
+    }
+    export function sides(): (float, float, float, Feet) {
+        const m: Metres = 5;
+        return (m - 1.5, 1.5 - m, 2 - m, m);
+    }
+    export function decoded(): Result<Entry, string> -> Json.decode<Entry>("{\"tag\": {\"text\": \"q\"}}");
+    export function picked(d: Decimal): list<string> -> [show(d), show("a"), show(5), label(5), label(d)];
+}
+"##;
+    let outs = build_bodies(&[("Casts.potion", &read_example("Casts.potion")), ("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Casts':demo() =:= {{71.06, 22}, <<\"Green tea, 5: #tea #hot\">>, <<\"20.9\">>, 19.9}",
+            "'Potion.M':written() =:= [<<\"5\">>, <<\"19.9\">>, <<\"4\">>, <<\"-5\">>, <<\"39.8\">>, <<\"19.9 0.30000000000000004 10000000000000000000000\">>, <<\"4 true\">>, <<\"19.9\">>]",
+            "'Potion.M':once() =:= {<<\"4\">>, 4}",
+            "'Potion.M':places() =:= [<<\"#none 3\">>, <<\"5#d\">>, <<\"6#q\">>, <<\"5#w\">>, <<\"#a#z\">>, <<\"#a#b\">>, <<\"#o#z\">>, <<\"2\">>, <<\"4\">>, <<\"#x 8 1 5\">>, <<\"6.5\">>, <<\"3\">>, \
+             <<\"<p title=\\\"#x\\\">8 #x</p>\">>, <<\"3\">>]",
+            "'Potion.M':decoded() =:= {ok, #'Potion.Entry':'Entry'{tag = #'Potion.Mark':'Mark'{text = <<\"q\">>}, price = 'Potion.Decimal':'of'(3)}}",
+            "{'Potion.M':with(), 'Potion.M':with('Potion.Decimal':'of'(6))} =:= {<<\"5#d\">>, <<\"6#d\">>}",
+            "'Potion.M':sides() =:= {3.5, -3.5, -3.0, #'Potion.Feet':'Feet'{n = 15.0}}",
+            "'Potion.M':picked('Potion.Decimal':'of'(5)) =:= [<<\"Decimal\">>, <<\"string\">>, <<\"Decimal\">>, <<\"int\">>, <<\"string\">>]",
+        ],
+    );
+}
+
+/// What casts of structs refuse.
+#[test]
+fn struct_cast_errors() {
+    let err = |src: &str| match potion::compile_to_forms(src) {
+        Ok(_) => panic!("compiled: {src}"),
+        Err(e) => e.message,
+    };
+    let m = |body: &str| format!("module M {{ {body} }}");
+    for (src, want) in [
+        ("struct A(x: int) { @Operator.cast export function f(s: string): Option<A> -> #none; }".to_string(), "a cast gives the type itself, not a `Option<A>`"),
+        ("struct A(x: int) { @Operator.cast export function f(s: string): Result<A, string> -> Error(s); }".into(), "leave `@Operator.cast` out and call `f`"),
+        ("struct A(x: int) { @Operator.cast export function f(a: A): A -> a; }".into(), "one parameter that takes the struct or gives it"),
+        ("struct A(x: int) { @Operator.cast export function f(a: A, n: int): int -> n; }".into(), "one parameter that takes the struct or gives it"),
+        ("struct A(x: int) { @Operator.cast function f(a: A): int -> a.x; }".into(), "a function with annotations is exported"),
+        (m("@Operator.cast export function f(n: int): int -> n;"), "goes on a struct's function"),
+        ("struct A<T>(x: T) { @Operator.cast(implicit: true) export function f<T>(x: T): A<T> -> A(x); }".into(), "is not cast implicitly"),
+        ("struct A(x: int) { @Operator.cast(implicit: true) export inline function f(a: A): int -> a.x; }".into(), "an implicit cast cannot be `inline`"),
+        (
+            "struct A(x: int) { @Operator.cast(implicit: true) export function f(n: int): A -> A(n); @Operator.cast(implicit: true) export function g(n: int): A -> A(n); \
+             export function h(): A -> 5; }"
+                .into(),
+            "a `int` becomes a `A` through `A.f` or `A.g`: call the one you mean",
+        ),
+        (
+            "struct A(x: int) { @Operator.cast export function f(n: int): A -> A(n); @Operator.cast export function g(n: int): A -> A(n); export function h(n: int): A -> (A) n; }".into(),
+            "`(A)` of a `int` may be `A.f` or `A.g`: call the one you mean",
+        ),
+        // Written only, without `implicit`; one at most; not in a list that is there.
+        (m("export function f(x: float): Decimal -> x;"), "expected `Decimal`, found `float`"),
+        (m("export function f(s: string): Decimal -> s;"), "expected `Decimal`, found `string`"),
+        (m("export function f(d: Decimal): float -> d;"), "expected `float`, found `Decimal`"),
+        (m("export function f(xs: list<int>): list<Decimal> -> xs;"), "expected `list<Decimal>`, found `list<int>`"),
+        (m("export function f(d: Decimal): bool -> d == 5;"), "operator `==` cannot be applied to `Decimal` and `int`"),
+        (m("export function f(n: int): string -> (string) n;"), "cannot cast `int` to `string`: write `\"${x}\"`"),
+        (m("export function f(d: Decimal): int -> (int) d;"), "cannot cast `Decimal` to `int` (there are casts of"),
+        (m("const X = (Decimal) \"5\"; export function f(): Decimal -> X;"), "a constant's value"),
+        (m("export function f(n: int): int -> match (n) { x if ((Decimal) x > 5) -> 1, _ -> 2 };"), "a guard can only call"),
+        (m("export function f(d: Date): string -> \"${d}\";"), "cannot put a `Date` into a string"),
     ] {
         let got = err(&src);
         assert!(got.contains(want), "{src}\n{got}");

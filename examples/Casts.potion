@@ -1,0 +1,50 @@
+// Casts of structs: `@Operator.cast` on a struct's function makes it a cast,
+// `(Fahrenheit) today`. With `implicit: true` it also happens by itself where
+// the other type is expected.
+// Run: potion run examples/Casts.potion demo
+
+struct Celsius(degrees: float) {
+    // `(Celsius) 21.5`
+    @Operator.cast
+    export function of(degrees: float): Celsius -> Celsius(degrees);
+
+    // `(Fahrenheit) today`: either of the two structs may have it.
+    @Operator.cast
+    export function to_fahrenheit(c: Celsius): Fahrenheit -> Fahrenheit(c.degrees * 1.8 + 32.0);
+
+    // `(int) today`
+    @Operator.cast
+    export function rounded(c: Celsius): int -> (int) Float.round(c.degrees);
+}
+
+struct Fahrenheit(degrees: float);
+
+struct Tag(name: string) {
+    @Operator.cast(implicit: true)
+    export function of(name: string): Tag -> Tag(String.lower(name));
+
+    // Also what `"${tag}"` writes.
+    @Operator.cast(implicit: true)
+    export function to_string(t: Tag): string -> "#${t.name}";
+}
+
+struct Post(title: string, price: Decimal, tags: list<Tag>);
+
+module Casts {
+    export function weather(): (float, int) {
+        const today = (Celsius) 21.7;
+        return (((Fahrenheit) today).degrees, (int) today);
+    }
+
+    // The `int` and the strings become a `Decimal` and `Tag`s, the `Tag` a
+    // `string`.
+    export function line(): string {
+        const post = Post("Green tea", 5, ["Tea", "Hot"]);
+        return "${post.title}, ${post.price}: ${String.join([t in post.tags -> "${t}"], " ")}";
+    }
+
+    export function demo(): ((float, int), string, string, float) {
+        const price = (Decimal) "19.90";
+        return (weather(), line(), "${price + 1}", (float) price);
+    }
+}

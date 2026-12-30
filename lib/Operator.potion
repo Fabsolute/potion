@@ -7,7 +7,8 @@
 ///     }
 ///
 /// Such a function is exported and has two parameters; one of them, or both,
-/// is the struct. A struct may have several for one operator.
+/// is the struct. A struct may have several for one operator. `cast` makes
+/// one of a conversion: `(Decimal) "19.90"`.
 module Operator {
     /// `a + b`. With `commutative: true`, `b + a` too.
     @annotation<Fn<..., unknown>>(unique: true)
@@ -60,4 +61,10 @@ module Operator {
     /// `~a`: on a function with one parameter, the struct.
     @annotation<Fn<..., unknown>>(unique: true)
     export function bit_not(): bool -> false;
+
+    /// `(T) x`: on a function with one parameter that takes the struct and
+    /// gives a `T`, or takes the `x` and gives the struct. With
+    /// `implicit: true`, also where a `T` is expected and an `x` is given.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function cast(implicit: bool = false): bool -> implicit;
 }

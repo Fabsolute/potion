@@ -2048,6 +2048,17 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    let mut implicit = Vec::new();
+    let own = interface(module);
+    for (m, iface) in others.iter().map(|(m, i)| (m.to_string(), i)).filter(|(m, _)| *m != module.name).chain([(module.name.clone(), &own)]) {
+        for (f, sig) in iface.iter() {
+            if sig.params.len() == 1 && sig.operators.iter().any(|o| o.0 == "cast" && o.1) {
+                implicit.push(ImplicitCast { takes: sig.params[0].clone(), gives: sig.ret.clone(), module: m.clone(), function: f.to_string() });
+            }
+        }
+    }
+    implicit.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+    IMPLICIT.with(|c| *c.borrow_mut() = implicit);
     WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
     IMPLEMENTS.with(|s| {
         let mut s = s.borrow_mut();
@@ -2144,7 +2155,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 if let Some(o) = &mut p.otherwise {
                     let t = ctx.expr(o, &Scopes::new())?;
                     coerce(&ty, o, &t)?;
-                    if !constant(o) {
+                    if !constant(&without_casts(o)) {
                         return Err(CompileError::new(format!("what comes after `provided ??` is a constant ({CONSTANT_KINDS})"), o.span));
                     }
                 }
@@ -2155,7 +2166,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
             // (`N(1)` may be a function whose name is in capitals.)
-            if !constant(d) || matches!(d.kind, ExprKind::Call(..)) {
+            if !constant(&without_casts(d)) || matches!(d.kind, ExprKind::Call(..)) {
                 return Err(CompileError::new(format!("a default is a constant ({CONSTANT_KINDS})"), d.span));
             }
         }
@@ -2420,6 +2431,24 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
     }
 }
 
+/// A checked default without the implicit casts that made it a value of its
+/// type (`price: Decimal = 5`).
+fn without_casts(e: &Expr) -> Expr {
+    fn strip(e: &mut Expr) {
+        if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+            if IMPLICIT.with(|c| c.borrow().iter().any(|c| c.module == *m && c.function == *f)) {
+                if let Some(x) = args.pop() {
+                    *e = x;
+                }
+            }
+        }
+        e.children_mut().into_iter().for_each(strip);
+    }
+    let mut e = e.clone();
+    strip(&mut e);
+    e
+}
+
 /// A constant: a literal, or a list, tuple, map or struct of constants.
 pub(crate) fn constant(e: &Expr) -> bool {
     match &e.kind {
@@ -2677,6 +2706,27 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
                 let name = crate::arity::plain(name);
+                if operator && f == "cast" {
+                    let own = |t: &Type| matches!(t, Type::Struct(n, _) if *n == module.name);
+                    let fails = matches!(&func.ret, Type::Struct(n, _) if n == "Option" || n == "Result") || func.ret.to_string().starts_with("Option<") || func.ret.to_string().starts_with("Result<");
+                    if fails {
+                        return Err(CompileError::new(format!("a cast gives the type itself, not a `{}`: leave `@{shown}` out and call `{name}`", func.ret), a.span));
+                    }
+                    let implicit = operators_of(module, &func.name).iter().any(|o| o.0 == "cast" && o.1);
+                    if implicit && func.inline {
+                        return Err(CompileError::new(format!("an implicit cast cannot be `inline`: defaults such as `price: Decimal = 5` call `{name}` when the program runs"), a.span));
+                    }
+                    if implicit && !func.type_params.is_empty() {
+                        return Err(CompileError::new(format!("a function with type parameters is not cast implicitly: write `@{shown}`, and `(T) x` where it is used"), a.span));
+                    }
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != 1 || own(&func.params[0].ty) == own(&func.ret) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with one parameter that takes the struct or gives it"), a.span));
+                    }
+                    if func.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                    }
+                    continue;
+                }
                 if operator {
                     let own = |p: &crate::ast::Param| matches!(&p.ty, Type::Struct(n, _) if *n == module.name);
                     let one = matches!(f.as_str(), "negate" | "bit_not");
@@ -5645,7 +5695,10 @@ impl FnCtx<'_> {
             ExprKind::Template(pieces) => {
                 for piece in pieces.iter_mut() {
                     if let TemplatePiece::Value(v) = piece {
-                        let t = self.expr(v, scopes)?;
+                        let mut t = self.expr(v, scopes)?;
+                        if matches!(t, Type::Struct(..)) && implicit_cast(&Type::String, v, &t)? {
+                            t = Type::String;
+                        }
                         printable(&t, v.span)?;
                         // Native code knows an atom's text only from its type.
                         if self.pure && t.members().contains(&Type::Atom) {
@@ -5704,6 +5757,9 @@ impl FnCtx<'_> {
                         let mut t = self.expr(value, scopes)?;
                         if *place == crate::html::Place::Text && has_renderable(&t) {
                             t = self.render(value, &t, scopes)?;
+                        }
+                        if matches!(t, Type::Struct(..)) && implicit_cast(&Type::String, value, &t)? {
+                            t = Type::String;
                         }
                         crate::html::writable(&t, place, value.span)?;
                         let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
@@ -6101,8 +6157,20 @@ impl FnCtx<'_> {
             }
             ExprKind::Cast(target, inner) => {
                 let from = self.expr(inner, scopes)?;
+                if matches!(from, Type::Struct(..)) || matches!(target, Type::Struct(..)) {
+                    let target = target.clone();
+                    if from != target {
+                        e.kind = self.struct_cast(inner, &from, &target, span, scopes)?;
+                    }
+                    e.ty = Some(target.clone());
+                    return Ok(target);
+                }
                 if !numeric(target) || !(numeric(&from) || number_union(&from)) {
-                    return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`"), span));
+                    let hint = match target {
+                        Type::String if printable(&from, span).is_ok() => ": write `\"${x}\"`",
+                        _ => "",
+                    };
+                    return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`{hint}"), span));
                 }
                 let target = target.clone();
                 // A cast from or to a `T` of `<T: number>`: what `T` is decides.
@@ -8137,6 +8205,59 @@ impl FnCtx<'_> {
         call.ty = Some(t.clone());
         *l = call;
         Ok(Some(t))
+    }
+
+    /// `(Decimal) x`, `(float) price`: the call of the `@Operator.cast`
+    /// function, of the struct on either side, that takes one and gives the other.
+    fn struct_cast(&self, x: &mut Expr, from: &Type, target: &Type, span: Span, scopes: &Scopes) -> Result<ExprKind> {
+        let mut structs: Vec<&str> = Vec::new();
+        for t in [from, target] {
+            if let Type::Struct(s, _) = t {
+                if !structs.contains(&s.as_str()) {
+                    structs.push(s);
+                }
+            }
+        }
+        let name = fresh("operand");
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(name.clone(), from.clone())]));
+        let mut fits: Vec<(bool, String, Expr)> = Vec::new();
+        let mut casts = Vec::new();
+        for s in &structs {
+            let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
+            let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operators.iter().any(|o| o.0 == "cast") && sig.params.len() == 1).collect();
+            named.sort_by_key(|(n, _)| n.to_string());
+            for (f, sig) in named {
+                casts.push(format!("`{}` to `{}`", sig.params[0], sig.ret));
+                let args = vec![Expr::new(ExprKind::Var(name.clone()), x.span)];
+                let mut call = Expr::new(if *s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.to_string(), f.clone(), args) }, span);
+                if matches!(self.expr(&mut call, &inner), Ok(t) if t == *target) {
+                    fits.push((sig.params[0] == *from, format!("{s}.{f}"), call));
+                }
+            }
+        }
+        if fits.len() > 1 && fits.iter().any(|f| f.0) {
+            fits.retain(|f| f.0);
+        }
+        if fits.len() > 1 {
+            return Err(CompileError::new(format!("`({target})` of a `{from}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
+        }
+        let Some((_, _, mut call)) = fits.pop() else {
+            let there = if casts.is_empty() { String::new() } else { format!(" (there are casts of {})", casts.join(", ")) };
+            return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`{there}"), span));
+        };
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        let mut value = Some(std::mem::replace(x, Expr::new(ExprKind::Bool(false), span)));
+        put(&mut call, &name, &mut value);
+        Ok(call.kind)
     }
 
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
@@ -12285,7 +12406,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
             span,
         )),
         Type::Struct(..) => Err(CompileError::new(
-            format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
+            format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own, which goes in without a call if it is an `@Operator.cast(implicit: true)`)"),
             span,
         )),
         t if *t == crate::html::html_type() => Err(CompileError::new(
@@ -13484,6 +13605,55 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     coerce_value(expected, e, found).map_err(|err| if entry && err.span == span { keyword_error(expected, found, span).unwrap_or(err) } else { err })
 }
 
+/// An `@Operator.cast(implicit: true)` function that the module being
+/// checked can see.
+#[derive(Clone)]
+struct ImplicitCast {
+    takes: Type,
+    gives: Type,
+    module: String,
+    function: String,
+}
+
+thread_local! {
+    /// The implicit casts the module being checked can see.
+    static IMPLICIT: std::cell::RefCell<Vec<ImplicitCast>> = Default::default();
+}
+
+/// Turns `e` into the call of the `@Operator.cast(implicit: true)` function
+/// that makes an `expected` of it, if there is one. One cast at most: what
+/// the function takes has to fit without another.
+///
+/// Its place among the ways of [`coerce`] is the last: what fits without it
+/// is left as it is.
+fn implicit_cast(expected: &Type, e: &mut Expr, found: &Type) -> Result<bool> {
+    if !matches!(expected, Type::Struct(..)) && !matches!(found, Type::Struct(..)) {
+        return Ok(false);
+    }
+    let casts = IMPLICIT.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let mut fits: Vec<(bool, Expr, ImplicitCast)> = Vec::new();
+    for c in casts.iter().filter(|c| c.gives == *expected) {
+        let mut x = e.clone();
+        x.ty = Some(found.clone());
+        if coerce(&c.takes, &mut x, found).is_ok() {
+            fits.push((c.takes == *found, x, c.clone()));
+        }
+    }
+    IMPLICIT.with(|c| *c.borrow_mut() = casts);
+    if fits.iter().any(|f| f.0) {
+        fits.retain(|f| f.0);
+    }
+    if let [(_, _, a), (_, _, b), ..] = fits.as_slice() {
+        return Err(CompileError::new(format!("a `{found}` becomes a `{expected}` through `{}.{}` or `{}.{}`: call the one you mean", a.module, a.function, b.module, b.function), e.span));
+    }
+    let Some((_, x, c)) = fits.pop() else { return Ok(false) };
+    let span = e.span;
+    // (With its module also in the struct's own: a default is copied to others.)
+    *e = Expr::new(ExprKind::RemoteCall(c.module, c.function, vec![x]), span);
+    e.ty = Some(expected.clone());
+    Ok(true)
+}
+
 fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     if expected == found {
         return Ok(());
@@ -13598,6 +13768,8 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             format!("type mismatch: expected `{expected}`, found `{found}`: an extern server's `server<{short}>` is the name of the library's process, and does not convert to a `pid`"),
             e.span,
         ))
+    } else if implicit_cast(expected, e, found)? {
+        Ok(())
     } else {
         expect_type(expected, found, e.span)
     }

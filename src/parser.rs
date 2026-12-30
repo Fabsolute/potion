@@ -5506,6 +5506,35 @@ impl Parser {
         matches!(tok(0), Some(Tok::LParen))
             && matches!(tok(1), Some(Tok::Ident(t)) if matches!(t.as_str(), "int" | "int64" | "float" | "bool" | "void") || self.numbers.contains(t))
             && matches!(tok(2), Some(Tok::RParen))
+            || self.at_struct_cast()
+    }
+
+    /// `(Decimal) x`, `(Shop.Money) x`, `(Box<int>) x`, `(string) x`: only
+    /// before what cannot go on after a value in parentheses, so that
+    /// `(LIMIT) - 5` stays a subtraction.
+    fn at_struct_cast(&self) -> bool {
+        let tok = |k: usize| self.tokens.get(self.pos + k).map(|t| &t.tok);
+        let named = matches!(tok(1), Some(Tok::Ident(t)) if t == "string" || t.starts_with(|c: char| c.is_ascii_uppercase()));
+        if !matches!(tok(0), Some(Tok::LParen)) || !named {
+            return false;
+        }
+        let (mut k, mut depth) = (2, 0);
+        loop {
+            match tok(k) {
+                Some(Tok::RParen) if depth == 0 => break,
+                Some(Tok::Lt) => depth += 1,
+                Some(Tok::Gt) if depth > 0 => depth -= 1,
+                Some(Tok::Dot | Tok::Ident(_)) => {}
+                Some(Tok::Comma) if depth > 0 => {}
+                _ => return false,
+            }
+            k += 1;
+        }
+        match tok(k + 1) {
+            Some(Tok::Ident(t)) => !matches!(t.as_str(), "in" | "is" | "as" | "when"),
+            Some(Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::LParen) => true,
+            _ => false,
+        }
     }
 
     /// Arguments after the opening `(`, through the closing `)`.

@@ -57,6 +57,7 @@ sends pages (`Http.html(page)`) and reads forms.
 | `Html` | its HTML |
 | `list<Html>` | its parts, one after the other (a `#none` among them writes nothing) |
 | a struct that is a [`Html.Renderable`](#structs-that-render-themselves), or a list of them | what its `render` gives |
+| a struct with an [implicit cast](language.md#casts-of-structs) to `string` | that string, escaped |
 | `#none` | nothing |
 
 A union of these works too, so `c ? html"..." : #none` and a `match` with a
