@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// `@embed(...)` of a constant without a value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Embed {
     /// The path as written.
     pub path: String,
@@ -30,7 +30,7 @@ pub struct Embed {
     pub problem: Option<CompileError>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Json(pub std::sync::Arc<str>);
 
 impl std::fmt::Debug for Json {

@@ -2597,6 +2597,52 @@ fn builds_only_what_changed() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// `_build/.modules`: what a build knows of a module is used again only while
+/// nothing changes that the module uses.
+#[test]
+fn builds_know_what_a_change_reaches() {
+    let root = std::env::temp_dir().join(format!("potion-test-modules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let main = "module Main { export function main(): string -> \"${Prices.of(Tea(name: \"a\"))} ${Prices.LEAST} ${Prices.twice(4)}\"; }\n";
+    let prices = "module Prices {
+        export const LEAST = 1;
+        export function of(t: Tea): int -> String.length(t.name);
+        export inline function twice(n: int): int -> n * 2;
+    }\n";
+    write_project(&root, &[
+        ("src/Main.potion", main),
+        ("src/Prices.potion", prices),
+        ("src/Tea.potion", "struct Tea(name: string);\n"),
+    ]);
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let gives = |wanted: &str| {
+        let (ok, out) = potion(&["run", "Main", "main"]);
+        assert!(ok && out.contains(wanted), "{wanted}: {out}");
+    };
+    gives("1 1 8");
+    let file = root.join("_build/.modules");
+    assert!(file.is_file());
+    gives("1 1 8");
+    let write = |name: &str, text: &str| std::fs::write(root.join("src").join(name), text).unwrap();
+    // A constant and an inline body that other modules have copies of.
+    write("Prices.potion", &prices.replace("LEAST = 1", "LEAST = 5"));
+    gives("1 5 8");
+    write("Prices.potion", &prices.replace("n * 2", "n * 3"));
+    gives("1 1 12");
+    // A type that an unchanged module uses.
+    write("Tea.potion", "struct Tea(name: int);\n");
+    let (ok, out) = potion(&["build"]);
+    assert!(!ok && out.contains("error"), "{out}");
+    write("Tea.potion", "struct Tea(name: string, price: int = 0);\n");
+    gives("1 1 12");
+    potion(&["build", "--clean"]);
+    assert!(file.is_file());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn write_project(root: &Path, files: &[(&str, &str)]) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -13839,7 +13885,8 @@ module Main {
     let marks = [potion::own::MARK.to_string(), potion::own::LIB_MARK.to_string()];
     for f in std::fs::read_dir(app.join("_build")).unwrap() {
         let path = f.unwrap().path();
-        if path.is_file() {
+        // (What the compiler keeps for itself has them.)
+        if path.is_file() && !path.ends_with(potion::cache::FILE) {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             let bytes = std::fs::read(&path).unwrap();
             for m in &marks {

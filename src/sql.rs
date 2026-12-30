@@ -192,7 +192,7 @@ pub fn missing_error(span: Span) -> CompileError {
 }
 
 /// How a parameter's value goes to the database (see the module's notes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Conv {
     /// As it is.
     Same,

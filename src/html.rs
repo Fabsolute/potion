@@ -14,7 +14,7 @@ use crate::ast::{HtmlLit, HtmlPiece, Type};
 use crate::error::{CompileError, Result, Span};
 
 /// Where a `${...}` is in an `html"..."`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Place {
     /// Between tags: `<b>${x}</b>`.
     Text,
@@ -33,7 +33,7 @@ pub enum Place {
 }
 
 /// What an attribute's value is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// `true` writes the name alone.
     Text,

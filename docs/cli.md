@@ -20,7 +20,8 @@ potion deps  [update]
   `.beam` files (and `.so` files for pure functions). In a project, without
   files, it compiles the whole project, its Erlang and Elixir files, and
   fetches missing Hex packages. A module whose generated code is the same as
-  in the last build is not compiled again; `--clean` deletes what earlier
+  in the last build is not compiled again, and one that has not changed, nor
+  what it uses, is not even checked again; `--clean` deletes what earlier
   builds made and compiles everything anew (Hex packages stay; `test` and
   `release` take it too).
 - `check` type-checks only, prints warnings, and writes no code.

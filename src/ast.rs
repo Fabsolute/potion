@@ -2,7 +2,7 @@
 
 use crate::error::{CompileError, Span};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Type {
     /// Arbitrary-precision integer (a BEAM integer). Not allowed in pure functions.
     Int,
@@ -85,7 +85,7 @@ pub fn define_recursive(name: &str, params: Vec<String>, body: Type) {
 }
 
 /// The name of a [`Type::Native`], and the `type` it was written as.
-#[derive(Debug, Clone, Eq)]
+#[derive(Debug, Clone, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeName {
     name: String,
     /// `node`, written in module `Shop` (its own `type` or Core's), for an
@@ -1022,7 +1022,7 @@ pub fn atom_text(a: &str) -> String {
 }
 
 /// `type Result = (#ok, int) | (#error, string);` inside a module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TypeDecl {
     pub name: String,
     /// `type Result<T, E> = ...`: the type parameters, empty for a plain name.
@@ -1088,7 +1088,7 @@ impl TypeDecl {
 /// `export native sigil r: regex;`: a sigil the compiler implements
 /// (`r"\d+"`), declared in lib/Core.potion so that it has a place in the
 /// source. Nothing reads it to write, check or compile the literals.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SigilDecl {
     /// The letter before the quote: `r`.
     pub name: String,
@@ -1101,7 +1101,7 @@ pub struct SigilDecl {
 /// `pattern Circle(r: float) -> (#circle, r);`: another spelling of a shape,
 /// usable as a value, in patterns and in types. Every use is replaced by the
 /// shape (see [`crate::patterns`]); the pattern itself is not compiled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PatternDecl {
     pub name: String,
     /// `pattern Ok<T>(value: T)`: the type parameters.
@@ -1118,7 +1118,7 @@ pub struct PatternDecl {
 }
 
 /// What an annotation is written on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AnnotationTarget {
     /// A function of the declaration, by name.
     Function(String),
@@ -1129,7 +1129,7 @@ pub enum AnnotationTarget {
 /// `export const READ = 0b100;`, `const TIMEOUT: float = 5;` in the body of
 /// a module, struct or server. After [`crate::consts`] `value` is the
 /// computed value (a literal); after the type checker `ty` is its type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConstDecl {
     pub name: String,
     /// The type written, if any.
@@ -1146,7 +1146,7 @@ pub struct ConstDecl {
 /// `@Http.get("/orders/${id}")` above a function, `@Json.name("created_at")`
 /// before a struct's field, `@annotation<Field>` above a function that is
 /// an annotation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Annotation {
     pub target: AnnotationTarget,
     /// The function as written (`Http.get`, `get`), its module by its full
@@ -1170,7 +1170,7 @@ pub struct Annotation {
 }
 
 /// A call to run while compiling.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ask {
     /// The module of the function and its name.
     pub module: String,
@@ -1179,7 +1179,7 @@ pub struct Ask {
     pub args: Vec<Expr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Module {
     /// The full name: `System.Math` for `namespace System; module Math`.
     pub name: String,
@@ -1294,7 +1294,7 @@ pub struct Module {
 }
 
 /// What a declaration gives to `= provided` parameters and fields.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Provides {
     /// `provide struct DiskCheck(): Check { ... }`: where `provide` is.
     pub marked: Option<Span>,
@@ -1304,7 +1304,7 @@ pub struct Provides {
 }
 
 /// `SqlDatabase as Reports: App.ReportsDb` in a `provide { ... }` block.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProvideEntry {
     /// The name after `as`.
     pub name: Option<String>,
@@ -1312,7 +1312,7 @@ pub struct ProvideEntry {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProvideKind {
     /// Built each time a value is left out.
     Each,
@@ -1324,7 +1324,7 @@ pub enum ProvideKind {
 
 /// `= provided`, `= provided Reports ?? NoDb()`: the default of a parameter
 /// or field that the program's `provide { ... }` fills.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Provided {
     /// The type of the parameter or field (set once the types are known).
     pub ty: Type,
@@ -1337,7 +1337,7 @@ pub struct Provided {
 }
 
 /// Where a `provided` value comes from; set by [`crate::provide::assemble`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ProvidedFrom {
     /// Only this file is known (the editor's check of one file).
     Unknown,
@@ -1351,7 +1351,7 @@ pub enum ProvidedFrom {
 }
 
 /// `///` lines: the documentation of the declaration right below them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Docs {
     /// By the span of what they document: the declaration (its `span`; one
     /// entry for each part of a `partial` one), a function or a `type`.
@@ -1376,7 +1376,7 @@ impl Module {
 /// test part (`Bank.test.potion`, as an index into `parts`), whether it is
 /// in a project's `test/` folder, and, when the test files are left out
 /// (`potion build`), the names of its functions they call.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tests {
     pub blocks: Vec<TestBlock>,
     pub part: Option<u32>,
@@ -1392,7 +1392,7 @@ impl Tests {
 }
 
 /// `test "takes the fee too" { ... }`: its name, and the function that runs it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TestBlock {
     pub name: String,
     pub function: String,
@@ -1407,7 +1407,7 @@ pub const JSON_TAGGED: &str = "Json.Tagged";
 pub const HTML_RENDERABLE: &str = "Html.Renderable";
 
 /// What an `interface` declares besides its functions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceDecl {
     /// `for T`: the name of the implementing type inside the interface.
     pub target: String,
@@ -1419,7 +1419,7 @@ pub struct InterfaceDecl {
 /// the state (a server's) or a value (a struct's) of version `from` becomes
 /// that of version `to`, and back. Each `upgrade`/`downgrade` is a private
 /// function of the module, named by [`Migration::function_name`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Migration {
     /// The versions as written, and normalized (`0.1` is `0.1.0`).
     pub from: String,
@@ -1438,7 +1438,7 @@ impl Migration {
 }
 
 /// A `supervisor` declaration's options and children.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Supervisor {
     /// `one_for_one`, `one_for_all` or `rest_for_one`.
     pub strategy: String,
@@ -1452,7 +1452,7 @@ pub struct Supervisor {
 /// A supervisor's child: `Cache(...);` (a server, whose initial state the
 /// module's function `child@Cache` builds) or `Payments();` (a supervisor),
 /// maybe named with `as`: `Cache() as Sessions;`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Child {
     /// The name in paths (`App.Sessions`): the `as` name, or the last part
     /// of the type's name.
@@ -1494,7 +1494,7 @@ pub struct Child {
 }
 
 /// What a function of a `server` is for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Handler {
     /// `call get(state: Cache, ...): Reply` (or `(Reply, Cache)`, which
     /// also gives the new state; see [`Function::call_reply`]), with its
@@ -1513,7 +1513,7 @@ pub enum Handler {
 /// `struct Box<T>(value: T)` is its tag and a `value` that is an `int`. Only
 /// the fields whose types use the type parameters are listed: the tag
 /// vouches for the others, as for a struct without type parameters.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedStruct {
     pub name: String,
     pub type_params: Vec<String>,
@@ -1521,7 +1521,7 @@ pub struct CheckedStruct {
     pub fields: Vec<(String, Type)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StructField {
     pub name: String,
     pub ty: Type,
@@ -1612,7 +1612,7 @@ impl Module {
 
 /// A `use System;` line. `used` and `known` are filled in by name resolution
 /// (see `resolve`), for the unused / unknown `use` warnings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Use {
     /// The namespace (`use Shop;`), or for a function the module's path
     /// (`use Json.decode;` has `Json`; its full name after `resolve`).
@@ -1646,7 +1646,7 @@ impl Module {
 
 /// `extern module math { function sqrt(x: float): float; }`: an Erlang (or, with
 /// `extern elixir module`, Elixir) module whose functions Potion code may call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExternModule {
     /// The name used in Potion code: the module's own name, or its `as` alias
     /// (`extern module math as Math` is called as `Math.sqrt(...)`).
@@ -1670,7 +1670,7 @@ pub struct ExternModule {
 /// are listed; it cannot be built in Potion (the others would be missing)
 /// and has no functions of its own. Its name is global, like an extern
 /// module's: written as is in every file that sees it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExternStruct {
     pub name: String,
     /// The `__struct__` atom: `Elixir.Plug.Conn`.
@@ -1719,7 +1719,7 @@ impl ExternModule {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExternFunction {
     /// The name Potion code calls it by: the real name, or its `as` alias.
     pub name: String,
@@ -1747,7 +1747,7 @@ pub struct ExternFunction {
 /// the schema's files do not make (an extension's, or Postgres's own that
 /// Potion does not know). The blocks of every file of a project (or of a
 /// package) are for all its queries.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExternSql {
     pub functions: Vec<SqlFunctionDecl>,
     pub types: Vec<SqlTypeDecl>,
@@ -1758,7 +1758,7 @@ pub struct ExternSql {
 /// its arguments' and its result's types, Potion types or SQL types of the
 /// schema (or of `type ...;`). A result written `T` is NULL only when an
 /// argument is; `Option<T>` can be NULL in any case.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SqlFunctionDecl {
     /// As written (Postgres folds it to lower case).
     pub name: String,
@@ -1770,7 +1770,7 @@ pub struct SqlFunctionDecl {
 
 /// `type geometry;` in `extern sql`: a SQL type, read and sent as `bytes`
 /// (its binary form), or with `as string` as its text.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SqlTypeDecl {
     pub name: String,
     /// `type geometry(Point, 4326) as Point;`: `Point` and `4326`, as
@@ -1802,7 +1802,7 @@ pub fn extern_body_name(block: &str, function: &str, params: usize) -> String {
 
 pub const EXTERN_BODY_PREFIX: &str = "rust_body__";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
     /// `export function ...`: listed in the BEAM module's exports.
     Export,
@@ -1810,7 +1810,7 @@ pub enum Visibility {
     Private,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Param {
     pub name: String,
     pub ty: Type,
@@ -1837,7 +1837,7 @@ impl Param {
 }
 
 /// How a function's body was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Clauses {
     /// A body (`{ ... }` or `-> value;`).
     None,
@@ -1851,7 +1851,7 @@ pub enum Clauses {
     Typed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Function {
     pub visibility: Visibility,
     /// `pure function`, or any function of a `pure module`. Pure functions may only
@@ -1890,7 +1890,7 @@ pub struct Function {
 
 /// A constraint on a function's type parameter: `T: number`, `T: json`,
 /// or `T: Money & Node` (interfaces, resolved to [`Type::Interface`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bound {
     pub param: String,
     pub number: bool,
@@ -1947,7 +1947,7 @@ impl Function {
 }
 
 /// What a server's `call` returns, as told by its declared type.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Gives {
     /// `Reply`: the state stays.
     Reply,
@@ -1981,7 +1981,7 @@ pub fn call_reply(ret: &Type, caller: Option<&Type>, state: &str) -> (Type, Give
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Stmt {
     /// `let x = ...;` (may be assigned later) or `const x = ...;` (`constant`).
     Let {
@@ -2128,7 +2128,7 @@ impl Stmt {
 
 /// How the names of a pattern in `if (...)`, `while (...)` or `for (...)`
 /// are declared.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Binding {
     /// `const`: they cannot be assigned.
     Const,
@@ -2139,7 +2139,7 @@ pub enum Binding {
 }
 
 /// A pattern in `let (a, _, (b, c)) = ...;` or `let {tea, "x": y} = ...;`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     Name(String, Span),
     /// `_`: the element is not bound.
@@ -2185,7 +2185,7 @@ pub enum Pattern {
 }
 
 /// A part of a `"...${...}..."` string.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum TemplatePiece {
     Text(String),
     Value(Expr),
@@ -2193,7 +2193,7 @@ pub enum TemplatePiece {
 
 /// `sql"select name from users where id = ${id}"`: a query or a part of one
 /// (see [`crate::sql`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SqlLit {
     pub pieces: Vec<SqlPiece>,
     /// `unchecked sql"..."`: not checked against the schema (its
@@ -2208,7 +2208,7 @@ pub struct SqlLit {
 }
 
 /// A part of a [`SqlLit`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum SqlPiece {
     /// Text, and where each of its characters is in the source.
     Text(String, Vec<Span>),
@@ -2220,7 +2220,7 @@ pub enum SqlPiece {
 }
 
 /// `html"<b>${name}</b>"` (see [`crate::html`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HtmlLit {
     pub pieces: Vec<HtmlPiece>,
     /// Set by [`crate::html::check`]: then a text comes before, between and
@@ -2229,7 +2229,7 @@ pub struct HtmlLit {
 }
 
 /// A part of a [`HtmlLit`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum HtmlPiece {
     /// Text, and where each of its characters is in the source.
     Text(String, Vec<Span>),
@@ -2239,7 +2239,7 @@ pub enum HtmlPiece {
 }
 
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Segment<T> {
     pub kind: SegKind,
     /// The number, the bytes, the literal (`0x89`, `"PNG"`), or `rest`.
@@ -2248,7 +2248,7 @@ pub struct Segment<T> {
 }
 
 /// What a segment of `bytes[...]` holds.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum SegKind {
     /// `u16(x)`, `i32le(x)`: an integer of `bits` bits.
     Int { signed: bool, bits: u32, little: bool },
@@ -2269,7 +2269,7 @@ pub enum SegKind {
 }
 
 /// See [`SegKind::Raw`].
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Raw(pub std::sync::Arc<[u8]>);
 
 impl std::fmt::Debug for Raw {
@@ -2473,7 +2473,7 @@ impl Pattern {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BinOp {
     Add,
     Sub,
@@ -2530,7 +2530,7 @@ impl std::fmt::Display for BinOp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnOp {
     Neg,
     Not,
@@ -2539,7 +2539,7 @@ pub enum UnOp {
 }
 
 /// A lambda: `(x: int, y) -> x + y`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Lambda {
     /// Each parameter's name, type (if written) and position.
     pub params: Vec<(String, Option<Type>, Span)>,
@@ -2558,7 +2558,7 @@ pub const ASSERT_RIGHT: &str = "assert@right";
 /// The name the value of `a` has in the `match` that `a ?? b` becomes.
 pub const DEFAULT_VALUE: &str = "value@";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ExprKind {
     Int(String),
     Float(String),
@@ -2705,7 +2705,7 @@ pub enum ExprKind {
 
 /// `for x in xs, y in 1..n if x != y`: the sources (each runs for every
 /// element of the ones before), an optional filter, and what is made.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct For {
     /// `outer: for ...`: the name `break outer;` and `continue outer;` use.
     pub label: Option<String>,
@@ -2719,7 +2719,7 @@ pub struct For {
 /// `pattern in from` or `pattern in from..to` (a range of numbers, both ends
 /// included). Elements that do not match the pattern are skipped. The type
 /// checker turns a map into its `(key, value)` list.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ForSource {
     pub pattern: Pattern,
     pub from: Expr,
@@ -2727,7 +2727,7 @@ pub struct ForSource {
     pub span: Span,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ForBody {
     /// `[x in xs -> value]`: a list.
     List(Expr),
@@ -2774,7 +2774,7 @@ impl For {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MatchArm {
     pub pattern: Pattern,
     /// The pattern's names can be assigned (from `if (let ...)`).
@@ -2805,7 +2805,7 @@ impl MatchArm {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ArmBody {
     /// `-> value`
     Expr(Expr),
@@ -2814,7 +2814,7 @@ pub enum ArmBody {
     Block(Vec<Stmt>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExternCall {
     /// The BEAM module atom (`math`, `Elixir.String`).
     pub module: String,
@@ -2828,7 +2828,7 @@ pub struct ExternCall {
 }
 
 /// Where an `extern rust` function is declared, for errors from rustc.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RustDecl {
     /// The file, if not the calling module's own.
     pub path: Option<std::path::PathBuf>,
@@ -2844,7 +2844,7 @@ pub struct RustDecl {
     pub package: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,

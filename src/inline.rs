@@ -53,6 +53,8 @@ pub fn expand(mut modules: Vec<&mut Module>) -> Result<(), (usize, CompileError)
     }
     for (i, m) in modules.iter_mut().enumerate() {
         let name = m.name.clone();
+        // (The numbers of a module's code are its own.)
+        ex.receives = 0;
         for f in m.functions.iter_mut().filter(|f| !f.inline) {
             ex.stmts(&mut f.body, &name).map_err(|e| (i, e))?;
         }
