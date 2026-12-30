@@ -94,7 +94,7 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("map", 2),
     ("pid", 1),
     ("server", 1),
-    ("ref", 1),
+    (crate::ast::TAGGED, 2),
     ("Topic", 2),
     ("Sql", 0),
     ("Html", 0),
@@ -809,7 +809,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
+const BUILTIN_TYPES: [&str; 16] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "regex", "unknown", "stream", "task"];
 
 /// The type parameters of a struct or server are known in its body: each
 /// function whose parameters or result name one that it does not declare
@@ -858,12 +858,13 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     header_params(module);
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
-        if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
+        // (Core has `atom<T>` beside `atom`.)
+        if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native && (module.name != "Core" || d.params.is_empty()) {
             return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
         }
         // Several of one name are told apart by their numbers of type
-        // arguments (a native type is one).
-        if let Some(e) = decls[..i].iter().find(|e| e.name == d.name && (e.native || d.native || d.clash(e).is_some())) {
+        // arguments.
+        if let Some(e) = decls[..i].iter().find(|e| d.clash(e).is_some()) {
             return Err(CompileError::new(defined_twice(d, d.clash(e)), d.span));
         }
     }
@@ -961,6 +962,10 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             t = lenient(|| crate::patterns::without_void(&t))?;
         }
         if !take_mark(&full, args.len()) {
+            // `ref<T>`, `atom<T>`: no name of its own (see `ast::Kind::short`).
+            if matches!(&d.ty, Type::Native(n, a) if n == crate::ast::TAGGED && a.len() == 2) && !d.params.is_empty() {
+                return Ok(t);
+            }
             return Ok(crate::ast::written_as(t, me, name));
         }
         // A recursive type: its definition, with its own parameters.
@@ -4125,16 +4130,21 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::Server(Box::new(state)))
             }
-            // `ref<#monitor>`, `atom<#node>`: an Erlang reference, or an atom,
-            // tagged by what made it.
-            "ref" | "atom" if *self.peek() == Tok::Lt => {
+            // `tagged<#port, #tcp>`, or `tagged<#port>` for any port.
+            crate::ast::TAGGED if *self.peek() == Tok::Lt => {
                 self.advance();
-                let tag = self.ty()?;
-                if tag == Type::Void {
-                    return Err(CompileError::new(format!("the tag of `{name}<...>` says what made it, as in `{name}<#timer>`: it cannot be `void`"), span));
+                let at = self.span();
+                let mut args = vec![self.ty()?];
+                if self.eat(&Tok::Comma) {
+                    args.push(self.ty()?);
                 }
                 self.expect(Tok::Gt)?;
-                Ok(Type::Native(name.into(), vec![tag]))
+                let t = Type::Native(name.into(), args);
+                if t.tagged_parts().is_none() {
+                    let kinds: Vec<String> = crate::ast::KINDS.iter().map(|k| format!("`#{}`", k.name)).collect();
+                    return Err(CompileError::new(format!("`tagged<...>` starts with what the value is at run time: {}, as in `tagged<#port, #tcp>`", kinds.join(", ")), at));
+                }
+                Ok(t)
             }
             // `stream<int>`: `stream` is a type only before `<`.
             "stream" if *self.peek() == Tok::Lt => {

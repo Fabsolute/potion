@@ -1,5 +1,5 @@
 extern module gen_udp {
-    unchecked function open(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, active: bool, buffer: int]): Result<unknown, atom>;
+    unchecked function open(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, active: bool, buffer: int]): Result<tagged<#port, #udp>, atom>;
 }
 
 /// UDP: single packets, which may be lost, or come twice or in another

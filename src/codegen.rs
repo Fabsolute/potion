@@ -493,12 +493,12 @@ fn spec(f: &Function, name: &str) -> String {
 /// `list<T>` is `[T]`.
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
-        Type::Native(n, _) if n == "Topic" || n == "atom" => format!("{{type,{l},atom,[]}}"),
+        Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
         Type::Native(n, _) if n == "regex" || n == "Sql" || n == "Html" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
-        Type::Native(..) => format!("{{type,{l},reference,[]}}"),
+        Type::Native(..) => format!("{{type,{l},{},[]}}", ty.tagged_parts().expect("a tagged type").0.erlang),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
             "{{type,{l},range,[{{op,{l},'-',{{integer,{l},{}}}}},{{integer,{l},{}}}]}}",
@@ -960,14 +960,14 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" || n == "atom" => bif("is_atom"),
+        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
         Type::Native(n, _) if n == "Html" => html_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
-        Type::Native(..) => bif("is_reference"),
+        Type::Native(..) => bif(&format!("is_{}", ty.tagged_parts().expect("a tagged type").0.erlang)),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
         Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -1043,14 +1043,14 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" || n == "atom" => bif("is_atom"),
+        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(n, _) if n == "Sql" => sql_test(l, v),
         Type::Native(n, _) if n == "Html" => html_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
-        Type::Native(..) => bif("is_reference"),
+        Type::Native(..) => bif(&format!("is_{}", ty.tagged_parts().expect("a tagged type").0.erlang)),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),
         Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),

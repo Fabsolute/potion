@@ -132,6 +132,54 @@ impl std::fmt::Display for NativeName {
     }
 }
 
+/// `tagged<#ref, #timer>`: the type of the lib's `ref<T>` and `atom<T>`, and of
+/// a program's own handles. The first argument is one of [`KINDS`], what the
+/// value is at run time; the second, if any, is only known to the compiler.
+pub const TAGGED: &str = "tagged";
+
+/// What a tagged value is at run time. All that differs from one kind to
+/// another is here.
+pub struct Kind {
+    /// As it is written, `#ref`.
+    pub name: &'static str,
+    /// Erlang's name of the type, `reference()`, checked with `is_reference`.
+    pub erlang: &'static str,
+    /// See [`tag`].
+    shape: u8,
+    /// Whether lib/Core.potion has `ref<T>` for `tagged<#ref, T>`, which is
+    /// how messages write it.
+    short: bool,
+}
+
+pub const KINDS: [Kind; 3] = [
+    Kind { name: "atom", erlang: "atom", shape: 2, short: true },
+    Kind { name: "port", erlang: "port", shape: 12, short: false },
+    Kind { name: "ref", erlang: "reference", shape: 11, short: true },
+];
+
+impl Type {
+    /// `ref<#timer>`, `atom<#node>`: `tagged<#ref, #timer>`.
+    pub fn tagged(kind: &str, tag: &str) -> Type {
+        Type::Native(TAGGED.into(), vec![Type::AtomLit(kind.into()), Type::AtomLit(tag.into())])
+    }
+
+    /// The kind and the tag of a tagged type.
+    pub fn tagged_parts(&self) -> Option<(&'static Kind, Option<&Type>)> {
+        match self {
+            Type::Native(n, args) if n == TAGGED => match args.first() {
+                Some(Type::AtomLit(k)) => KINDS.iter().find(|kind| kind.name == k).map(|kind| (kind, args.get(1))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the type is `tagged<#kind, ...>`.
+    pub fn is_kind(&self, kind: &str) -> bool {
+        self.tagged_parts().is_some_and(|(k, _)| k.name == kind)
+    }
+}
+
 /// A `type` that names a tagged type, `type Table = atom<#table>;`.
 struct TagName {
     module: String,
@@ -155,9 +203,10 @@ thread_local! {
     static TAG_NAMES: std::cell::RefCell<TagNames> = Default::default();
 }
 
-/// Whether `t` is `atom<#table>`, `ref<#timer>` or the like (not `atom<T>`).
+/// Whether `t` is `atom<#table>`, `ref`, `ref<#timer>` or the like (not
+/// `atom<T>`).
 fn is_tagged(t: &Type) -> bool {
-    matches!(t, Type::Native(n, tag) if (n == "atom" || n == "ref") && !matches!(tag[..], [Type::Var(_)]))
+    t.tagged_parts().is_some_and(|(_, tag)| !matches!(tag, Some(Type::Var(_))))
 }
 
 /// Whether messages show `t` by the name of a `type`: a tagged type, a union,
@@ -376,7 +425,7 @@ fn tag(t: &Type) -> u8 {
         Type::Float => 1,
         // A server may be a registered name, an atom (or a pid or a tuple:
         // see `disjoint_at`). `atom<#node>` is an atom.
-        Type::Native(n, _) if n == "atom" => 2,
+        t if t.tagged_parts().is_some() => t.tagged_parts().map_or(11, |(k, _)| k.shape),
         Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void | Type::Server(_) => 2,
         Type::String | Type::Bytes => 3,
         Type::List(_) => 4,
@@ -590,7 +639,7 @@ impl Type {
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(Type::widen).collect()),
             // A tag stays: `atom<#node>` is no `atom<#table>`.
-            Type::Native(n, _) if n == "ref" || n == "atom" => self.clone(),
+            Type::Native(n, _) if n == TAGGED => self.clone(),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
@@ -614,7 +663,13 @@ impl Type {
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
-            Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Native(n, args) => {
+                let t = Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?);
+                if let Some((k, Some(Type::Void))) = t.tagged_parts() {
+                    return Err(format!("the tag of a `{}` says what made it, as in `{TAGGED}<#{}, #mine>`: it cannot be `void`", k.name, k.name));
+                }
+                t
+            }
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Pattern(n, args) => Type::Pattern(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
@@ -699,6 +754,9 @@ impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(name) = tag_name(self) {
             return f.write_str(&name);
+        }
+        if let Some((k, Some(tag))) = self.tagged_parts().filter(|(k, _)| k.short) {
+            return write!(f, "{}<{tag}>", k.name);
         }
         let s = match self {
             Type::Int => "int",

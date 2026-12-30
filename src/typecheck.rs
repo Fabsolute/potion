@@ -7868,7 +7868,7 @@ impl FnCtx<'_> {
         }
         let mut node = args.pop().unwrap();
         let nt = self.expr(&mut node, scopes)?;
-        let want = Type::Native("atom".into(), vec![Type::AtomLit("node".into())]);
+        let want = Type::tagged("atom", "node");
         coerce(&want, &mut node, &nt).map_err(|err| CompileError::new(format!("`{sup}.on` takes a `node` (`Node.connect(...)`, `Node.list()`): {}", err.message), err.span))?;
         Ok(node)
     }
@@ -11751,8 +11751,10 @@ fn untestable_results(module: &Module) -> Result<()> {
         for f in ext.functions.iter().filter(|f| !f.unchecked) {
             let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
             let why = match &r {
-                Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it".to_string(),
-                Type::Native(n, _) if n == "atom" => "only \"is an atom\" can be checked, not what made it".to_string(),
+                r if r.tagged_parts().is_some() => {
+                    let what = r.tagged_parts().map_or("", |(k, _)| k.erlang);
+                    format!("only \"is {} {what}\" can be checked, not what made it", article(what))
+                }
                 Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types".to_string(),
                 Type::Struct(n, _) => format!("only \"is a `{n}`\" can be checked for that one, as it sits inside a `{n}` with other type arguments"),
                 _ => "only \"is a process\" can be checked, not the messages it takes".to_string(),
@@ -11825,6 +11827,8 @@ fn untestable_where(t: &Type, path: &mut Vec<Type>) -> Option<(Type, Option<Type
     match t {
         // Any value is an `unknown`: nothing to check.
         u if u.is_unknown() => None,
+        // Without a tag there is only the kind, which can be checked.
+        t if t.tagged_parts().is_some_and(|(_, tag)| tag.is_none()) => None,
         Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
         Type::Struct(n, _) if crate::codegen::extern_struct(n).is_some() => {
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
@@ -12338,7 +12342,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
     let atomic = |m: &Type| matches!(m, Type::Atom | Type::AtomLit(_) | Type::Bool);
     match t {
         Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) => Ok(()),
-        Type::Native(n, _) if n == "atom" => Ok(()),
+        t if t.is_kind("atom") => Ok(()),
         t if is_atom(t) => Ok(()),
         Type::Union(ms) if ms.iter().all(atomic) => Ok(()),
         t if number_union(t) => Ok(()),
@@ -12413,7 +12417,7 @@ fn atom_lits(t: &Type, out: &mut Vec<String>) {
 /// `ref<#tag>`: the reference that `monitor` (`#monitor`) or `send_after`
 /// (`#timer`) gives.
 fn tagged_ref(tag: &str) -> Type {
-    Type::Native("ref".into(), vec![Type::AtomLit(tag.into())])
+    Type::tagged("ref", tag)
 }
 
 /// Whether the elements of a list or map in `t` are unknown (`[]`).
@@ -13282,7 +13286,7 @@ fn common_type(types: &[Type]) -> Type {
     } else if known.iter().all(|t| matches!(t, Type::Int | Type::Int64)) && known.iter().any(|t| **t == Type::Int) {
         Type::Int
     } else if known.iter().any(|t| *t != known[0])
-        && known.iter().any(|t| matches!(t, Type::Native(n, _) if n == "atom"))
+        && known.iter().any(|t| t.is_kind("atom"))
         && known.iter().all(|t| **t == Type::Atom || list_widens(&Type::Atom, t))
     {
         // An `atom<#node>` next to an `atom` or an `atom<#table>`.
@@ -13477,7 +13481,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Pid(_) | Type::Server(_) => never(t),
         Type::Native(n, _) if n == "Sql" || n == "Html" => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
-        Type::Native(n, _) if n == "atom" => not_yet(t),
+        t if t.is_kind("atom") => not_yet(t),
         Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),
         Type::Native(n, _) if n != "regex" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
@@ -13786,8 +13790,10 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (u, f) if u.is_unknown() => *f != Type::Void,
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
-        // The tag is only for the compiler: `atom<#node>` is an atom.
-        (Type::Atom, Type::Native(n, _)) if n == "atom" => true,
+        // The tag is only for the compiler: `atom<#node>` is an atom, and a
+        // `ref<#timer>` is a `ref`.
+        (Type::Atom, f) if f.is_kind("atom") => true,
+        (e, f) if e.tagged_parts().zip(f.tagged_parts()).is_some_and(|((a, tag), (b, _))| a.name == b.name && tag.is_none()) => true,
         // An interface made from the other.
         (Type::Interface(i, args), Type::Interface(j, jargs)) if i != j && implemented(j, jargs, i).is_some_and(|zs| zs == *args) => true,
         // A server that implements the interface.
@@ -13867,7 +13873,8 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
     match t {
         Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
         Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
-        Type::Native(n, _) if n == "ref" || n == "atom" || n == "task" || n == "stream" || n == "Topic" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
+        t if t.tagged_parts().is_some() => t.tagged_parts().and_then(|(k, tag)| tag.map(|_| format!("what {} `{}` is about cannot be checked", article(k.name), k.name))),
+        Type::Native(n, _) if n == "task" || n == "stream" || n == "Topic" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
         Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is, or check a `{v}` itself in a function with `<{v}: json>`")),
         Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
         Type::List(e) => inner(e),

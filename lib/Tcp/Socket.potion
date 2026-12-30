@@ -1,16 +1,16 @@
 namespace Tcp;
 
 extern module gen_tcp {
-    unchecked function send(socket: unknown, data: bytes): Result<void, atom>;
-    unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<bytes, atom>;
-    unchecked function close(socket: unknown): void;
+    unchecked function send(socket: tagged<#port, #tcp>, data: bytes): Result<void, atom>;
+    unchecked function recv(socket: tagged<#port, #tcp>, size: int, timeout: int | #infinity): Result<bytes, atom>;
+    unchecked function close(socket: tagged<#port, #tcp>): void;
 }
 
 /// An open connection, from `Tcp.connect`, `Unix.connect` or a listener.
 /// Any process may write to it; one at a time reads. Reading waits until
 /// there is something, or `timeout` milliseconds, and gives `#closed` when
 /// the other end has closed. `handle` is Erlang's socket, for its `inet`.
-struct Socket(handle: unknown) {
+struct Socket(handle: tagged<#port, #tcp>) {
     /// Sends the bytes. `Ok()` says that they are on their way, not that
     /// they were read.
     export function write(s: Socket, data: bytes): Result<void, SocketError> {

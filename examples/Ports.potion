@@ -1,0 +1,33 @@
+// Tagged types: `tagged<#port, #cat>` is a port of Erlang's, tagged with what
+// made it. `atom<T>` and `ref<T>` are made the same way, in lib/Core.potion.
+// The tag is only known to the compiler: `Cat("hello")` does not compile, nor
+// does a port of another tag. `tagged<#port>` is any port.
+// (To run a program, `Command.run` in lib is what to use.)
+// Run: potion run examples/Ports.potion demo
+
+extern module erlang {
+    // At run time a tag cannot be checked, so the function is `unchecked`.
+    unchecked function open_port(what: (#spawn, list<int>), options: list<atom>): tagged<#port, #cat>;
+    unchecked function port_command(port: tagged<#port, #cat>, data: string): bool;
+    // Takes and gives any port.
+    function port_close(port: tagged<#port>): bool;
+}
+
+struct Cat(port: Handle) {
+    type Handle = tagged<#port, #cat>;
+}
+
+module Ports {
+    function open(): Cat -> Cat(erlang.open_port((#spawn, String.to_charlist("cat")), [#binary]));
+
+    // What `cat` writes back comes as a message, with the port in it.
+    export function demo(): string receives (tagged<#port, #cat>, (#data, string)) {
+        const cat = open();
+        defer erlang.port_close(cat.port);
+        erlang.port_command(cat.port, "hello");
+        return receive {
+            (_, (#data, text)) -> text,
+            after 2000 -> "nothing came",
+        };
+    }
+}

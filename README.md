@@ -188,6 +188,7 @@ repository that they were last tested with.
 | [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<#timer>`; `cancel_timer`, before and after it fires |
 | [examples/Tables.potion](examples/Tables.potion) | tagged atoms: `type Table = atom<#table>;`, so that only what `ets.new` gave goes to `ets.insert`, and still an `atom` where one is taken |
+| [examples/Ports.potion](examples/Ports.potion) | tagged types: `type Handle = tagged<#port, #cat>;`, a port of its own type, and `tagged<#port>` for any port |
 | [examples/Unknowns.potion](examples/Unknowns.potion) | `unknown`, a value of any type: a process that `receives unknown` and takes messages apart with `match`, an Erlang function that gives `unknown`, `Unknown.to<list<int>>` and `Unknown.to<Tagged<float>>` checking values all the way down |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |

@@ -9688,7 +9688,52 @@ fn timers_and_refs() {
         &dir,
         &["'Potion.Timers':demo() =:= {true, soon, late, false, none}", "is_reference('Potion.R':mine())", "'Potion.R':nobody()"],
     );
+    let ports = read_example("Ports.potion");
+    build_files(&[("Ports.potion", &ports)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["<<\"hello\">> =:= 'Potion.Ports':demo()"]);
+    // Any `ref`, which can be checked when the program runs, and a kind
+    // without a name in lib.
+    let any = r#"extern module erlang {
+    function make_ref(): ref;
+    function whereis as wrong(name: atom): ref;
+    unchecked function open_port(what: (#spawn, list<int>), options: list<atom>): tagged<#port, #cat>;
+    function port_close(port: tagged<#port>): bool;
+}
+module V {
+    struct Program(port: tagged<#port, #cat>);
+    export function same(): bool { const r = erlang.make_ref(); return keep(r) == r; }
+    function keep(r: ref): ref -> r;
+    export function timer(): ref receives #t -> keep(send_after(self(), #t, 1000));
+    export function wrong(): ref -> erlang.wrong(#nobody_here);
+    export function kind(x: ref | tagged<#port> | atom): string -> match (x) { _: ref -> "ref", _: tagged<#port> -> "port", _: atom -> "atom" };
+    export function cat(): (string, bool, string) {
+        const p = Program(erlang.open_port((#spawn, String.to_charlist("cat")), [#binary]));
+        return (kind(p.port), erlang.port_close(p.port), kind(erlang.make_ref()));
+    }
+}"#;
+    build_files(&[("V.potion", any)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.V':same()",
+            "is_reference('Potion.V':timer())",
+            "{<<\"port\">>, true, <<\"ref\">>} =:= 'Potion.V':cat()",
+            "try 'Potion.V':wrong() of _ -> false catch error:_ -> true end",
+        ],
+    );
     let cases: &[(&str, &str)] = &[
+        ("module U { type Cat = tagged<#port, #cat>; export function f(p: tagged<#port>): Cat -> p; }", "expected `Cat`, found `tagged<#port>`"),
+        ("module U { type Cat = tagged<#port, #cat>; export function f(p: tagged<#port, #dog>): Cat -> p; }", "expected `Cat`, found `tagged<#port, #dog>`"),
+        ("module U { export function f(r: ref): ref<#timer> -> r; }", "expected `ref<#timer>`, found `ref`"),
+        ("module U { export function f(r: ref<#a>): tagged<#port> -> r; }", "expected `tagged<#port>`, found `ref<#a>`"),
+        ("module U { export function f(): Result<Tcp.Socket, string> -> Ok(Tcp.Socket(\"hello\")); }", "expected `tagged<#port, #tcp>`, found `string`"),
+        ("module U { export function f(s: Udp.Socket): Tcp.Socket -> Tcp.Socket(s.handle); }", "expected `tagged<#port, #tcp>`, found `tagged<#port, #udp>`"),
+        ("module U { export function f(x: tagged<#string, #id>) {} }", "`tagged<...>` starts with what the value is at run time: `#atom`, `#port`, `#ref`, as in `tagged<#port, #tcp>`"),
+        ("module U { export function f(x: tagged<string, #id>) {} }", "`tagged<...>` starts with what the value is"),
+        ("module U { export function f(x: tagged<#port, void>) {} }", "it cannot be `void`"),
+        ("extern module erlang { function f(): tagged<#port, #a>; } module U {}", "at run time only \"is a port\" can be checked, not what made it"),
+        ("module U { export function f(x: ref<#a, #b>) {} }", "`ref` does not take 2 type arguments: there is `ref`, `ref<T>`"),
+        ("module U { type atom<T> = (T, T); }", "`atom` is a built-in type and cannot be redefined"),
         ("module U { export function f() receives #t { let t = send_after(self(), #t, 10); demonitor(t); } }", "expected `ref<#monitor>`, found `ref<#timer>`"),
         ("module U { export function f(r: ref<#monitor>): bool { return cancel_timer(r); } }", "expected `ref<#timer>`, found `ref<#monitor>`"),
         ("module U { export function f(r: ref<#monitor> | ref<#timer>) {} }", "ref<#monitor>"),

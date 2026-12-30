@@ -1,13 +1,13 @@
 namespace Tcp;
 
 extern module gen_tcp {
-    unchecked function accept(socket: unknown, timeout: int | #infinity): Result<unknown, atom>;
-    unchecked function close(socket: unknown): void;
+    unchecked function accept(socket: tagged<#port, #tcp>, timeout: int | #infinity): Result<tagged<#port, #tcp>, atom>;
+    unchecked function close(socket: tagged<#port, #tcp>): void;
 }
 
 /// Where clients connect, from `Tcp.listen` or `Unix.listen`. It closes with
 /// the process that made it. A `Tcp.Server` takes its connections by itself.
-struct Listener(handle: unknown) {
+struct Listener(handle: tagged<#port, #tcp>) {
     /// Waits for the next connection, which belongs to this process.
     export function accept(l: Listener, timeout: int | #infinity = #infinity): Result<Tcp.Socket, SocketError> {
         return match (gen_tcp.accept(l.handle, timeout)) {
