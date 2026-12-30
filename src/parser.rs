@@ -81,7 +81,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 16] = [
+pub const NATIVE_TYPES: [(&str, usize); 17] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -95,6 +95,7 @@ pub const NATIVE_TYPES: [(&str, usize); 16] = [
     ("pid", 1),
     ("server", 1),
     (crate::ast::TAGGED, 2),
+    (crate::ast::TAGGED, 1),
     ("unknown", 0),
     ("stream", 1),
     ("task", 1),
@@ -2498,7 +2499,7 @@ impl Parser {
                     let Some((_, arity)) = NATIVE_TYPES.iter().find(|(n, _)| *n == tname) else {
                         return Err(CompileError::new(format!("the compiler has no built-in type `{tname}`"), span));
                     };
-                    if params.len() != *arity {
+                    if !NATIVE_TYPES.contains(&(tname.as_str(), params.len())) {
                         return Err(CompileError::new(format!("built-in type `{tname}` takes {arity} type parameter(s)"), span));
                     }
                     let var = |i: usize| Type::Var(params[i].clone());
