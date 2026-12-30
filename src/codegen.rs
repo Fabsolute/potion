@@ -3775,11 +3775,25 @@ impl FnGen {
                 ));
                 out
             }
-            Stmt::Assert { pattern: None, value, span, .. } => {
+            Stmt::Assert { pattern: None, value, sides, span, .. } => {
                 // A comparison: `L = A, R = B, case L == R of true -> ok; false -> error(...) end`,
                 // so the failure shows both sides, each computed once.
                 let mut out = Vec::new();
                 let (test, detail) = match &value.kind {
+                    // Of structs: `value` calls their function on the two sides.
+                    _ if sides.is_some() => {
+                        let (op, a, b) = &**sides.as_ref().unwrap();
+                        let mut inner = env.clone();
+                        let mut held = Vec::new();
+                        for (name, side) in [(crate::ast::ASSERT_LEFT, a), (crate::ast::ASSERT_RIGHT, b)] {
+                            let v = self.fresh_var(name);
+                            out.push(format!("{{match,{line},{},{}}}", var(line, &v), self.expr(side, &env)));
+                            shadow(&mut inner, name, &v);
+                            held.push(var(line, &v));
+                        }
+                        let detail = format!("{{tuple,{line},[{{atom,{line},compare}},{},{},{}]}}", binary_lit(line, &op.to_string()), held[0], held[1]);
+                        (self.expr(value, &inner), detail)
+                    }
                     ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a_expr, b_expr) => {
                         let (a, b) = (self.expr(a_expr, &env), self.expr(b_expr, &env));
                         let (l, r) = (var(line, &self.fresh_var("assert@left")), var(line, &self.fresh_var("assert@right")));
