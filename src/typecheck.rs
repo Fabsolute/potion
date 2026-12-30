@@ -2191,6 +2191,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let mut lints = Vec::new();
     let module_name = module.name.clone();
     let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
+    for f in module.externs.iter().flat_map(|e| &e.functions) {
+        for t in f.params.iter().map(|p| &p.ty).chain([&f.ret]) {
+            check_keyed(t, &[], f.span)?;
+        }
+    }
+    for f in module.fields.iter().flatten() {
+        check_keyed(&f.ty, &[], f.span)?;
+    }
     for f in &mut module.functions {
         // (`T` of an inline function may be only in its body, in
         // `annotations<V, Field, T>()`: each call gives it.)
@@ -2353,9 +2361,26 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     Ok(())
 }
 
+/// `E[K]` in type `t`: `K` is an atom.
+fn check_keyed(t: &Type, bounds: &[Bound], at: Span) -> Result<()> {
+    let mut wrong = None;
+    t.each_var(&mut |n| {
+        if let Some((e, k)) = crate::ast::keyed(n).filter(|(_, k)| !bounds.iter().any(|b| b.param == *k && b.atom)) {
+            wrong = Some((e.to_string(), k.to_string()));
+        }
+    });
+    match wrong {
+        Some((e, k)) => Err(CompileError::new(format!("the key in `{e}[{k}]` is an atom: a function says so with `<{e}, {k}: atom>`"), at)),
+        None => Ok(()),
+    }
+}
+
 /// Checks a function's constraints: each names one of its type parameters,
 /// once, and is `number` or interfaces.
 fn check_bounds(f: &Function) -> Result<()> {
+    for (t, at) in f.params.iter().map(|p| (&p.ty, p.span)).chain([(&f.ret, f.span)]) {
+        check_keyed(t, &f.bounds, at)?;
+    }
     let mut seen: Vec<&str> = Vec::new();
     for b in &f.bounds {
         if !f.type_params.contains(&b.param) {
@@ -3713,6 +3738,15 @@ thread_local! {
 /// The constraint on type parameter `v` of the function being checked.
 fn bound_of(v: &str) -> Option<Bound> {
     BOUNDS.with(|b| b.borrow().iter().find(|b| b.param == v).cloned())
+}
+
+/// Whether a type is an atom, for `K: atom`.
+fn is_atom(t: &Type) -> bool {
+    t.members().iter().all(|m| match m {
+        Type::Atom | Type::AtomLit(_) => true,
+        Type::Var(v) => bound_of(v).is_some_and(|b| b.atom),
+        _ => false,
+    })
 }
 
 /// `T` of `<T: number>` in the function being checked.
@@ -6804,40 +6838,6 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
-                // `Keyword.get(options, #port)`: the result's type comes from
-                // the key.
-                if sig.lib && m == "Keyword" && matches!(func.as_str(), "get" | "get_all" | "has") && args.len() == 2 {
-                    let t = self.keyword_call(func, args, scopes, span)?;
-                    e.kind = ExprKind::ExternCall(ExternCall {
-                        module: crate::codegen::beam_module("Keyword"),
-                        function: func.clone(),
-                        args: std::mem::take(args),
-                        check: false,
-                        rust: None,
-                    });
-                    e.ty = Some(t.clone());
-                    return Ok(t);
-                }
-                // `Task.await_within` of a `task<void>`: `#ok | #none`.
-                if sig.lib && m == "Task" && func == "await_within" && args.len() == 2 {
-                    if let Type::Native(n, ts) = self.expr(&mut args[0].clone(), scopes)? {
-                        if n == "task" && ts[0] == Type::Void {
-                            self.expr(&mut args[0], scopes)?;
-                            let mt = self.expr(&mut args[1], scopes)?;
-                            coerce(&Type::Int, &mut args[1], &mt)?;
-                            e.kind = ExprKind::ExternCall(ExternCall {
-                                module: crate::codegen::TASK_MODULE.into(),
-                                function: "await_within_void".into(),
-                                args: std::mem::take(args),
-                                check: false,
-                                rust: None,
-                            });
-                            let t = Type::Union(vec![Type::AtomLit("ok".into()), Type::AtomLit("none".into())]);
-                            e.ty = Some(t.clone());
-                            return Ok(t);
-                        }
-                    }
-                }
                 let ty = self.call(&format!("{m}.{func}"), sig, args, scopes, span)?;
                 if let Some(ext) = &sig.external {
                     e.kind = ExprKind::ExternCall(ExternCall {
@@ -9031,6 +9031,17 @@ impl FnCtx<'_> {
         if t.is_unknown() {
             return self.bind_unknown(pattern, scopes);
         }
+        // `(==key, value)` on an `E`, `key` a `K` of `<K: atom>`: `value` is
+        // an `E[K]`.
+        if let (Type::Var(e), Pattern::Tuple(items, _)) = (t, &mut *pattern) {
+            if let [Pattern::Equal(k), value] = &mut items[..] {
+                if let Type::Var(k) = self.expr(k, scopes)? {
+                    if bound_of(&k).is_some_and(|b| b.atom) {
+                        return self.bind_pat(value, &Type::Var(format!("{e}[{k}]")), scopes);
+                    }
+                }
+            }
+        }
         match pattern {
             Pattern::Skip | Pattern::After(_) => Ok(Some(vec![])),
             Pattern::Or(alts, s) => {
@@ -10393,80 +10404,6 @@ impl FnCtx<'_> {
         Ok(t)
     }
 
-    /// The type of `Keyword.get`, `get_all` or `has` on a keyword list,
-    /// from the key, an atom literal.
-    fn keyword_call(&self, func: &str, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
-        let lt = self.expr(&mut args[0], scopes)?;
-        let Type::List(elem) = &lt else {
-            return Err(CompileError::new(format!("`Keyword.{func}` reads a keyword list, as in `[port: 4000, #inet]`, found `{lt}`"), args[0].span));
-        };
-        let ExprKind::Atom(key) = &args[1].kind else {
-            return Err(CompileError::new(
-                format!("the key of `Keyword.{func}` is written as an atom, as in `Keyword.{func}(options, #port)`: the type of the result comes from it"),
-                args[1].span,
-            ));
-        };
-        let key = key.clone();
-        self.expr(&mut args[1], scopes)?;
-        let mut values = Vec::new();
-        let mut bare = false;
-        for m in elem.members() {
-            match m {
-                Type::Tuple(ts) if ts.len() == 2 && (ts[0] == Type::AtomLit(key.clone()) || ts[0] == Type::Atom) => values.push(ts[1].clone()),
-                Type::AtomLit(a) if *a == key => bare = true,
-                Type::Atom => bare = true,
-                _ => {}
-            }
-        }
-        if values.is_empty() && !(func == "has" && bare) {
-            let mut keys: Vec<String> = Vec::new();
-            for m in elem.members() {
-                match m {
-                    Type::Tuple(ts) if ts.len() == 2 => match &ts[0] {
-                        Type::AtomLit(k) => keys.push(format!("`#{k}`")),
-                        Type::String => keys.push("string keys".into()),
-                        _ => {}
-                    },
-                    Type::AtomLit(a) if func == "has" => keys.push(format!("`#{a}`")),
-                    _ => {}
-                }
-            }
-            keys.dedup();
-            let has = if keys.is_empty() { format!("it has no {}", if func == "has" { "keys or atoms" } else { "keys" }) } else { format!("it has {}", keys.join(", ")) };
-            let what = if func == "has" { format!("holds neither `#{key}` nor `(#{key}, ...)`") } else { format!("has no key `#{key}`") };
-            let hint = if bare { format!(" (`#{key}` is there as an atom: `Keyword.has(options, #{key})` tells if it is)") } else { String::new() };
-            return Err(CompileError::new(format!("a `{lt}` {what}: {has}{hint}"), span));
-        }
-        // Every entry the key may pick: `[port: 4000, name: "shop"]`
-        // without a written type has `atom` keys, so `#name` may be either.
-        let mut picked: Vec<Type> = Vec::new();
-        for v in values {
-            if !picked.contains(&v) {
-                picked.push(v);
-            }
-        }
-        let value = if picked.len() == 1 {
-            picked.pop().expect("one type")
-        } else {
-            Type::union(picked.clone()).map_err(|_| {
-                let shown: Vec<String> = picked.iter().map(|t| format!("`{t}`")).collect();
-                CompileError::new(
-                    format!(
-                        "`#{key}` may pick an entry of {} in a `{lt}`, and those form no type: write the list's type, as in `[{key}: {}]`",
-                        shown.join(" or "),
-                        picked[0]
-                    ),
-                    span,
-                )
-            })?
-        };
-        Ok(match func {
-            "get" => Type::Union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), value]), Type::AtomLit("none".into())]),
-            "get_all" => Type::list(value),
-            _ => Type::Bool,
-        })
-    }
-
     /// `Cache.start(...)` of a server with type parameters, which the expected
     /// type may tell.
     fn is_generic_start(&self, e: &Expr) -> bool {
@@ -11410,6 +11347,12 @@ impl FnCtx<'_> {
                 bound.insert(v.clone(), t);
             }
         }
+        // `K: atom` before `E[K]` is looked up.
+        for b in sig.bounds.iter().filter(|b| b.atom) {
+            if let Some(t) = bound.get(&b.param).filter(|t| !is_atom(t)) {
+                return Err(CompileError::new(format!("`{name}` needs `{}` to be an atom, and here it is `{t}`", b.param), span));
+            }
+        }
         // A parameter the arguments do not determine is unknown (`?`), which
         // is only allowed where an empty list's element type could be.
         let subst = |t: &Type| {
@@ -11436,6 +11379,10 @@ impl FnCtx<'_> {
         }
         if sig.ret != Type::Void && !unknown_ok(&ret) && !(ret == Type::Void && sig.type_params.iter().all(|p| bound.contains_key(p))) {
             let missing: Vec<&String> = sig.type_params.iter().filter(|p| !bound.contains_key(*p)).collect();
+            // `Option<T>` of a `task<void>`.
+            if let Some(v) = sig.type_params.iter().find(|p| bound.get(*p) == Some(&Type::Void)).filter(|_| missing.is_empty()) {
+                return Err(CompileError::new(format!("`{name}` gives `{}`, and `{v}` is `void` here: there is no value to give", sig.ret), span));
+            }
             let what = missing.first().map(|p| format!("`{p}`")).unwrap_or_else(|| "a type parameter".into());
             return Err(CompileError::new(
                 format!("cannot tell what {what} is in this call of `{name}`: no argument gives it a type; give it by hand, as in `{name}<...>(...)`"),
@@ -11467,6 +11414,9 @@ impl FnCtx<'_> {
                 continue;
             };
             let p = &b.param;
+            if b.atom && !is_atom(t) {
+                return Err(CompileError::new(format!("`{name}` needs `{p}` to be an atom, and here it is `{t}`"), span));
+            }
             // (`None`: nothing to pass for what `T` is.)
             let value: Option<ExprKind> = 'value: {
                 if b.interfaces.is_empty() && !b.number {
@@ -12389,6 +12339,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
     match t {
         Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) => Ok(()),
         Type::Native(n, _) if n == "atom" => Ok(()),
+        t if is_atom(t) => Ok(()),
         Type::Union(ms) if ms.iter().all(atomic) => Ok(()),
         t if number_union(t) => Ok(()),
         Type::Union(ms) => {
@@ -13848,6 +13799,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
             let z = native_iterable(f).unwrap_or(Type::Void);
             z == Type::Void || (fits(&xs[0], &z) && fits(&z, &xs[0]))
         }
+        // A `K` of `<K: atom>`.
+        (Type::Atom, Type::Var(v)) if bound_of(v).is_some_and(|b| b.atom) => true,
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
         // Message, parameter and result types must be the same (up to

@@ -516,6 +516,8 @@ impl Resolved {
                 ">" => depth -= 1,
                 "," if depth == 0 => break,
                 "number" if depth == 0 => number = true,
+                // `<K: atom>` (see `atom_bound`)
+                "atom" if depth == 0 && txt(k - 1) == ":" => {}
                 // `<T: json>`: built in, like `number` (see `json_bound`)
                 "json" if depth == 0 && matches!(txt(k - 1), ":" | "&") => {}
                 _ if depth == 0 && is_ident(&self.tokens[k]) && matches!(txt(k - 1), ":" | "&") => {
@@ -531,6 +533,12 @@ impl Resolved {
             k += 1;
         }
         Some((number, interfaces))
+    }
+
+    /// `<K: atom>` of type parameter `sym`.
+    pub fn atom_bound(&self, sym: usize) -> bool {
+        let Some(s) = self.symbols.get(sym).filter(|_| self.bounds(sym).is_some()) else { return false };
+        self.tokens.get(s.def + 2).is_some_and(|t| t.text == "atom")
     }
 
     /// `<T: json>` (or `<T: json & Money>`) of type parameter `sym`.
@@ -2641,7 +2649,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         let prev = if k > 0 { txt(k - 1) } else { "" };
         // (`&`: `<T: Money & Named>`)
-        if !provide_keys.contains(&k) && !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "&" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
+        // `E[K]`: the key.
+        let keyed = prev == "[" && txt(k + 1) == "]" && k >= 2 && is_ident(&tokens[k - 2]) && txt(k - 2).starts_with(|c: char| c.is_ascii_uppercase());
+        if !keyed && !provide_keys.contains(&k) && !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "&" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
             continue;
         }
         let name = &tokens[k].text;

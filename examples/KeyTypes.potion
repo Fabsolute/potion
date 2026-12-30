@@ -1,0 +1,31 @@
+// `E[K]`: the type of what stands beside key `K` in an `E`. A function that
+// looks a key up gives the type that key has, and a key that is not there is
+// a compile error. `K: atom` is the atom the call writes.
+// Run: potion run examples/KeyTypes.potion demo
+
+module KeyTypes {
+    type Options = [port: int, name: string, size: int, #inet];
+
+    // On an `Options`, `get_or(options, #port, 80)` is an `int`, and its
+    // third argument has to be one.
+    function get_or<E, K: atom>(options: list<E>, key: K, other: E[K]): E[K] {
+        for (const entry in options) {
+            if (const (==key, value) = entry) {
+                return value;
+            }
+        }
+        return other;
+    }
+
+    // Every value of a tag, from a list that holds other things too.
+    function tagged<E, K: atom>(events: list<E>, tag: K): list<E[K]> {
+        return [(==tag, value) in events -> value];
+    }
+
+    export function demo(): (int, string, int, list<int>) {
+        const options: Options = [name: "tea", #inet, port: 4000];
+        const events: list<(#sold, int) | (#note, string)> = [(#sold, 1), (#note, "rain"), (#sold, 3)];
+        // `get_or(options, #prot, 80)` does not compile: there is no `#prot`.
+        return (get_or(options, #port, 80), get_or(options, #name, "?"), get_or(options, #size, 80), tagged(events, #sold));
+    }
+}

@@ -273,13 +273,15 @@ module Listen {
 - In a pattern, `[port: p, ...rest]` matches a list whose first entry is
   `(#port, p)`. There `x: int` is an entry too: to check the type of an
   element, write `(x: int)`.
-- The lib's `Keyword` reads them. The key is an atom literal, and the
-  result's type comes from it: on a `[port: int, #inet]`,
+- The lib's `Keyword` reads them. The result's type
+  [comes from the key](#types-by-key): on a `[port: int, #inet]`,
   `Keyword.get(options, #port)` is an `Option<int>` (the first entry with
   the key), `Keyword.get_all(options, #port)` a `list<int>` (all of them, in
   order), and `Keyword.has(options, #inet)` a `bool` (true for the atom
-  `#inet` and for an entry `(#inet, _)`). A key the type does not have is
-  an error, as is `get` of a key that is only there as an atom.
+  `#inet` and for an entry `(#inet, _)`). For `get` and `get_all` a key the
+  type does not have is an error, as is one that is only there as an atom;
+  `has` takes any atom. A key only known as an `atom` may be any of them:
+  `Option<int | string>`.
 - Without a written type, a literal's keys are `atom`s: `const o = [port:
   4000, name: "shop"]` is a `list<(atom, int) | (atom, string)>`. Then any
   key is accepted and may pick an entry of each type, so `Keyword.get(o,
@@ -1806,7 +1808,7 @@ module Totals {
 ```
 
 - A function's type parameter may have a constraint: `<T: number>`,
-  `<T: json>`, or interfaces, `<T: Money>`, `<T: Money & Named>`. Each call
+  `<T: json>`, `<K: atom>`, or interfaces, `<T: Money>`, `<T: Money & Named>`. Each call
   checks it: a `T: Money` is a struct that implements `Money`.
 - `number` is `int`, `int64` or `float`, or the type
   [`number`](#numbers-that-are-either-number), either of `int` and `float`.
@@ -1816,6 +1818,9 @@ module Totals {
   `div`. `%` is not there (a `float` has none). An integer literal is a `T`
   (`let total: T = 0;` is `0.0` when `T` is a `float`); a float literal is
   not.
+- `atom` is an atom, and the one a call writes if it writes one: `K: atom`
+  is `#port` for `f(#port)`. It is used with [`E[K]`](#types-by-key), stands
+  alone, and a `K` goes where an `atom` does.
 - A `T: Money` has the functions of `Money`: `m.add(x)` calls the value's
   struct, and `T.empty()` the struct `T` is, which needs no value.
 - `json` is a type with a JSON form, any type `Json.decode<T>` takes (see
@@ -1879,6 +1884,40 @@ module Totals {
 - In a guard, a `T: number` may be compared (`x > 10`), but not computed
   with (`x * 2`), nor compared with `==` to a literal: those depend on what
   `T` is when the program runs.
+
+### Types by key
+
+```potion
+module Lookup {
+    // `[port: 4000]` is `[(#port, 4000)]`.
+    export function find<E, K: atom>(entries: list<E>, key: K): Option<E[K]> {
+        for (const entry in entries) {
+            if (const (==key, value) = entry) {
+                return Ok(value);
+            }
+        }
+        return #none;
+    }
+
+    export function port(options: [port: int, name: string]): int {
+        return find(options, #port) ?? 80;       // `E[K]` is `int`
+    }
+}
+```
+
+- `E[K]` is the type of what stands beside key `K` in an `E`: with
+  `(#port, int) | (#name, string)` for `E`, it is `int` for `#port` and
+  `string` for `#name`. `E` and `K` are type parameters of the function,
+  and `K` has the [constraint](#constraints) `atom`. It may be the type of
+  a parameter too: `get_or<E, K: atom>(options: list<E>, key: K, other: E[K])`.
+- A call whose `E` has no `(K, ...)` is an error that lists the keys it has.
+  Several with the key, or a key only known as an `atom`, give the union of
+  their types.
+- In the function, the pattern `(==key, value)` on an `E`, with `key` a `K`,
+  gives an `E[K]`. No other pattern takes an `E` apart, as it may be any
+  type.
+- Only pairs have keys here, not yet the fields of a struct. Extern
+  functions, structs and `type`s cannot use `E[K]`.
 
 ### Iterable
 
@@ -2163,7 +2202,9 @@ module Prices {
   once (`limit < 1` raises `#badarg`). The first element whose `f` fails,
   in list order, raises at the call, and the rest are stopped.
 - A `task<void>` is work without a value: `await` gives none, and
-  `await_within` gives `#ok` or `#none`.
+  `Task.done_within(t, ms)` waits at most `ms` milliseconds and tells
+  whether it is done. It is an error for `await_within`, which has no value
+  to give then.
 - `Task.start(...)` as a statement gets a warning: to run work without
   waiting for it, use [`spawn { ... }`](#spawn-blocks).
 - `task<T>` has the limits of `pid<T>`: two task types (or a task and a
@@ -5263,7 +5304,7 @@ module LibTour {
 | `Clock` | `now_ms()`: `int`, milliseconds on a clock that never goes back, to measure how long something takes (`Clock.now_ms() - start`) |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; `Json.decode_texts<T>(fields)`: a struct from texts by name, as a form sends them; the type `Json` (see [JSON](#json)) |
-| `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
+| `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `done_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`, `resource(open, next, close)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped; the interface `Html.Renderable` (see [HTML](html.md)) |

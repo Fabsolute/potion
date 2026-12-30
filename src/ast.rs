@@ -625,7 +625,17 @@ impl Type {
     /// rebuilds unions.
     pub fn subst(&self, f: &dyn Fn(&str) -> Option<Type>) -> std::result::Result<Type, String> {
         Ok(match self {
-            Type::Var(n) => f(n).unwrap_or_else(|| self.clone()),
+            Type::Var(n) => match keyed(n) {
+                Some((e, k)) => {
+                    let part = |n: &str| match n.strip_prefix('#') {
+                        Some(a) => Type::AtomLit(a.into()),
+                        None if n == "atom" => Type::Atom,
+                        None => f(n).unwrap_or_else(|| Type::Var(n.into())),
+                    };
+                    value_of(&part(e), &part(k))?
+                }
+                None => f(n).unwrap_or_else(|| self.clone()),
+            },
             Type::List(e) => Type::list(e.subst(f)?),
             Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
             Type::Server(m) => Type::Server(Box::new(m.subst(f)?)),
@@ -645,19 +655,32 @@ impl Type {
 
     /// The type parameters in the type, each once, in order.
     pub fn vars(&self, out: &mut Vec<String>) {
+        let mut add = |n: &str| {
+            if !out.iter().any(|o| o == n) {
+                out.push(n.to_string());
+            }
+        };
+        self.each_var(&mut |n| match keyed(n) {
+            Some((e, k)) => [e, k].into_iter().filter(|p| !p.starts_with('#') && *p != "atom").for_each(&mut add),
+            None => add(n),
+        });
+    }
+
+    /// Each type parameter where it stands, `E[K]` as one.
+    pub fn each_var(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            Type::Var(n) if !out.contains(n) => out.push(n.clone()),
-            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.vars(out),
+            Type::Var(n) => f(n),
+            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.each_var(f),
             Type::Fn(ps, r) => {
-                ps.iter().for_each(|t| t.vars(out));
-                r.vars(out);
+                ps.iter().for_each(|t| t.each_var(f));
+                r.each_var(f);
             }
             Type::Map(k, v) => {
-                k.vars(out);
-                v.vars(out);
+                k.each_var(f);
+                v.each_var(f);
             }
             Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) | Type::Pattern(_, ts) => {
-                ts.iter().for_each(|t| t.vars(out))
+                ts.iter().for_each(|t| t.each_var(f))
             }
             _ => {}
         }
@@ -732,6 +755,70 @@ impl std::fmt::Display for Type {
 
 /// The name of a `NamedArg` that is `...args`.
 pub const SPREAD: &str = "...";
+
+/// `E[K]`, the type of what stands beside key `K` in an `E`, is a type
+/// parameter of that name until `E` is known: the names of `E` and `K`
+/// (or `#port`, `atom`).
+pub fn keyed(name: &str) -> Option<(&str, &str)> {
+    name.strip_suffix(']')?.split_once('[')
+}
+
+/// `E[K]` for these types: on `(#port, int) | (#name, string)`, `#port`
+/// gives `int`. An `atom` may be any of the keys.
+pub fn value_of(e: &Type, k: &Type) -> std::result::Result<Type, String> {
+    let unknown = |t: &Type| *t == Type::Void || matches!(t, Type::Var(n) if n == "?");
+    if let Some(t) = [e, k].into_iter().find(|t| unknown(t)) {
+        return Ok(t.clone());
+    }
+    let key = match k {
+        Type::AtomLit(a) => format!("#{a}"),
+        Type::Var(n) => n.clone(),
+        k if k.members().iter().all(|m| matches!(m, Type::Atom | Type::AtomLit(_))) => "atom".into(),
+        k => return Err(format!("a key is an atom, not a `{k}`")),
+    };
+    if let Type::Var(n) = e {
+        return Ok(Type::Var(format!("{n}[{key}]")));
+    }
+    if e.is_unknown() {
+        return Ok(e.clone());
+    }
+    // (A type parameter is any atom here.)
+    let any = Type::Atom;
+    let k = if matches!(k, Type::Var(_)) { &any } else { k };
+    let mut values: Vec<Type> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    let mut bare = false;
+    for m in e.members() {
+        match &m {
+            Type::Tuple(ts) if ts.len() == 2 => {
+                if !Type::disjoint(&ts[0], k) && !values.contains(&ts[1]) {
+                    values.push(ts[1].clone());
+                }
+                for t in ts[0].members() {
+                    let shown = match t {
+                        Type::AtomLit(a) => format!("`#{}`", atom_text(&a)),
+                        Type::String => "string keys".into(),
+                        t => format!("`{t}` keys"),
+                    };
+                    if !keys.contains(&shown) {
+                        keys.push(shown);
+                    }
+                }
+            }
+            m => bare |= matches!(k, Type::AtomLit(_)) && m == k,
+        }
+    }
+    if values.is_empty() {
+        let has = if keys.is_empty() { "it has no keys".to_string() } else { format!("it has {}", keys.join(", ")) };
+        let hint = if bare { format!(" (`{k}` is there as an atom, without a value)") } else { String::new() };
+        let a = if e.to_string().starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+        return Err(format!("{a} `{e}` has no key `{k}`: {has}{hint}"));
+    }
+    let shown: Vec<String> = values.iter().map(|t| format!("`{t}`")).collect();
+    Type::union(values).map_err(|_| {
+        format!("key `{k}` may be beside {} in a `{e}`, and those form no type: write the type with its keys, as in `[port: int]`", shown.join(" or "))
+    })
+}
 
 /// Whether a type parameter stands for any number of types: `...A`.
 pub fn many(name: &str) -> bool {
@@ -1673,6 +1760,8 @@ pub struct Function {
 pub struct Bound {
     pub param: String,
     pub number: bool,
+    /// `K: atom`: an atom, the one a call writes (`#port`) if it writes one.
+    pub atom: bool,
     /// `T: json`: a type with a JSON form; the call passes how to read and
     /// write it (see [`json_param`]).
     pub json: bool,
@@ -1686,7 +1775,7 @@ pub struct Bound {
 impl Bound {
     /// The constraint as written after `T: `.
     pub fn shown(&self) -> String {
-        let number = self.number.then(|| "number".to_string());
+        let number = self.number.then(|| "number".to_string()).or_else(|| self.atom.then(|| "atom".to_string()));
         let json = self.json.then(|| std::iter::once("json".to_string()).chain(self.direct.iter().map(|t| t.to_string())).collect::<Vec<_>>().join(" | "));
         number.into_iter().chain(json).chain(self.interfaces.iter().map(|t| t.to_string())).collect::<Vec<_>>().join(" & ")
     }

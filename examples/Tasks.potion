@@ -33,13 +33,13 @@ module Tasks {
         return (Task.map(items, price_of), Task.map_limit(items, 2, price_of));
     }
 
-    // A task with no result: `await_within` gives `#ok` or `#none`.
-    export function stopped(): (#ok | #none, Result<int, Failure>) {
+    // A task with no result: `done_within` says whether it is done.
+    export function stopped(): (bool, Result<int, Failure>) {
         const quick = Task.start(() -> {
             sleep(1);
         });
         const slow = Task.start(() -> price_of("a very long name"));
         Task.stop(slow);
-        return (Task.await_within(quick, 1000), try Task.await(slow));
+        return (Task.done_within(quick, 1000), try Task.await(slow));
     }
 }

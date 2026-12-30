@@ -484,8 +484,13 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
         let constrains = ci >= 2 && tokens[code[ci - 2]].text == "function";
         let mut depth = 0usize;
         let mut found = Vec::new();
-        for &j in &code[ci..] {
+        for (cj, &j) in code.iter().enumerate().skip(ci) {
             let t = &tokens[j];
+            // `E[K]`: the type beside key `K` in an `E`.
+            let keyed = |open: usize| {
+                let upper = |c: usize| code.get(c).is_some_and(|&k| tokens[k].kind == Kind::Word && tokens[k].text.starts_with(|c: char| c.is_uppercase()));
+                open > 0 && upper(open - 1) && upper(open + 1) && code.get(open + 2).is_some_and(|&k| tokens[k].text == "]")
+            };
             match t.text.as_str() {
                 "<" => {
                     depth += 1;
@@ -504,6 +509,8 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                 // `...`: any further parameters (`Fn<..., Request, Reply>`)
                 "," | "|" | "(" | ")" | "." | "->" | "..." => {}
                 "=" if declares && depth == 1 => {}
+                "[" if keyed(cj) => {}
+                "]" if keyed(cj - 2) => {}
                 ":" | "&" if constrains && depth == 1 => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
                 _ => break,
@@ -1567,6 +1574,14 @@ module I {
         let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if (a < b && b > a) {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn types_by_key() {
+        let src = "module M {\nexport function get<E,K:atom>(xs:list<E>,key:K,other:E[K]):Option<E[K]> {\nreturn a<m[k];\n}\n}\n";
+        let want = "module M {\n    export function get<E, K: atom>(xs: list<E>, key: K, other: E[K]): Option<E[K]> {\n        return a < m[k];\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 
     #[test]

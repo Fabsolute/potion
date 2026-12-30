@@ -2,6 +2,7 @@ extern module "Potion.task@" as Run {
     unchecked function start<T>(work: Fn<T>): task<T>;
     unchecked function await<T>(t: task<T>): T;
     unchecked function await_within<T>(t: task<T>, ms: int): Option<T>;
+    unchecked function done_within(t: task<void>, ms: int): bool;
     unchecked function stop<T>(t: task<T>): void;
     unchecked function map<T, U>(xs: list<T>, f: Fn<T, U>): list<U>;
     unchecked function map_limit<T, U>(xs: list<T>, limit: int, f: Fn<T, U>): list<U>;
@@ -32,9 +33,13 @@ module Task {
     export inline function await<T>(t: task<T>): T -> Run.await(t);
 
     /// Waits at most `ms` milliseconds: `#none` when the time is up; the
-    /// task goes on and can be awaited again. For a `task<void>`, `#ok` or
-    /// `#none`.
+    /// task goes on and can be awaited again. A `task<void>` has no result
+    /// to give: see `done_within`.
     export inline function await_within<T>(t: task<T>, ms: int): Option<T> -> Run.await_within(t, ms);
+
+    /// Waits at most `ms` milliseconds for a task with no result: whether it
+    /// is done. While it is `false` the task goes on and can be awaited again.
+    export inline function done_within(t: task<void>, ms: int): bool -> Run.done_within(t, ms);
 
     /// Stops the task (a finished one too); awaiting it then raises.
     export inline function stop<T>(t: task<T>): void -> Run.stop(t);

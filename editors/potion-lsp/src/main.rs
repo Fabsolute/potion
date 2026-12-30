@@ -3499,6 +3499,12 @@ fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<Comple
             detail: Some("a type with a JSON form: Json.decode<T> and Json.encode work on it".into()),
             ..Default::default()
         },
+        CompletionItem {
+            label: "atom".into(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some("the atom a call writes: E[K] is the type beside it in an E".into()),
+            ..Default::default()
+        },
     ]
 }
 
@@ -5380,6 +5386,9 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             }
             if number {
                 all.insert(0, "number".into());
+            }
+            if r.atom_bound(id) {
+                all.insert(0, "atom".into());
             }
             format!(": {}", all.join(" & "))
         });
@@ -7815,7 +7824,7 @@ mod tests {
         assert_eq!(labels, ["empty", "add", "name"]);
         let header = "module M {\n    function f<T: Mo\n}\n";
         let labels: Vec<String> = bound_completions(header, &tdp(1, 20)).into_iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["number", "json"]);
+        assert_eq!(labels, ["number", "json", "atom"]);
     }
 
     #[test]
@@ -8064,6 +8073,19 @@ mod tests {
         let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"sqrt".to_string()) && !labels.contains(&"square".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn types_by_key() {
+        // `K: atom` and `E[K]`: the parameters are found inside the brackets
+        let src = "module M {\n    export function get<E, K: atom>(xs: list<E>, key: K): list<E[K]> -> [(==key, v) in xs -> v];\n    export function f(): list<int> -> get([(#a, 1)], #a);\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let at = |line: usize, col: usize| r.tokens.iter().position(|t| (t.line, t.col) == (line, col)).unwrap();
+        let k = src.lines().nth(1).unwrap().find("E[K]").unwrap();
+        let (e, key) = (at(2, k), at(2, k + 2));
+        assert_eq!(item_hover(src, &r, r.refs[&e]).unwrap(), "type parameter E");
+        assert_eq!(item_hover(src, &r, r.refs[&key]).unwrap(), "type parameter K: atom");
+        assert!(hover_text(src, 2, 39).is_some_and(|h| h.contains("get<E, K: atom>") || h.contains("get<")), "{:?}", hover_text(src, 2, 39));
     }
 
     #[test]
