@@ -1,0 +1,67 @@
+// Files as streams: `File.lines` reads a file line by line and
+// `File.write_lines` writes one, with only a small part of it in memory.
+// `Stream.resource` makes such a stream of anything that has to be closed.
+// Run: potion run examples/FileStreams.potion demo
+
+module FileStreams {
+    // Stops at the first error. The file is closed when the loop is left.
+    export function first_error(path: string): Result<Option<string>, FileError> {
+        const lines = File.lines(path)?;
+        for (const line in lines) {
+            if (String.contains(line, "ERROR")) {
+                return Ok(Ok(line));
+            }
+        }
+        return Ok(#none);
+    }
+
+    // Reads and writes the same file: the new lines take the old ones' place
+    // once all are written.
+    export function keep_errors(path: string): Result<void, FileError> {
+        const errors = File.lines(path)? |> Stream.filter((line) -> String.contains(line, "ERROR"));
+        return File.write_lines(path, errors);
+    }
+
+    // The size of a file, from its parts.
+    export function size(path: string): Result<int, FileError> {
+        return Ok(File.chunks(path)? |> Stream.reduce(0, (sum, part) -> sum + Bytes.size(part)));
+    }
+
+    // Tickets from a machine that has to be switched off. Each run of the
+    // stream switches it on, and off when the run ends.
+    function tickets(log: pid<string>): stream<int> {
+        return Stream.resource(() -> switch_on(log), next_ticket, (_) -> {
+            send(log, "off");
+        });
+    }
+
+    function switch_on(log: pid<string>): int {
+        send(log, "on");
+        return 7;
+    }
+
+    function next_ticket(machine: int): Option<int> -> Ok(machine);
+
+    function heard(got: list<string>): list<string> receives string {
+        return receive {
+            text -> heard([...got, text]),
+            after 0 -> got,
+        };
+    }
+
+    export function demo(): Result<(Option<string>, string, int, list<int>, list<string>), FileError> receives string {
+        const dir = Path.join("_build", "file streams demo");
+        File.make_dir(dir)?;
+        const path = Path.join(dir, "app.log");
+        File.write_lines(path, ["start", "ERROR disk full", "retry", "ERROR no answer"])?;
+
+        const first = first_error(path)?;
+        keep_errors(path)?;
+        const left = File.read(path)?;
+        const bytes = size(path)?;
+
+        // Endless, but `take` ends the run.
+        const three = tickets(self()) |> Stream.take(3) |> Stream.to_list();
+        return Ok((first, left, bytes, three, heard([])));
+    }
+}

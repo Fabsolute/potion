@@ -360,6 +360,12 @@ extern module erlang {
     // Never returns.
     unchecked function exit as exit_with(reason: unknown): unknown;
 }
+extern module erlang as Running {
+    unchecked function get(key: atom): list<(ref<#open>, Fn<void>)> | #undefined;
+    unchecked function put(key: atom, open: list<(ref<#open>, Fn<void>)>): unknown;
+    unchecked function erase(key: atom): unknown;
+    unchecked function make_ref(): ref<#open>;
+}
 extern module supervisor {
     unchecked function start_link(name: (atom, atom), callbacks: atom, arg: unknown): unknown;
     unchecked function start_link as start_link_unnamed(callbacks: atom, arg: unknown): unknown;
@@ -1147,6 +1153,55 @@ module "Potion.keyed@" {
 
     export function "start_on@"(pool: atom, key: unknown, at: atom): unknown {
         return at == erlang.node() ? start_here(pool, key) : on(at, #"start@", [pool, key]);
+    }
+}
+
+// What the streams that run in this process have open, the last opened
+// first. A `for` over a stream takes a `mark` before its first element and
+// closes what came after it when it ends. A stream only makes its elements
+// inside such a run, and one run is inside another or after it, so what is
+// open after the mark belongs to the run.
+module "Potion.stream@" {
+    type Opened = list<(ref<#open>, Fn<void>)>;
+
+    export function mark(): Opened -> match (Running.get(#"Potion.stream@")) {
+        #undefined -> [],
+        open -> open,
+    };
+
+    function keep(open: Opened) {
+        if (open == []) {
+            Running.erase(#"Potion.stream@");
+        } else {
+            Running.put(#"Potion.stream@", open);
+        }
+    }
+
+    export function add(close: Fn<void>): ref<#open> {
+        const id = Running.make_ref();
+        keep([(id, close), ...mark()]);
+        return id;
+    }
+
+    /// Closes one, whose stream came to its end.
+    export function ended(id: ref<#open>) {
+        const open = mark();
+        keep([(other, close) in open if other != id -> (other, close)]);
+        for (const (other, close) in open if other == id) {
+            close();
+        }
+    }
+
+    /// Closes what was opened after `before`, the last opened first, all of
+    /// it also when closing one raises.
+    export function close(before: Opened) {
+        const open = mark();
+        if (List.length(open) > List.length(before)) {
+            const [(_, last), ...rest] = open;
+            keep(rest);
+            defer close(before);
+            last();
+        }
     }
 }
 

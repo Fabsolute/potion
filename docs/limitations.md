@@ -105,7 +105,7 @@ Behaviour to be aware of:
   Elixir and network access the first time.
 - Streams (`stream<T>`) cannot be used in `extern` declarations, so Erlang
   and Elixir code (Elixir's `Stream` and `Enum`) does not take or give
-  them yet; there is no `File.lines` stream yet, and `flat_map` takes a
+  them yet, and `flat_map` takes a
   function that gives a list, not a stream.
 - Tasks (`task<T>`) cannot be used in `extern` declarations either, so
   Erlang and Elixir code (Elixir's `Task`) does not take or give them; a
