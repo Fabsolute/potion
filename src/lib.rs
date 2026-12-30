@@ -18,6 +18,7 @@ pub mod fields;
 pub mod foreign;
 pub mod html;
 pub mod inline;
+pub mod kept;
 pub mod lexer;
 pub mod lock;
 pub mod parser;
@@ -2931,6 +2932,9 @@ pub fn otp_version_ok() -> Result<(), String> {
     CHECKED
         .get_or_init(|| {
             let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+            if kept::erlang_files().is_some_and(|e| e.release >= MIN_OTP) {
+                return Ok(());
+            }
             let Ok(out) = Command::new(&erl).args(["-noshell", "-eval", "io:put_chars(erlang:system_info(otp_release)), halt()."]).output() else {
                 return Ok(());
             };

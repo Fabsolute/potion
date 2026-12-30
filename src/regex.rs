@@ -5,7 +5,7 @@
 
 use crate::ast::{Expr, ExprKind, Module, Stmt};
 use crate::error::{CompileError, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -76,6 +76,17 @@ pub fn keep_running(patience: Duration) {
     c.patience = patience;
 }
 
+/// These are valid: an earlier build asked.
+pub fn trust(valid: &[(String, String)]) {
+    CHECKER.lock().unwrap_or_else(|e| e.into_inner()).known.extend(valid.iter().map(|k| (k.clone(), None)));
+}
+
+/// The patterns and flags that were asked for and are valid.
+pub fn valid() -> Vec<(String, String)> {
+    let c = CHECKER.lock().unwrap_or_else(|e| e.into_inner());
+    c.asked.iter().filter(|k| c.known.get(*k) == Some(&None) && !c.unsure.contains(*k)).cloned().collect()
+}
+
 /// Ends the Erlang process, if one runs.
 pub fn stop() {
     CHECKER.lock().unwrap_or_else(|e| e.into_inner()).engine = None;
@@ -93,6 +104,10 @@ struct Checker {
     patience: Duration,
     /// The answers so far, by pattern and flags.
     known: HashMap<(String, String), Verdict>,
+    /// The literals of all checks, for [`valid`].
+    asked: HashSet<(String, String)>,
+    /// Those that count as valid because no answer came.
+    unsure: HashSet<(String, String)>,
     /// No new process before this: the last one did not even start well.
     rest_until: Option<Instant>,
 }
@@ -102,7 +117,7 @@ const MAX_KNOWN: usize = 1000;
 
 impl Checker {
     fn new() -> Checker {
-        Checker { engine: None, keep: false, patience: Duration::from_secs(60), known: HashMap::new(), rest_until: None }
+        Checker { engine: None, keep: false, patience: Duration::from_secs(60), known: HashMap::new(), asked: HashSet::new(), unsure: HashSet::new(), rest_until: None }
     }
 
     /// The first literal that is not valid.
@@ -110,9 +125,11 @@ impl Checker {
         let mut new: Vec<(String, String)> = Vec::new();
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
+            self.asked.clear();
         }
         for l in all {
             let key = (l.pattern.clone(), l.flags.clone());
+            self.asked.insert(key.clone());
             if !self.known.contains_key(&key) && !new.contains(&key) {
                 new.push(key);
             }
@@ -153,6 +170,7 @@ impl Checker {
             if late {
                 // Not asked again: the next check would wait as long.
                 self.known.extend(new.iter().map(|k| (k.clone(), None)));
+                self.unsure.extend(new.iter().cloned());
                 return;
             }
             if fresh && got == 0 {

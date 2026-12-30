@@ -2556,6 +2556,47 @@ fn elixir_extern_calls() {
 }
 
 /// Writes `files` (paths under `root`) and a `potion.toml` naming the project.
+/// What did not change since the last build is not compiled again.
+#[test]
+fn builds_only_what_changed() {
+    let root = std::env::temp_dir().join(format!("potion-test-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let one = |n: u32| format!("module One {{ export function n(): int -> {n}; }}\n");
+    write_project(&root, &[
+        ("src/One.potion", &one(1)),
+        ("src/Two.potion", "module Two { export function n(): int -> One.n() + 1; }\n"),
+        ("src/Gone.potion", "module Gone { }\n"),
+    ]);
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let build = |args: &[&str], unchanged: u32| {
+        let (ok, out, err) = potion(args);
+        assert!(ok, "{err}");
+        let line = out.lines().find(|l| l.starts_with("unchanged: ")).unwrap_or("unchanged: 0").to_string();
+        assert_eq!(line.split(' ').nth(1), Some(unchanged.to_string().as_str()), "{out}");
+    };
+    let beam = |m: &str| root.join("_build").join(format!("Potion.{m}.beam"));
+    build(&["build"], 0);
+    let first = std::fs::metadata(beam("Two")).unwrap().modified().unwrap();
+    build(&["build"], 3);
+    assert_eq!(std::fs::metadata(beam("Two")).unwrap().modified().unwrap(), first);
+    std::fs::write(root.join("src/One.potion"), one(2)).unwrap();
+    build(&["build"], 2);
+    assert!(potion(&["run", "Two", "n"]).1.ends_with("3\n"));
+    // A file that something else wrote is not one of ours.
+    std::fs::write(beam("Two"), "").unwrap();
+    build(&["build"], 2);
+    assert!(potion(&["run", "Two", "n"]).1.ends_with("3\n"));
+    std::fs::remove_file(root.join("src/Gone.potion")).unwrap();
+    build(&["build", "--clean"], 0);
+    assert!(beam("Two").exists() && !beam("Gone").exists());
+    let (ok, _, err) = potion(&["check", "--clean"]);
+    assert!(!ok && err.contains("--clean"), "{err}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn write_project(root: &Path, files: &[(&str, &str)]) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -2927,7 +2968,7 @@ fn erlang_and_elixir_files_in_projects() {
         potion::erlc(&forms, &project.output).unwrap();
     }
     let src = potion::foreign::sources(&project);
-    potion::foreign::write_bridges(&project, &outs).unwrap();
+    potion::foreign::write_bridges(&project, &outs, &mut potion::kept::Kept::read(&project.output)).unwrap();
     assert_eq!(project.output.join("Elixir.Potion.Shop.beam").is_file(), with_elixir);
     let built = potion::foreign::compile(&project, &src, &[]).unwrap();
     assert_eq!(built.len(), if with_elixir { 2 } else { 1 });

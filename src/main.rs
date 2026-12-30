@@ -5,7 +5,7 @@ const USAGE: &str = "\
 Potion compiler v0.1 — compiles .potion files to BEAM modules
 
 USAGE:
-    potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
+    potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback] [--clean]
     potion check [<file.potion>...] [-I <dir>]
     potion doc   [<file.potion>...] [-o <dir>]
                               write HTML pages of the exported declarations and
@@ -65,6 +65,8 @@ OPTIONS:
     -I <dir>      Extra directory to search for modules (repeatable)
     --emit-erl    Also write the generated code as readable Erlang (Potion.<Module>.erl)
     --keep-abstr  Keep the Erlang abstract format file (Potion.<Module>.abstr) erlc compiled
+    --clean       Delete what earlier builds made and compile everything anew
+                  (`build`, `test`, `release`; Hex packages stay)
     --no-nif      Do not build the Rust NIF for pure functions (BEAM code only;
                   implies --beam-fallback)
     --beam-fallback
@@ -91,6 +93,8 @@ struct Opts {
     beam_fallback: bool,
     target: Option<String>,
     watch: bool,
+    /// `--clean`: nothing of earlier builds is used.
+    clean: bool,
     /// `--name shop@10.0.0.5` (`start`, `run`): a node of that name.
     name: Option<String>,
     rest: Vec<String>,
@@ -127,6 +131,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut rest = Vec::new();
     let mut target = None;
     let mut watch = false;
+    let mut clean = false;
     let mut name = None;
     let mut lines = Vec::new();
     let mut it = args.iter();
@@ -146,6 +151,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--beam-fallback" => beam_fallback = true,
             "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
             "--watch" => watch = true,
+            "--clean" => clean = true,
             "--name" => name = Some(it.next().ok_or("--name needs the node's name, as in `--name shop@10.0.0.5`")?.clone()),
             _ if a.ends_with(".potion") => {
                 files.push(PathBuf::from(a));
@@ -160,7 +166,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, name, rest, lines })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, clean, name, rest, lines })
 }
 
 fn main() -> ExitCode {
@@ -361,8 +367,20 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // Tests are built apart from the program.
     let out_dir = if cmd == "test" { out_dir.join("test") } else { out_dir };
     let no_nif = opts.no_nif || project.as_ref().is_some_and(|p| p.no_nif);
+    let given_out = opts.out_dir.is_some();
     let opts = &Opts { out_dir: Some(out_dir), no_nif, ..opts.clone() };
     let out_dir = opts.out_dir.as_ref().unwrap();
+    if opts.clean {
+        if !matches!(cmd, "build" | "test" | "release") {
+            return Err("error: `--clean` is an option of `potion build`, `potion test` and `potion release`".into());
+        }
+        // Everything in a project's own output directory is a build's; where
+        // `-o` says, or next to the project's files, may be other files.
+        let own = !given_out && project.as_ref().is_some_and(|p| !p.root.starts_with(&p.output));
+        potion::kept::clean(out_dir, own)?;
+    }
+    let mut kept = potion::kept::Kept::read(out_dir);
+    potion::regex::trust(kept.regexes());
 
     // Without the NIF, pure functions only exist as BEAM code.
     let fallback = opts.beam_fallback || project.as_ref().is_some_and(|p| p.beam_fallback);
@@ -382,6 +400,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         None if opts.files.is_empty() => potion::compile_sources_with(Vec::new(), &opts.search, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
     };
+    kept.add_regexes(potion::regex::valid());
     let mut run_module = None;
     if cmd == "start" && project.as_ref().is_none_or(|p| p.application.is_none()) {
         return Err(format!("error: `start` needs a {} with `[application] supervisor = \"App\"`", potion::project::FILE));
@@ -457,6 +476,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "check" {
+        kept.write();
         for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none() && !o.lib && o.module != potion::config::MODULE) {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
@@ -470,11 +490,11 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
 
     let mut linux_nifs = Vec::new();
-    let mut loaded: Vec<String> = Vec::new();
+    let mut loaded: Vec<(String, String)> = Vec::new();
     // Every module's code, then all of them compiled at once.
     let mut written: Vec<PathBuf> = Vec::new();
     let mut stale: Vec<PathBuf> = Vec::new();
-    let mut stamps: Vec<(PathBuf, &str)> = Vec::new();
+    let mut new: Vec<(String, &str)> = Vec::new();
     for out in outputs.iter().filter(|o| !o.extern_only) {
         if let Some(t) = target {
             let dir = out_dir.join("release").join("native-out");
@@ -483,32 +503,22 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
                 linux_nifs.extend(potion::build_nif_linux(out, out_dir, t.platform(), &dir)?);
             }
         }
-        let forms_path = potion::write_forms(out, out_dir).map_err(|e| format!("error: {e}"))?;
-        // `potion repl` starts often with the same build: a module whose
-        // code did not change is not compiled again.
-        let stamp = out_dir.join(".repl").join(format!("{}.stamp", out.beam()));
-        let beam_file = potion::beam_path(&forms_path, out_dir);
-        // (A beam written after its stamp, by `/reload` or `potion build`,
-        // is not trusted.)
-        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        let same = cmd == "repl"
-            && matches!((modified(&beam_file), modified(&stamp)), (Some(b), Some(s)) if b <= s)
-            && std::fs::read_to_string(&stamp).is_ok_and(|s| s == out.forms);
+        // A module whose code did not change is not compiled again.
+        let same = kept.is_built(&out.beam(), &out.forms);
+        let forms_path = if same && !opts.keep_abstr && !opts.emit_erl {
+            out_dir.join(format!("{}.abstr", out.beam()))
+        } else {
+            potion::write_forms(out, out_dir).map_err(|e| format!("error: {e}"))?
+        };
         if !same {
             stale.push(forms_path.clone());
-            if cmd == "repl" {
-                stamps.push((stamp, &out.forms));
-            }
+            new.push((out.beam(), &out.forms));
         }
         written.push(forms_path);
     }
+    let unchanged = written.len() - stale.len();
     potion::erlc_all(&stale, out_dir)?;
-    if !stamps.is_empty() {
-        let _ = std::fs::create_dir_all(out_dir.join(".repl"));
-        for (stamp, forms) in stamps {
-            let _ = std::fs::write(&stamp, forms);
-        }
-    }
+    new.iter().for_each(|(name, forms)| kept.built(name, forms));
     for (out, forms_path) in outputs.iter().filter(|o| !o.extern_only).zip(written) {
         let beam = potion::beam_path(&forms_path, out_dir);
         let erl = if opts.emit_erl { Some(potion::write_erl(&forms_path, out_dir)?) } else { None };
@@ -517,19 +527,26 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         }
         let nif = if opts.no_nif { None } else { potion::build_nif(out, out_dir, None)? };
         if cmd == "build" {
-            println!("wrote {}", beam.display());
+            if stale.contains(&forms_path) {
+                println!("wrote {}", beam.display());
+            }
             if let Some(erl) = erl {
                 println!("wrote {} (readable Erlang version)", erl.display());
             }
             if let Some(nif) = nif {
                 println!("wrote {} (native code for pure functions)", nif.display());
-                loaded.push(out.module.clone());
+                loaded.push((out.module.clone(), nif.file_stem().unwrap_or_default().to_string_lossy().to_string()));
             }
         }
     }
     // Once every module is written (the native functions' module too).
-    for module in &loaded {
-        if !potion::nif_loaded(module, out_dir)? {
+    for (module, native) in &loaded {
+        if kept.loads(native) {
+            continue;
+        }
+        if potion::nif_loaded(module, out_dir)? {
+            kept.loaded(native);
+        } else {
             if options.beam_fallback {
                 eprintln!("warning: the NIF library of {module} did not load; its pure functions will run as BEAM code");
             } else {
@@ -547,13 +564,17 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
     // Erlang and Elixir files, after the Potion modules they may use.
     if let Some(p) = &project {
-        potion::foreign::write_bridges(p, &outputs).map_err(|e| format!("error: {e}"))?;
+        potion::foreign::write_bridges(p, &outputs, &mut kept).map_err(|e| format!("error: {e}"))?;
         let built = potion::foreign::compile(p, &foreign, &dep_paths).map_err(|e| format!("error: {e}"))?;
         if cmd == "build" {
             for f in built {
                 println!("compiled {}", f.display());
             }
         }
+    }
+    kept.write();
+    if cmd == "build" && unchanged > 0 {
+        println!("unchanged: {unchanged} module{}", if unchanged == 1 { "" } else { "s" });
     }
     // The Hex packages' own application names, from their `.app` files.
     let mut apps: Vec<String> = Vec::new();
