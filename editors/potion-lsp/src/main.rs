@@ -7895,10 +7895,12 @@ mod tests {
         assert!(hover_text(src, 1, 24).unwrap().starts_with("export native type stream<T>"));
         assert_eq!(hover_text(src, 5, 19).as_deref(), Some("x: int"));
         assert_eq!(hover_text(src, 8, 16).as_deref(), Some("y: int"));
-        // all of `Stream` is portable: offered in a pure function too
+        // all of `Stream` is portable, so offered in a pure function too,
+        // except `resource`: it opens and closes something
         let stream = module_exports(&lib_file("Stream").unwrap()).unwrap();
         assert!(stream.iter().any(|i| i.label == "take"));
-        assert!(stream.iter().all(|i| callable_from_pure(i.detail.as_deref())));
+        let not_pure: Vec<&str> = stream.iter().filter(|i| !callable_from_pure(i.detail.as_deref())).map(|i| i.label.as_str()).collect();
+        assert_eq!(not_pure, ["resource"]);
     }
 
     #[test]
