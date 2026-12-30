@@ -388,7 +388,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(p) => p.rust_setup().map_err(|e| format!("error: {e}"))?,
         None => potion::RustSetup::default(),
     };
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", all_lib: cmd == "repl", ..Default::default() };
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", all_lib: cmd == "repl", cache: matches!(cmd, "build" | "run" | "start" | "test" | "release").then(|| out_dir.join(potion::cache::FILE)), ..Default::default() };
     // Hex packages: fetched (if needed) and compiled first: Potion packages
     // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {

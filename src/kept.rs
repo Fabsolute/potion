@@ -142,7 +142,7 @@ pub fn clean(out_dir: &Path, own: bool) -> Result<(), String> {
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().to_string());
         let code = [".beam", ".so", ".dll", ".app", ".abstr"].iter().any(|e| name.ends_with(e));
         let ours = name.starts_with("Potion.") || name.starts_with("Elixir.Potion.");
-        if path.is_file() && (code && (own || ours) || name == FILE || name == ".elixir-stamp") {
+        if path.is_file() && (code && (own || ours) || name == FILE || name == crate::cache::FILE || name == ".elixir-stamp") {
             std::fs::remove_file(&path).map_err(|e| failed(&path, e))?;
         }
     }

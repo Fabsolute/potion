@@ -376,3 +376,15 @@ mod tests {
         }
     }
 }
+
+/// The lib's texts, as a number.
+pub fn fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    static F: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        let mut h = std::hash::DefaultHasher::new();
+        FILES.hash(&mut h);
+        std::env::current_exe().and_then(|p| p.metadata()).map(|m| (m.len(), m.modified().ok())).ok().hash(&mut h);
+        h.finish()
+    })
+}

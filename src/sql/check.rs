@@ -34,7 +34,7 @@ pub fn is_builtin(name: &str) -> bool {
 }
 
 /// A column of what a statement gives.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub name: String,
     pub ty: SqlType,

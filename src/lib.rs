@@ -4,6 +4,7 @@
 pub mod arity;
 pub mod ast;
 pub mod builtin;
+pub mod cache;
 pub mod codegen;
 pub mod comptime;
 pub mod config;
@@ -107,6 +108,10 @@ pub struct Options {
     pub asked: Vec<ast::Ask>,
     /// Texts that replace those of the project's files on disk.
     pub texts: Vec<(PathBuf, String)>,
+    /// The file that keeps what modules gave (see [`cache`]).
+    pub cache: Option<PathBuf>,
+    /// Entries that this compile does not need stay in it.
+    pub cache_all: bool,
 }
 
 /// See [`Options::prompt`].
@@ -142,7 +147,7 @@ pub enum Tests {
 
 /// A test of a compiled module: its name, the function that runs it, and
 /// where its `test` block is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestInfo {
     pub name: String,
     pub function: String,
@@ -152,7 +157,7 @@ pub struct TestInfo {
 }
 
 /// The Rust code a program's pure functions may call through `extern rust`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RustSetup {
     /// `[rust-dependencies]`: crate name and its Cargo.toml value (`"0.2"`,
     /// `{ version = "1", features = [...] }`), as TOML text.
@@ -213,6 +218,7 @@ impl RustSetup {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompileOutput {
     /// The BEAM module name (also the `.beam` file stem).
     pub module: String,
@@ -237,7 +243,8 @@ pub struct CompileOutput {
     /// compile (`forms` is empty, `module` is the file name).
     pub extern_only: bool,
     /// `module` or `struct`.
-    pub kind: &'static str,
+    #[serde(deserialize_with = "cache::kind")]
+    pub kind: cache::Kind,
     /// The files of a `partial` declaration (see `partial`), with their
     /// text: a warning's `Span::file` picks one. Empty for one file.
     pub parts: Vec<(PathBuf, String)>,
@@ -407,6 +414,18 @@ struct Unit {
     group: usize,
     /// Warnings found while merging `partial` declarations.
     notes: Vec<Warning>,
+    held: Held,
+}
+
+/// What the [`cache`] has, or will get, of a unit.
+#[derive(Clone, Default)]
+struct Held {
+    key: Option<cache::Key>,
+    /// Found: `module` is one of its two forms.
+    entry: Option<Rc<cache::Entry>>,
+    typed: Option<ast::Module>,
+    checked: Option<ast::Module>,
+    names: Vec<String>,
 }
 
 /// Gives every declaration of a file (of a group) a `use` line's `used` as
@@ -448,6 +467,7 @@ struct Whole<'a> {
     lib_names: &'a [String],
     /// Whether the lib (`true`), or package `k`, sees a declaration.
     sees: &'a dyn Fn(bool, usize, &str) -> bool,
+    cache: Option<&'a std::cell::RefCell<cache::Cache>>,
     /// The shared extern declarations of each package.
     shareds: &'a [externs::Shared],
     index: &'a externs::ExternIndex,
@@ -854,7 +874,7 @@ fn compile_units(
                     .into_iter()
                     .map(|module| {
                         let (path, source) = files[module.span.file as usize].clone();
-                        Unit { package: 0, path, source, module, lib: false, parts: parts.clone(), group: groups, notes: Vec::new() }
+                        Unit { package: 0, path, source, module, lib: false, parts: parts.clone(), group: groups, notes: Vec::new(), held: Held::default() }
                     })
                     .collect();
                 for w in warnings {
@@ -1054,7 +1074,7 @@ fn compile_units(
         let source = text.to_string();
         std::iter::once(m)
             .chain(hidden)
-            .map(|module| Unit { package: 0, path: path.clone(), source: source.clone(), module, lib: true, parts: Vec::new(), group, notes: Vec::new() })
+            .map(|module| Unit { package: 0, path: path.clone(), source: source.clone(), module, lib: true, parts: Vec::new(), group, notes: Vec::new(), held: Held::default() })
             .collect::<Vec<Unit>>()
     };
     let mut lib: Vec<Unit> = builtin::FILES
@@ -1097,7 +1117,7 @@ fn compile_units(
         if !units.iter().any(|u| u.package == package && u.module.name == name) {
             let marks = |m: &ast::Module| m.provide.marked.or_else(|| m.supervisor.iter().flat_map(|s| &s.children).find(|c| c.provided).map(|c| c.span));
             if let Some((u, span)) = units.iter().filter(|u| u.package == package).find_map(|u| Some((u, marks(&u.module)?))) {
-                units.push(Unit { package, path: u.path.clone(), source: u.source.clone(), module: parser::empty_provide_block(name, span), lib: false, parts: u.parts.clone(), group: usize::MAX / 2 - package, notes: Vec::new() });
+                units.push(Unit { package, path: u.path.clone(), source: u.source.clone(), module: parser::empty_provide_block(name, span), lib: false, parts: u.parts.clone(), group: usize::MAX / 2 - package, notes: Vec::new(), held: Held::default() });
             }
         }
     }
@@ -1112,7 +1132,7 @@ fn compile_units(
         let u = &units[k];
         // (Its source is only the function's: see `config_text`.)
         let text = config::text(&f, u.parts.get(f.span.file as usize).map_or(u.source.as_str(), |(_, t)| t.as_str()));
-        units.push(Unit { package: 0, path: u.path.clone(), source: text, module: config::module(&format!("{module}.{name}")), lib: false, parts: Vec::new(), group: usize::MAX / 2 + 1, notes: Vec::new() });
+        units.push(Unit { package: 0, path: u.path.clone(), source: text, module: config::module(&format!("{module}.{name}")), lib: false, parts: Vec::new(), group: usize::MAX / 2 + 1, notes: Vec::new(), held: Held::default() });
     }
     // `portable` belongs to the lib for now.
     for u in &units {
@@ -1257,6 +1277,7 @@ fn compile_units(
         names: &names,
         lib_names: &lib_names,
         sees: &sees,
+        cache: None,
         shareds: &shareds,
         index: &index,
         snapshot: &[],
@@ -1271,16 +1292,83 @@ fn compile_units(
         return Ok(Vec::new());
     }
     // Other modules' types by their definitions.
-    let snapshot: Vec<Rc<ast::Module>> = units.iter().map(|u| Rc::new(u.module.clone())).collect();
-    for u in &mut units {
+    let kept = (options.cache.as_ref()).filter(|_| !options.computing).map(|p| std::cell::RefCell::new(cache::Cache::open(p)));
+    if let Some(c) = &kept {
+        find_kept(&mut units, &whole, &mut c.borrow_mut());
+    }
+    let snapshot: Vec<Rc<ast::Module>> = units
+        .iter_mut()
+        .map(|u| match &u.held.entry {
+            Some(e) => Rc::new(std::mem::replace(&mut u.module, e.typed.clone())),
+            None => Rc::new(u.module.clone()),
+        })
+        .collect();
+    for u in units.iter_mut().filter(|u| u.held.entry.is_none()) {
         let (lib, package) = (u.lib, u.package);
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
         if let Err(error) = result {
             return Err(u.err(error));
         }
     }
-    let whole = Whole { snapshot: &snapshot, ..whole };
-    finish(units, &whole)
+    let whole = Whole { snapshot: &snapshot, cache: kept.as_ref(), ..whole };
+    let outputs = finish(units, &whole)?;
+    if let Some(c) = kept {
+        c.into_inner().write(options.cache_all);
+    }
+    Ok(outputs)
+}
+
+/// Finds the units that the cache has, and gives each its key.
+fn find_kept(units: &mut [Unit], whole: &Whole, cache: &mut cache::Cache) {
+    let o = whole.options;
+    let common = format!(
+        "{:?}",
+        (
+            (env!("CARGO_PKG_VERSION"), builtin::fingerprint(), o.beam_fallback, o.no_nif, &o.extra_lib, &o.rust, &o.version, o.tests == Tests::Run, o.tests == Tests::Leave),
+            (o.keep_ast, &o.relative_to, o.all_lib, &o.sql, whole.project.is_some(), whole.marked),
+            whole.packages.iter().map(|p| (&p.name, &p.version)).collect::<Vec<_>>(),
+        )
+    );
+    let parts: Vec<cache::Part> = units
+        .iter()
+        .map(|u| {
+            let m = &u.module;
+            let mut names: Vec<String> = Vec::new();
+            for (n, _) in remote_modules(m).into_iter().chain(resolve::type_modules(m)) {
+                names.extend(resolve::candidates(m, &n));
+                names.push(n);
+            }
+            let shared = if u.lib { None } else { Some(called_shared(m, &whole.shareds[u.package])) };
+            if let Some(s) = &shared {
+                names.extend(resolve::type_modules(s).into_iter().map(|(n, _)| n));
+            }
+            cache::Part {
+                name: m.name.clone(),
+                group: u.group,
+                hash: cache::hash(&(m, shared, &u.path, u.lib, u.package, &u.notes)),
+                names,
+                never: !m.tests.blocks.is_empty() || m.tests.dir || provide::is_block(&m.name) || provide::used(m) || m.consts.iter().any(|c| c.embed.is_some()),
+            }
+        })
+        .collect();
+    for (u, key) in units.iter_mut().zip(cache::keys(&parts, cache::hash(&common))) {
+        if u.module.is_extern_only() || u.module.native {
+            continue;
+        }
+        u.held.key = key;
+        u.held.entry = key.and_then(|k| cache.get(k));
+    }
+    // The declarations of a file go together: the warnings of one look at the
+    // bodies of the others.
+    let missing: std::collections::HashSet<usize> = units.iter().filter(|u| u.held.entry.is_none() && !u.module.is_extern_only() && !u.module.native).map(|u| u.group).collect();
+    for u in units.iter_mut() {
+        if missing.contains(&u.group) {
+            u.held.entry = None;
+        }
+        for (name, params, body) in u.held.entry.iter().flat_map(|e| &e.recursive) {
+            ast::define_recursive(name, params.clone(), body.clone());
+        }
+    }
 }
 
 /// Checks the units, whose types are known by name, and generates their code.
@@ -1302,7 +1390,15 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         }
     }
     let asked: Vec<(String, String, error::Span)> = asked.into_iter().map(|(k, a, span)| (units[k].module.name.clone(), a, span)).collect();
-    let before = if asks.is_empty() { Vec::new() } else { units.clone() };
+    let mut before = if asks.is_empty() { Vec::new() } else { units.clone() };
+    // (What runs needs the bodies.)
+    for u in &mut before {
+        if std::mem::take(&mut u.held).entry.is_some() {
+            u.module = snapshot.iter().find(|m| m.name == u.module.name).map(|m| (**m).clone()).expect("a declaration");
+            let (lib, package) = (u.lib, u.package);
+            resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned()).map_err(|e| u.err(e))?;
+        }
+    }
     // What `= provided` stands for, now that the types are known by name.
     let provision = {
         let mut parts: Vec<provide::Part> = units.iter_mut().map(|u| provide::Part { package: u.package, lib: u.lib, module: &mut u.module }).collect();
@@ -1354,18 +1450,27 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     let lib_mates: Vec<(usize, ast::Module)>;
     {
         let roots = |k: usize, u: &Unit| if let Some(roots) = &whole.roots { roots.contains(&u.module.name) } else { provide::is_block(&u.module.name) || (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given } };
-        let reach = |mut reached: Vec<String>| {
-            let mut k = 0;
-            while k < reached.len() {
-                if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
+        let named: Vec<Vec<String>> = units
+            .iter()
+            .map(|u| match &u.held.entry {
+                Some(e) => e.names.clone(),
+                None => {
                     let mut names: Vec<String> = remote_modules(&u.module).into_iter().map(|(n, _)| n).collect();
                     names.extend(resolve::type_structs(&u.module));
                     if !u.lib {
                         names.extend(resolve::type_structs(&called_shared(&u.module, &typed_shareds[u.package])));
                     }
-                    for name in names {
-                        if !reached.contains(&name) {
-                            reached.push(name);
+                    names
+                }
+            })
+            .collect();
+        let reach = |mut reached: Vec<String>| {
+            let mut k = 0;
+            while k < reached.len() {
+                if let Some(i) = units.iter().position(|u| u.module.name == reached[k]) {
+                    for name in &named[i] {
+                        if !reached.contains(name) {
+                            reached.push(name.clone());
                         }
                     }
                 }
@@ -1381,6 +1486,9 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         let plain = reach(first.clone());
         let hidden = units.iter().filter(|u| u.lib && u.module.is_hidden()).map(|u| u.module.name.clone());
         let reached = reach(first.into_iter().chain(hidden).collect());
+        for (u, names) in units.iter_mut().zip(&named) {
+            u.held.names.clone_from(names);
+        }
         on_demand = reached.iter().filter(|n| !plain.contains(n)).cloned().collect();
         let mut idx = 0;
         units.retain(|u| {
@@ -1565,6 +1673,11 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         }
     }
     for u in &mut units {
+        if let Some(e) = &u.held.entry {
+            u.module = e.checked.clone();
+            continue;
+        }
+        u.held.typed = u.held.key.map(|_| cache::slim(&u.module));
         let interfaces = if u.lib { &lib_modules } else { &interfaces[u.package] };
         let schema = schema_of(u.lib, u.package);
         if let Err(error) = sql::with_schema(schema, || typecheck::check_with(&mut u.module, interfaces)) {
@@ -1611,7 +1724,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     }
     // Regex literals: compiled once by Erlang's `re`, all of them at once.
     let mut literals: Vec<(usize, regex::Literal)> = Vec::new();
-    for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib) {
+    for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib && u.held.entry.is_none()) {
         literals.extend(regex::literals(&u.module).into_iter().map(|l| (k, l)));
     }
     if options.computing {
@@ -1680,9 +1793,12 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         if u.package != 0 {
             ws.clear();
         }
+        if let Some(e) = &u.held.entry {
+            ws.clone_from(&e.warnings);
+        }
         warnings.push(ws);
     }
-    for u in &mut units {
+    for u in units.iter_mut().filter(|u| u.held.entry.is_none()) {
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
         u.module.functions.retain(|f| !unused.contains(&f.name));
         // Tests run only in `potion test`: elsewhere they and the test part
@@ -1697,6 +1813,9 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             let blocks = std::mem::take(&mut tests.blocks);
             u.module.functions.retain(|f| !blocks.iter().any(|t| t.function == f.name) && (part.is_none() || Some(f.span.file) != part));
         }
+    }
+    for u in &mut units {
+        u.held.checked = u.held.typed.as_ref().map(|_| cache::slim(&u.module));
     }
     // For `potion doc`: the declarations as written, inline functions too.
     let asts: Vec<Option<Box<ast::Module>>> = units.iter().map(|u| (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone()))).collect();
@@ -1734,6 +1853,10 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     for (k, u) in units.iter_mut().enumerate() {
         match lower_rust_calls(&mut u.module, &unit_options(options, &u.path), &rusts, &bodies) {
             Ok((ws, used)) => {
+                if let Some(e) = &u.held.entry {
+                    body_notes.push(e.bodies.clone());
+                    continue;
+                }
                 warnings[k].extend(ws);
                 body_notes.push(used);
             }
@@ -1797,6 +1920,10 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             if u.module.native {
                 return Vec::new();
             }
+            if let Some(e) = &u.held.entry {
+                return e.outputs.iter().map(|o| CompileOutput { source: if o.kind == "native" { String::new() } else { u.source.clone() }, ast: ast.clone().filter(|_| o.kind != "native"), ..o.clone() }).collect();
+            }
+            let (held_warnings, held_bodies) = (warnings.clone(), body_notes.clone());
             let unit = unit_options(options, &u.path);
             let options: &Options = &unit;
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
@@ -1874,7 +2001,20 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                 package: (u.package > 0).then(|| packages[u.package - 1].name.clone()),
                 ast: ast.clone(),
             };
-            std::iter::once(main).chain(native_output).collect()
+            let outputs: Vec<CompileOutput> = std::iter::once(main).chain(native_output).collect();
+            if let (Some(c), Some(key), Some(typed), Some(checked)) = (whole.cache, u.held.key, &u.held.typed, &u.held.checked) {
+                let entry = cache::Entry {
+                    typed: typed.clone(),
+                    checked: checked.clone(),
+                    recursive: cache::recursive(typed),
+                    names: u.held.names.clone(),
+                    warnings: held_warnings,
+                    outputs: outputs.iter().map(|o| CompileOutput { source: String::new(), ast: None, ..o.clone() }).collect(),
+                    bodies: held_bodies,
+                };
+                c.borrow_mut().put(key, &entry);
+            }
+            outputs
         })
         .collect();
     outputs.extend(migrations);

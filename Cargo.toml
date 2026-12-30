@@ -13,7 +13,7 @@ name = "potion"
 path = "src/lib.rs"
 
 [dependencies]
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 toml = "0.8"
 serde_json = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
@@ -25,3 +25,4 @@ sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
 # Constants of `int`, which has no limit, computed when compiling.
 num-bigint = "0.4"
 num-traits = "0.2"
+bincode = "1.3"

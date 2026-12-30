@@ -25,7 +25,7 @@ pub const MAX: usize = 30;
 pub const MAX_CHAIN: usize = 300;
 
 /// What nests, as the messages call it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Paren,
     Bracket,
