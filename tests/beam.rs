@@ -9104,7 +9104,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/erlang.forms is made from erlang.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/erlang.erl > src/runtime/erlang.forms
-    for (erl, forms) in [("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -10352,6 +10352,9 @@ fn tasks() {
     let extra = r#"extern module timer {
     function sleep(ms: int): #ok;
 }
+extern module erlang {
+    unchecked function self(): unknown;
+}
 
 module T {
     function later(ms: int, v: int): int {
@@ -10432,6 +10435,29 @@ module T {
         send(to, start(1000));
     }
 
+    // Its elements' processes, told to `log`, run until it is killed.
+    export function killed(log: pid<unknown>): void {
+        Task.map([1, 2, 3], (x) -> {
+            send(log, erlang.self());
+            timer.sleep(5000);
+        });
+    }
+
+    // Awaited again and again just as the results come: none is lost.
+    export function raced(): bool {
+        for (const i in 1..100) {
+            const t = Task.start(() -> later(1, i));
+            let got = Task.await_within(t, i % 3);
+            while (got == #none) {
+                got = Task.await_within(t, 0);
+            }
+            if (got != Ok(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // An error nobody awaited is logged when the starter ends.
     export function unawaited(): void {
         const t = Task.start(() -> 1 / 0);
@@ -10461,9 +10487,19 @@ module T {
             "begin {_, M8} = spawn_monitor(fun() -> timer:sleep(10), exit(boom) end), R8 = 'Potion.T':limited(), {R8, receive {'DOWN', M8, _, _, W8} -> W8 after 0 -> none end} end =:= {[60, 60, 60, 60], boom}",
             "'Potion.T':stopped() =:= {{error, {exit, <<\"noproc\">>}}, {error, {exit, <<\"noproc\">>}}}",
             "'Potion.T':nothing() =:= ok",
+            "begin R9 = 'Potion.T':raced(), {messages, Ms9} = process_info(self(), messages), {R9, Ms9} end =:= {true, []}",
+            // `map`'s processes end with a caller that is killed.
+            "begin Me10 = self(), P10 = spawn(fun() -> 'Potion.T':killed(Me10) end), Ws10 = [receive W10 when is_pid(W10) -> W10 end || _ <- [1, 2, 3]], exit(P10, kill), timer:sleep(30), [is_process_alive(W11) || W11 <- Ws10] end =:= [false, false, false]",
             // Any process may await a task.
             "begin T5 = 'Potion.T':start(5), {_, M5} = spawn_monitor(fun() -> exit({got, 'Potion.T':await(T5)}) end), receive {'DOWN', M5, _, _, R5} -> R5 end end =:= {got, 5}",
             "begin Me6 = self(), spawn(fun() -> 'Potion.T':orphan(Me6) end), T6 = receive X6 -> X6 end, timer:sleep(20), is_process_alive(T6) end =:= false",
+            // An error nobody awaited is logged; one that was awaited is not.
+            r#"begin
+                Me12 = self(),
+                ok = logger:add_primary_filter(seen, {fun(#{msg := {F12, _}} = E12, _) when is_binary(F12) -> Me12 ! {logged, F12}, E12; (E12, _) -> E12 end, ok}),
+                'Potion.Tasks':divided(0), spawn(fun() -> 'Potion.T':unawaited() end), timer:sleep(60), ok = logger:remove_primary_filter(seen),
+                {messages, Ms12} = process_info(self(), messages), Ms12
+            end =:= [{logged, <<"a task failed and nobody awaited it: ~p:~p~n~p">>}]"#,
         ],
     );
     let cases: &[(&str, &str)] = &[

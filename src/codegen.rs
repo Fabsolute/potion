@@ -1889,9 +1889,6 @@ pub const IFACE_MODULE: &str = "Potion.iface@";
 /// What running streams have open (`module "Potion.stream@"` in
 /// lib/Core.potion).
 pub const STREAM_MODULE: &str = "Potion.stream@";
-/// The runtime of lib `Task` (src/runtime/task.erl).
-pub const TASK_MODULE: &str = "Potion.task@";
-pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
 /// The runtime of `Json.decode` and `Json.encode` (`module "Potion.json@"`
 /// in lib/Json.potion).
 pub const JSON_MODULE: &str = "Potion.json@";

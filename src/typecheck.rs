@@ -932,8 +932,8 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
             }
             generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
             // How a stream or a task works at run time is the lib's own
-            // business yet.
-            let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
+            // business yet (a hidden module, `module "Potion.task@"`, is lib's).
+            let lib = module.is_hidden() || crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
             if let Some(held) = f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).find_map(crate::parser::held_lib_type).filter(|_| !lib) {
                 let a = if held == "Iterable" { "an" } else { "a" };
                 return Err(CompileError::new(format!("cannot use {a} `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));

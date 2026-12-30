@@ -7,6 +7,30 @@ extern module "Potion.task@" as Run {
     unchecked function map<T, U>(xs: list<T>, f: Fn<T, U>): list<U>;
     unchecked function map_limit<T, U>(xs: list<T>, limit: int, f: Fn<T, U>): list<U>;
 }
+extern module erlang {
+    unchecked function self as this_process(): pid<void>;
+    unchecked function get as dictionary(): list<(unknown, unknown)>;
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function process_flag(flag: atom, value: unknown): unknown;
+    unchecked function monitor as watch(kind: #process, process: pid<void>): unknown;
+    unchecked function send_after as time_up_after(ms: int, to: pid<void>, message: (#time_up, unknown)): unknown;
+    unchecked function exit(process: unknown, reason: #kill): bool;
+    // These never return.
+    unchecked function exit as end_with(reason: unknown): unknown;
+    unchecked function error(reason: #badarg): unknown;
+}
+extern module gen_server {
+    unchecked function call(process: unknown, request: unknown, timeout: #infinity): unknown;
+    unchecked function reply(caller: unknown, answer: unknown): unknown;
+}
+extern module logger {
+    unchecked function error(text: string, args: list<unknown>): unknown;
+}
+extern module "Potion.erlang@" as Erl {
+    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
+    // Never returns: the failure is raised again.
+    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
+}
 
 /// Tasks: work run in another process, whose result is asked for later.
 ///
@@ -52,4 +76,222 @@ module Task {
     /// As `map`, with at most `limit` running at once; `limit < 1` raises
     /// `#badarg`.
     export inline function map_limit<T, U>(xs: list<T>, limit: int, f: Fn<T, U>): list<U> -> Run.map_limit(xs, limit, f);
+}
+
+// A task is the pid of a process that keeps the result until it is asked
+// for, its holder: so nothing goes to the starter's mailbox unasked. The
+// work runs in another process linked to the holder, the worker, whose end
+// comes to the holder as a message. The holder watches the starter: when
+// that ends, also normally, it ends and takes the worker with it (a link
+// alone would not do this on a normal end).
+//
+// `gen_server.call` asks the holder, whose loop answers as a server would:
+// it waits without touching other messages of the caller, and nothing of it
+// is left behind. The holder is no `server`, as a `call` of one has a time
+// limit and starting one waits for its `init`.
+module "Potion.task@" {
+    type Outcome = Result<unknown, (atom, unknown, unknown)>;
+
+    // `gen_server.call(process, request)`: who asks, and for what.
+    type Asked<T> = (#"$gen_call", unknown, T);
+    type Exit = (#EXIT, unknown, unknown);
+    // What `erlang.watch` gives when the process ends.
+    type Ended = (#DOWN, unknown, #process, unknown, unknown);
+
+    type ToHolder = Asked<(#await, int | #infinity)> | Exit | Ended | (#time_up, unknown);
+    type ToCrew = Asked<#results> | Exit | Ended | (#done, unknown, int, Outcome);
+
+    export function start(work: Fn<unknown>): unknown {
+        const starter = erlang.this_process();
+        const values = provided();
+        return spawn receives ToHolder {
+            erlang.process_flag(#trap_exit, true);
+            erlang.watch(#process, starter);
+            const worker = spawn_link {
+                erlang.end_with((#"Potion.task@", run(values, work)));
+            };
+            hold(worker);
+        };
+    }
+
+    // What the caller provides (`provide { Tenant: ... }`, see
+    // src/provide.rs), which a process keeps for itself.
+    function provided(): list<(unknown, unknown)> {
+        return [entry in erlang.dictionary() if (match (entry) { ((#provided, _), (#some, _)) -> true, _ -> false }) -> entry];
+    }
+
+    function run(values: list<(unknown, unknown)>, work: Fn<unknown>): Outcome {
+        for (const (key, value) in values) {
+            erlang.put(key, value);
+        }
+        return Erl.attempt(work);
+    }
+
+    // The work is running, then its result waits to be taken, once: the
+    // holder ends after giving it. `waiting` is who awaits it, if any.
+    function hold(worker: pid<void>): void receives ToHolder {
+        let result: Option<unknown> = #none;
+        let waiting: Option<unknown> = #none;
+        while (true) {
+            receive {
+                (#EXIT, process, reason) if process == worker -> {
+                    const outcome = ended(reason);
+                    if (const Ok(caller) = waiting) {
+                        gen_server.reply(caller, outcome);
+                        return;
+                    }
+                    result = Ok(outcome);
+                },
+                (#"$gen_call", caller, (#await, time)) -> {
+                    if (const Ok(outcome) = result) {
+                        gen_server.reply(caller, outcome);
+                        return;
+                    }
+                    if (waiting != #none) {
+                        // The result is for the one who waits already.
+                        gen_server.reply(caller, #noproc);
+                    } else {
+                        waiting = Ok(caller);
+                        if (time != #infinity) {
+                            erlang.time_up_after(time, erlang.this_process(), (#time_up, caller));
+                        }
+                    }
+                },
+                // The holder keeps the time itself, so a result is either
+                // given or still here to be awaited again.
+                (#time_up, caller) -> {
+                    if (waiting == Ok(caller)) {
+                        gen_server.reply(caller, #none);
+                        waiting = #none;
+                    }
+                },
+                (#DOWN, _, _, _, _) -> {
+                    erlang.exit(worker, #kill);
+                    if (const Ok((#error, (class, reason, stack))) = result) {
+                        logger.error("a task failed and nobody awaited it: ~p:~p~n~p", [class, reason, stack]);
+                    }
+                    return;
+                },
+                _ -> {},
+            }
+        }
+    }
+
+    // How the worker ended: with its result, or by an exit from outside.
+    function ended(reason: unknown): unknown -> match (reason) {
+        (#"Potion.task@", outcome) -> outcome,
+        _ -> (#error, (#exit, reason, [])),
+    };
+
+    export function await(t: unknown): unknown -> match (ask(t, #infinity)) {
+        (#ok, value) -> value,
+        other -> other,
+    };
+
+    export function await_within(t: unknown, ms: int): unknown -> ask(t, ms < 0 ? 0 : ms);
+
+    export function done_within(t: unknown, ms: int): bool -> await_within(t, ms) != #none;
+
+    // `Ok(value)`, or `#none` when the time is up; a failure is raised here.
+    function ask(t: unknown, time: int | #infinity): unknown {
+        return match (Erl.attempt(() -> gen_server.call(t, (#await, time), #infinity))) {
+            Ok((#error, (class: atom, reason, stack))) -> Erl.reraise((class, reason, stack)),
+            Ok(#noproc) -> erlang.end_with(#noproc),
+            Ok(answer) -> answer,
+            // The holder is gone: its result was taken, or it was stopped.
+            Error(_) -> erlang.end_with(#noproc),
+        };
+    }
+
+    // The question gets no answer: it waits for the holder's end.
+    export function stop(t: unknown): void {
+        erlang.exit(t, #kill);
+        Erl.attempt(() -> gen_server.call(t, #stopped, #infinity));
+    }
+
+    export function map(xs: list<unknown>, f: Fn<unknown, unknown>): unknown -> map_limit(xs, List.length(xs) + 1, f);
+
+    // One process, the crew, starts a worker for each element and collects
+    // the results, so the workers' messages do not come to the caller. As a
+    // task's holder, it watches the caller and stops the workers when that
+    // ends.
+    export function map_limit(xs: list<unknown>, limit: int, f: Fn<unknown, unknown>): unknown {
+        if (limit < 1) {
+            return erlang.error(#badarg);
+        }
+        const caller = erlang.this_process();
+        const values = provided();
+        const crew = spawn receives ToCrew {
+            erlang.process_flag(#trap_exit, true);
+            erlang.watch(#process, caller);
+            receive {
+                (#"$gen_call", asking, #results) -> gen_server.reply(asking, work_off(xs, limit, x -> run(values, () -> f(x)))),
+                _ -> {},
+            }
+        };
+        return match (gen_server.call(crew, #results, #infinity)) {
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+            (#ok, results) -> results,
+            other -> other,
+        };
+    }
+
+    // At most `limit` workers at once, each started as soon as one ends.
+    // The first failure in the order of `xs` is the answer once the elements
+    // before it are in, and the rest are stopped.
+    function work_off(xs: list<unknown>, limit: int, work: Fn<unknown, Outcome>): Outcome receives ToCrew {
+        const crew = self();
+        let left = xs;
+        let started = 0;
+        let running: map<unknown, int> = {};
+        // Results that wait for an earlier one, and those in order.
+        let early: map<int, Outcome> = {};
+        let results: list<unknown> = [];
+        let next = 0;
+        while (true) {
+            while (left != [] && Map.size(running) < limit) {
+                const [x, ...rest] = left;
+                const index = started;
+                const worker = spawn_link {
+                    send(crew, (#done, erlang.this_process(), index, work(x)));
+                };
+                running[worker] = index;
+                started += 1;
+                left = rest;
+            }
+            if (Map.size(running) == 0) {
+                return Ok(List.reverse(results));
+            }
+            receive {
+                (#done, worker, index, outcome) -> {
+                    running = Map.remove(running, worker);
+                    early[index] = outcome;
+                },
+                // A worker that has answered is not in `running` any more.
+                (#EXIT, worker, reason) -> {
+                    if (const Ok(index) = Map.get(running, worker)) {
+                        running = Map.remove(running, worker);
+                        early[index] = Error((#exit, reason, []));
+                    }
+                },
+                (#DOWN, _, _, _, _) -> { return stopped(running, Ok(#none)); },
+                _ -> {},
+            }
+            while (const Ok(outcome) = Map.get(early, next)) {
+                match (outcome) {
+                    Ok(value) -> { results = [value, ...results]; },
+                    Error(_) -> { return stopped(running, outcome); },
+                }
+                early = Map.remove(early, next);
+                next += 1;
+            }
+        }
+    }
+
+    function stopped(running: map<unknown, int>, outcome: Outcome): Outcome {
+        for (const (worker, _) in running) {
+            erlang.exit(worker, #kill);
+        }
+        return outcome;
+    }
 }

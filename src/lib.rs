@@ -2027,10 +2027,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if options.tests == Tests::Run {
         runtimes.push(runtime(codegen::TEST_MODULE, codegen::TEST_FORMS, "test.erl"));
     }
-    let task = format!("'{}'", codegen::TASK_MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&task)) {
-        runtimes.push(runtime(codegen::TASK_MODULE, codegen::TASK_FORMS, "task.erl"));
-    }
     let helper = format!("'{}'", codegen::ERLANG_HELPER_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&helper)) {
         runtimes.push(runtime(codegen::ERLANG_HELPER_MODULE, codegen::ERLANG_HELPER_FORMS, "erlang.erl"));

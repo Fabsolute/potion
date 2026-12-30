@@ -55,7 +55,6 @@ const LIB_LINKS: &[(&str, &str)] = &[("GitHub", "https://github.com/potion-lang/
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[
     ("Potion.erlang@", include_str!("runtime/erlang.erl")),
-    ("Potion.task@", include_str!("runtime/task.erl")),
 ];
 
 /// rebar3's options for generated code: its lines point into `.potion`

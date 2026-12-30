@@ -125,12 +125,13 @@ Details:
 - A `stream<T>` is a fun of no arguments giving `done` or `{Element,
   Next}` (lib/Stream.potion, written in Potion; it turns its own fun type
   into the native `stream` type with an `erlang:element` cast).
-- A `task<T>` is the pid of a holder process (src/runtime/task.erl,
-  `Potion.task@`, built along when a module uses it): it runs the work in
-  a linked worker, monitors the starter, and keeps the result until an
-  `await` asks for it with a monitor that is also an alias. lib/Task.potion
-  reaches it as `extern module "Potion.task@" as Run`, a form only lib
-  files may use.
+- A `task<T>` is the pid of a holder process (`module "Potion.task@"` in
+  lib/Task.potion, written in Potion): it runs the work in a linked
+  worker, monitors the starter, and keeps the result until an `await` asks
+  for it with `gen_server:call`, which the holder's `receive` answers.
+  `Task.map` asks one process, which starts and watches the workers, in
+  the same way. The functions of `Task` reach the module as `extern module
+  "Potion.task@" as Run`, a form only lib files may use.
 - `spawn { ... }` is `erlang:spawn` of a fun of no arguments
   (`ExprKind::SpawnBlock`).
 - A struct value is a native record of its module (OTP 29). The struct
