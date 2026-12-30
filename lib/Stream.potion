@@ -10,6 +10,10 @@ extern module erlang as Unwrap {
 extern module erlang {
     unchecked function error(reason: #badarg): void;
 }
+extern module "Potion.stream@" as Open {
+    unchecked function add(close: Fn<void>): ref<#open>;
+    unchecked function ended(id: ref<#open>): void;
+}
 
 /// Lazy streams: a `stream<T>` holds how to make its next element, not the
 /// elements. Building one (`Stream.range`, `Stream.map`, ...) runs nothing;
@@ -23,6 +27,10 @@ extern module erlang {
 /// runs, not where it was built. A stream that never ends never ends
 /// `to_list`, `reduce` or `each`, nor a `find` or `filter` that matches
 /// nothing.
+///
+/// A stream can open something, such as a file, when it runs
+/// (`Stream.resource`). It is closed when the run ends, also one that `break`,
+/// `return`, `Stream.take` or an error ended early.
 module Stream {
     /// What a stream gives when asked for its next element.
     type Step<T> = #done | (T, stream<T>);
@@ -72,6 +80,30 @@ module Stream {
             #none -> #done,
             Ok((x, after)) -> (x, wrap(() -> unfolded(after, step))),
         };
+    }
+
+    /// The elements of something that has to be closed: a file, a socket, a
+    /// database cursor. Each run of the stream calls `open`, then `next` with
+    /// what it gave for each element, until `#none`, and then `close`:
+    ///
+    ///     Stream.resource(() -> open_log(), (log) -> read_entry(log), (log) -> close_log(log))
+    ///
+    /// `close` is called once for each `open`, also when the run ends early:
+    /// a `for` that is left, a `Stream.first`, a `Stream.take`, an error. It
+    /// is not when the process is killed.
+    export function resource<R, T>(open: Fn<R>, next: Fn<R, Option<T>>, close: Fn<R, void>): stream<T> -> wrap(() -> opened(open, next, close));
+
+    function opened<R, T>(open: Fn<R>, next: Fn<R, Option<T>>, close: Fn<R, void>): Step<T> {
+        const it = open();
+        return given(it, Open.add(() -> close(it)), next);
+    }
+
+    function given<R, T>(it: R, id: ref<#open>, next: Fn<R, Option<T>>): Step<T> {
+        const Ok(x) = next(it) else {
+            Open.ended(id);
+            return #done;
+        };
+        return (x, wrap(() -> given(it, id, next)));
     }
 
     // ---- New streams from a stream (they run nothing themselves) ----
@@ -210,57 +242,42 @@ module Stream {
     }
 
     // ---- Running a stream ----
+    // Each with a `for`, which closes what the stream opened.
 
     /// All the elements, in a list.
-    export portable function to_list<T>(s: stream<T>): list<T> -> listed_back(next(s), []);
-
-    portable function listed_back<T>(step: Step<T>, got: list<T>): list<T> {
-        return match (step) {
-            #done -> List.reverse(got),
-            (x, rest) -> listed_back(next(rest), [x, ...got]),
-        };
-    }
+    export portable function to_list<T>(s: stream<T>): list<T> -> [x in s -> x];
 
     /// `f(... f(f(start, e1), e2) ..., en)`.
-    export portable function reduce<T, A>(s: stream<T>, start: A, f: Fn<A, T, A>): A -> reduced(next(s), start, f);
-
-    portable function reduced<T, A>(step: Step<T>, acc: A, f: Fn<A, T, A>): A {
-        return match (step) {
-            #done -> acc,
-            (x, rest) -> reduced(next(rest), f(acc, x), f),
-        };
+    export portable function reduce<T, A>(s: stream<T>, start: A, f: Fn<A, T, A>): A {
+        let acc = start;
+        for (const x in s) {
+            acc = f(acc, x);
+        }
+        return acc;
     }
 
     /// Calls `f` with each element, in order.
     export portable function each<T>(s: stream<T>, f: Fn<T, void>) {
-        let step = next(s);
-        while (true) {
-            const (x, rest) = step else {
-                return;
-            };
+        for (const x in s) {
             f(x);
-            step = next(rest);
         }
     }
 
     /// The first element, or `#none` if there is none. It asks for no other.
     export portable function first<T>(s: stream<T>): Option<T> {
-        return match (next(s)) {
-            #done -> #none,
-            (x, _) -> Ok(x),
-        };
+        for (const x in s) {
+            return Ok(x);
+        }
+        return #none;
     }
 
     /// The first element `test` gives `true` for, or `#none`.
-    export portable function find<T>(s: stream<T>, test: Fn<T, bool>): Option<T> -> found(next(s), test);
-
-    portable function found<T>(step: Step<T>, test: Fn<T, bool>): Option<T> {
-        const (x, rest) = step else {
-            return #none;
-        };
-        if (test(x)) {
-            return Ok(x);
+    export portable function find<T>(s: stream<T>, test: Fn<T, bool>): Option<T> {
+        for (const x in s) {
+            if (test(x)) {
+                return Ok(x);
+            }
         }
-        return found(next(rest), test);
+        return #none;
     }
 }

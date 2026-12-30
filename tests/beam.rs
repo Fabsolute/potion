@@ -9514,6 +9514,184 @@ fn tagged_atoms() {
     }
 }
 
+/// What a stream opened (`Stream.resource`) is closed however its run ends.
+#[test]
+fn stream_resources() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"struct Box(name: string, log: pid<string>): Iterable<int> {
+    export function iterate(b: Box): stream<int> -> R.numbers(b.log, b.name);
+}
+module R {
+    export function numbers(log: pid<string>, name: string): stream<int> {
+        return Stream.zip(Stream.resource(() -> start(log, name), one, (it) -> {
+            say(log, "-${it}");
+        }), Stream.range(1, 3)) |> Stream.map((p) -> second(p));
+    }
+    // Ends by itself, with `#none`.
+    function none_left(log: pid<string>, name: string): stream<string> {
+        return Stream.resource(() -> start(log, name), nothing, (it) -> {
+            say(log, "-${it}");
+        });
+    }
+    function start(log: pid<string>, name: string): string {
+        say(log, "+${name}");
+        return name;
+    }
+    function say(log: pid<string>, text: string) {
+        send(log, text);
+    }
+    function one(it: string): Option<string> -> Ok(it);
+    function nothing(it: string): Option<string> -> #none;
+    function second(p: (string, int)): int {
+        const (_, n) = p;
+        return n;
+    }
+    function heard(got: string): string receives string {
+        return receive {
+            text -> heard("${got}${text} "),
+            after 0 -> got,
+        };
+    }
+
+    export function runs(): list<(int, string)> receives string {
+        const me = self();
+        let out: list<(int, string)> = [];
+        let n = 0;
+        for (const x in numbers(me, "a")) {
+            n += x;
+        }
+        out = [...out, (n, heard(""))];
+        for (const x in numbers(me, "b")) {
+            if (x == 2) {
+                break;
+            }
+            n += x;
+        }
+        out = [...out, (n, heard(""))];
+        out = [...out, (left(me), heard(""))];
+        out = [...out, (List.length([x in numbers(me, "d"), y in numbers(me, "e") if x == y -> x]), heard(""))];
+        out = [...out, (Stream.first(numbers(me, "f")) ?? 0, heard(""))];
+        out = [...out, (Stream.find(numbers(me, "g"), (x) -> x == 2) ?? 0, heard(""))];
+        out = [...out, (Stream.reduce(Stream.take(numbers(me, "h"), 2), 0, (a, b) -> a + b), heard(""))];
+        out = [...out, (List.length(Stream.to_list(none_left(me, "i"))), heard(""))];
+        for (const x in Box("j", me)) {
+            n = x;
+            break;
+        }
+        out = [...out, (n, heard(""))];
+        return out;
+    }
+
+    // Out of two streams at once: the inner one is closed first.
+    function left(me: pid<string>): int {
+        outer: for (const _ in 1..2) {
+            for (const x in numbers(me, "c")) {
+                for (const y in numbers(me, "C${x}")) {
+                    if (x == 2) {
+                        return y;
+                    }
+                    if (y == 2) {
+                        continue;
+                    }
+                    if (y == 3) {
+                        break;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    // An error in the loop, in the stream and in `close`.
+    export function errors(): (list<Result<int, Failure>>, string) receives string {
+        const me = self();
+        const a = try in_loop(me);
+        const b = try Stream.reduce(Stream.map(numbers(me, "l"), (n) -> 1 / (n - 2)), 0, (a, b) -> a + b);
+        const c = try bad_close(me);
+        return ([a, b, c], heard(""));
+    }
+    function in_loop(me: pid<string>): int {
+        for (const x in numbers(me, "k")) {
+            if (x == 2) {
+                raise "in the loop";
+            }
+        }
+        return 0;
+    }
+    // Both are closed though closing the second raises.
+    function bad_close(me: pid<string>): int {
+        const bad = Stream.resource(() -> start(me, "n"), one, (_) -> {
+            raise "cannot close";
+        });
+        for (const (x, _) in Stream.zip(numbers(me, "m"), bad)) {
+            return x;
+        }
+        return 0;
+    }
+}
+"#;
+    let dir = out_dir("stream_resources");
+    build_files(&[("R.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.R':runs() =:= [{6, <<\"+a -a \">>}, {7, <<\"+b -b \">>}, {1, <<\"+c +C1 -C1 +C2 -C2 -c \">>}, {3, <<\"+d -d +e -e +e -e +e -e \">>}, {1, <<\"+f -f \">>}, {2, <<\"+g -g \">>}, {3, <<\"+h -h \">>}, {0, <<\"+i -i \">>}, {1, <<\"+j -j \">>}]",
+            "'Potion.R':errors() =:= {[{error, {error, <<\"in the loop\">>}}, {error, {error, <<\"badarith\">>}}, {error, {error, <<\"cannot close\">>}}], <<\"+k -k +l -l +m +n -m \">>}",
+            "get('Potion.stream@') =:= undefined",
+        ],
+    );
+}
+
+/// `File.lines`, `chunks`, `write_lines` and `write_chunks`.
+#[test]
+fn file_streams() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("file_streams");
+    let extra = r#"module L {
+    export function lines(path: string): Result<Result<list<string>, FileError>, Failure> -> try all(path);
+    function all(path: string): Result<list<string>, FileError> -> Ok(Stream.to_list(File.lines(path)?));
+    export function chunks(path: string, size: int): Result<list<bytes>, FileError> -> Ok(Stream.to_list(File.chunks(path, size)?));
+    export function no_size(path: string): Result<Result<list<bytes>, FileError>, Failure> -> try chunks(path, 0);
+    export function write(path: string, lines: list<string>): Result<void, FileError> -> File.write_lines(path, lines);
+    export function copy(from: string, to: string): Result<void, FileError> -> File.write_chunks(to, File.chunks(from)?);
+    export function broken(path: string): Result<Result<void, FileError>, Failure> {
+        return try File.write_lines(path, Stream.map(Stream.from([1, 2]), (n) -> n == 2 ? raise "stop" : "x"));
+    }
+}
+"#;
+    build_files(&[("FileStreams.potion", &read_example("FileStreams.potion")), ("L.potion", extra)], &potion::Options::default(), &dir);
+    let cwd = format!("ok =:= file:set_cwd(\"{}\")", dir.display());
+    assert_erlang(
+        &dir,
+        &[
+            &cwd,
+            "'Potion.FileStreams':demo() =:= {ok, {{ok, <<\"ERROR disk full\">>}, <<\"ERROR disk full\\nERROR no answer\\n\">>, 32, [7, 7, 7], [<<\"on\">>, <<\"off\">>]}}",
+            // Line ends, empty lines, a last line without one, no lines.
+            "ok =:= file:write_file(\"a\", \"one\\r\\n\\ntwo\\nlast\") andalso 'Potion.L':lines(<<\"a\">>) =:= {ok, {ok, [<<\"one\">>, <<>>, <<\"two\">>, <<\"last\">>]}}",
+            "ok =:= file:write_file(\"e\", \"\") andalso 'Potion.L':lines(<<\"e\">>) =:= {ok, {ok, []}} andalso 'Potion.L':chunks(<<\"e\">>, 4) =:= {ok, []}",
+            // Longer than what is read at a time, with letters of two bytes.
+            "begin Long = binary:copy(<<195, 167>>, 100000), ok = file:write_file(\"long\", [<<\"x\">>, Long, \"\\nend\\n\"]), 'Potion.L':lines(<<\"long\">>) =:= {ok, {ok, [<<\"x\", Long/binary>>, <<\"end\">>]}} end",
+            "'Potion.L':chunks(<<\"a\">>, 6) =:= {ok, [<<\"one\\r\\n\\n\">>, <<\"two\\nla\">>, <<\"st\">>]}",
+            "'Potion.L':no_size(<<\"a\">>) =:= {error, {error, <<\"badarg\">>}}",
+            "'Potion.L':lines(<<\"missing\">>) =:= {ok, {error, not_found}} andalso 'Potion.L':lines(<<\".\">>) =:= {ok, {error, is_directory}}",
+            "ok =:= file:write_file(\"bad\", <<\"a\\n\", 255, \"\\n\">>) andalso 'Potion.L':lines(<<\"bad\">>) =:= {error, {error, <<\"cannot read bad: a line is not UTF-8 text\">>}}",
+            // A new file, one with permissions of its own, and one behind a link.
+            "'Potion.L':write(<<\"new\">>, [<<\"x\">>, <<\"y\">>]) =:= ok andalso file:read_file(\"new\") =:= {ok, <<\"x\\ny\\n\">>}",
+            "begin _ = file:delete(\"link\"), ok = file:make_symlink(\"new\", \"link\"), ok = file:change_mode(\"new\", 8#600), ok = 'Potion.L':write(<<\"link\">>, [<<\"z\">>]), {ok, I} = file:read_file_info(\"new\"), {file:read_file(\"new\"), element(8, I) band 8#777, file:read_link(\"link\")} =:= {{ok, <<\"z\\n\">>}, 8#600, {ok, \"new\"}} end",
+            // An error on the way: the old file is as it was, the new one gone.
+            "'Potion.L':broken(<<\"new\">>) =:= {error, {error, <<\"stop\">>}} andalso file:read_file(\"new\") =:= {ok, <<\"z\\n\">>} andalso filelib:wildcard(\"*.new\") =:= []",
+            "'Potion.L':copy(<<\"long\">>, <<\"long2\">>) =:= ok andalso file:read_file(\"long\") =:= file:read_file(\"long2\")",
+            "'Potion.L':write(<<\"no/such\">>, []) =:= {error, not_found} andalso 'Potion.L':write(<<\".\">>, []) =:= {error, is_directory}",
+        ],
+    );
+}
+
 #[test]
 fn streams() {
     if !have_erlang() {

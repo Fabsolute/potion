@@ -5126,7 +5126,7 @@ module LibTour {
 | `Decimal` | exact decimal numbers: `Decimal.of("19.90")`, `Decimal.of(20)`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>`; `lines(path)`: `Result<stream<string>, FileError>`, `chunks(path, size)`: `Result<stream<bytes>, FileError>`, `write_lines(path, lines)`, `write_chunks(path, parts)`: `Result<void, FileError>` (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
@@ -5139,7 +5139,7 @@ module LibTour {
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; `Json.decode_texts<T>(fields)`: a struct from texts by name, as a form sends them; the type `Json` (see [JSON](#json)) |
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
-| `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
+| `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`, `resource(open, next, close)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Html` | `to_string(html)`: `string`, an `html"..."` value's text; `raw(text)`: `Html`, text that is HTML already, not escaped; the interface `Html.Renderable` (see [HTML](html.md)) |
 | `Log` | `debug(text, fields = {})`, `info(...)`, `warning(...)`, `error(...)`, `context(fields)`: `void` (see [the log](#the-log)) |
@@ -5232,7 +5232,8 @@ module Notes {
 }
 ```
 
-- `File` reads and writes whole files; paths are strings, absolute or
+- `File` reads and writes whole files, or [parts of them as
+  streams](#files-as-streams); paths are strings, absolute or
   relative to the folder the program runs in. Failures are values of the
   exported type `FileError`, used by its bare name: `#not_found`,
   `#no_access`, `#exists`, `#not_text` (`File.read` of bytes that are not
@@ -5255,8 +5256,45 @@ module Notes {
   part (`"."` for a bare name). `absolute("a.txt", "/srv")` is
   `"/srv/a.txt"`; without a folder it starts from the one the program runs
   in.
-- Reading a big file in parts (line by line) is not there yet. Pure
-  functions cannot use `File` or `Path`.
+- Pure functions cannot use `File` or `Path`.
+
+#### Files as streams
+
+```potion
+module Logs {
+    export function first_error(path: string): Result<Option<string>, FileError> {
+        const lines = File.lines(path)?;
+        for (const line in lines) {
+            if (String.contains(line, "ERROR")) {
+                return Ok(Ok(line));
+            }
+        }
+        return Ok(#none);
+    }
+
+    export function keep_errors(path: string): Result<void, FileError> {
+        const errors = File.lines(path)? |> Stream.filter((line) -> String.contains(line, "ERROR"));
+        return File.write_lines(path, errors);
+    }
+}
+```
+
+- `File.lines(path)` gives the lines of a UTF-8 file as a
+  [stream](#streams), without their `\n` or `\r\n`; `File.chunks(path,
+  size)` gives its bytes in parts of `size` (65,536 if not given), the last
+  of which may be shorter. Only a small part of the file is in memory at a
+  time.
+- Each run of the stream opens the file, and closes it when the run ends,
+  also when a `break`, a `return` or an error ends it early.
+- A file that is missing or may not be read is an `Error` of `File.lines`
+  itself. What goes wrong while the stream runs (a line that is not UTF-8, a
+  file deleted before the run) is raised.
+- `File.write_lines(path, lines)` writes each line and a `\n`, and
+  `File.write_chunks(path, parts)` writes `bytes`. Both take a list, a stream
+  or another `Iterable`. They write a new file beside `path` that takes its
+  place at the end, with the old one's permissions: `path` may be the file
+  that the stream reads, and an error on the way leaves the old file as it
+  was. (`File.write` writes into the file itself.)
 
 ### Other programs
 
@@ -5685,6 +5723,15 @@ module Numbers {
   included, none if `to < from`); `Stream.iterate(start, next)` (`start`,
   `next(start)`, ...); `Stream.unfold(start, step)`, where `step(state)`
   gives `(#ok, (element, next state))`, or `#none` to end.
+- `Stream.resource(open, next, close)` is a stream of something that has to
+  be closed (a file, a socket, a cursor): each run calls `open()`, then
+  `next(it)` for each element until it gives `#none`, and then `close(it)`.
+  `close` also runs when the run ends early, by `break`, `return`, a failed
+  `?`, `Stream.first`, `Stream.take` or an error, and what was opened last is
+  closed first. After a `Stream.take` or `Stream.zip` ended the stream, it is
+  closed when the whole run ends. It does not run when the process is
+  killed, nor for Erlang code that calls the stream itself. Not for pure
+  functions.
 - New streams from a stream, which run nothing themselves: `map(s, f)`,
   `filter(s, keep)`, `take(s, n)`, `drop(s, n)`, `take_while(s, test)`,
   `drop_while(s, test)`, `flat_map(s, f)` (`f` gives a list), `zip(a, b)`

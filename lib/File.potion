@@ -5,6 +5,29 @@ extern module file {
     unchecked function copy(from: string, to: string): Ok(int) | Error(atom);
     unchecked function rename(from: string, to: string): Result<void, atom>;
     unchecked function list_dir(path: string): Ok(list<list<int>>) | Error(atom);
+    unchecked function open(path: string, modes: list<atom | (atom, int)>): Ok(unknown) | Error(atom);
+    unchecked function read(f: unknown, size: int): Ok(bytes) | #eof | Error(atom);
+    unchecked function read_line(f: unknown): Ok(bytes) | #eof | Error(atom);
+    unchecked function write(f: unknown, data: bytes): Result<void, atom>;
+    unchecked function close(f: unknown): Result<void, atom>;
+    unchecked function read_file_info(path: string): Ok(unknown) | Error(atom);
+    unchecked function change_mode(path: string, mode: int): Result<void, atom>;
+    unchecked function read_link(path: string): Ok(list<int>) | Error(atom);
+}
+// A file's `#file_info` record: its type, access and mode.
+extern module erlang as Info {
+    unchecked function element(n: int, info: unknown): unknown;
+}
+extern module erlang as Mode {
+    unchecked function element(n: int, info: unknown): int;
+}
+extern module erlang {
+    unchecked function unique_integer(options: list<atom>): int;
+    unchecked function error(reason: #badarg): void;
+}
+extern module binary {
+    unchecked function last(data: bytes): int;
+    unchecked function part(text: string, start: int, size: int): string;
 }
 extern module filelib {
     unchecked function is_file(path: string): bool;
@@ -18,8 +41,8 @@ extern module lists {
     unchecked function sort(xs: list<string>): list<string>;
 }
 
-/// Files and folders: reading and writing whole files, and what is in a
-/// folder. Paths are strings; `Path` takes them apart. Nothing here can be
+/// Files and folders: reading and writing files, whole or in parts, and what
+/// is in a folder. Paths are strings; `Path` takes them apart. Nothing here can be
 /// used in pure functions.
 module File {
     /// Why a file operation failed. `(#other, reason)` holds Erlang's reason,
@@ -56,6 +79,55 @@ module File {
     /// Adds the text at the end of the file, which is made if it is missing.
     export function append(path: string, text: string): Result<void, FileError> {
         return done(file.write_file(path, String.to_bytes(text), [#append]));
+    }
+
+    /// The lines of a text file as a stream, without their `\n` or `\r\n`:
+    /// only a small part of the file is in memory at a time.
+    ///
+    ///     const lines = File.lines("app.log")?;
+    ///     for (const line in lines) { ... }
+    ///
+    /// Each run of the stream opens the file and closes it when it ends,
+    /// also when it ends early (see `Stream.resource`). A file that is
+    /// missing or may not be read is an `Error` here, at once; what goes
+    /// wrong while the stream runs, as a line that is not UTF-8, is raised.
+    export function lines(path: string): Result<stream<string>, FileError> {
+        readable(path)?;
+        return Ok(Stream.resource(() -> open(path, [#read, #raw, #binary, (#read_ahead, 65_536)]), (f) -> next_line(path, f), close));
+    }
+
+    /// The bytes of a file as a stream of parts of `size` bytes; the last may
+    /// be shorter. Errors are as for `lines`; `size < 1` raises `#badarg`.
+    export function chunks(path: string, size: int = 65_536): Result<stream<bytes>, FileError> {
+        if (size < 1) {
+            erlang.error(#badarg);
+        }
+        readable(path)?;
+        return Ok(Stream.resource(() -> open(path, [#read, #raw, #binary]), (f) -> part(path, file.read(f, size)), close));
+    }
+
+    /// Writes each line, with a `\n` after it, as the whole file. It takes a
+    /// list, a stream or another `Iterable`, and has only a small part in
+    /// memory at a time.
+    ///
+    /// The lines go to a new file beside `path`, which takes its place (and
+    /// its permissions) once all are written. So `path` may be the file that
+    /// the lines are read from, and after an error the old file is as it was.
+    export function write_lines(path: string, lines: Iterable<string>): Result<void, FileError> {
+        return write_chunks(path, Stream.map(lines.iterate(), (line) -> String.to_bytes("${line}\n")));
+    }
+
+    /// Writes the parts one after another as the whole file, as `write_lines`
+    /// does.
+    export function write_chunks(path: string, parts: Iterable<bytes>): Result<void, FileError> {
+        const target = followed(path);
+        if (filelib.is_dir(target)) {
+            return Error(#is_directory);
+        }
+        const temp = "${target}.${erlang.unique_integer([#positive])}.new";
+        defer file.delete(temp);
+        write_parts(temp, target, parts)?;
+        return rename(temp, target);
     }
 
     /// Deletes a file (not a folder: `#is_directory`).
@@ -106,6 +178,81 @@ module File {
         return match (file.list_dir(path)) {
             Ok(names) -> Ok(lists.sort(List.map(names, (n) -> unicode.characters_to_binary(n)))),
             Error(reason) -> Error(error_of(reason)),
+        };
+    }
+
+    // Whether the file can be read, without opening it: opening a pipe takes
+    // from what is written to it.
+    function readable(path: string): Result<void, FileError> {
+        const info = found(file.read_file_info(path))?;
+        return match ((Info.element(3, info), Info.element(4, info))) {
+            (#directory, _) -> Error(#is_directory),
+            (_, #read | #read_write) -> Ok(),
+            _ -> Error(#no_access),
+        };
+    }
+
+    function open(path: string, modes: list<atom | (atom, int)>): unknown {
+        return match (file.open(path, modes)) {
+            Ok(f) -> f,
+            Error(reason) -> raise "cannot open ${path}: ${Atom.to_string(reason)}",
+        };
+    }
+
+    function close(f: unknown) {
+        file.close(f);
+    }
+
+    function part(path: string, read: Ok(bytes) | #eof | Error(atom)): Option<bytes> {
+        return match (read) {
+            Ok(data) -> Ok(data),
+            #eof -> #none,
+            Error(reason) -> raise "cannot read ${path}: ${Atom.to_string(reason)}",
+        };
+    }
+
+    // (`read_line` gives `\n` for `\r\n`.)
+    function next_line(path: string, f: unknown): Option<string> {
+        const Ok(data) = part(path, file.read_line(f)) else {
+            return #none;
+        };
+        const Ok(text) = Bytes.to_string(data) else {
+            raise "cannot read ${path}: a line is not UTF-8 text";
+        };
+        const size = Bytes.size(data);
+        return Ok(binary.last(data) == 10 ? binary.part(text, 0, size - 1) : text);
+    }
+
+    function write_parts(temp: string, target: string, parts: Iterable<bytes>): Result<void, FileError> {
+        const f = found(file.open(temp, [#write, #raw, #binary, #delayed_write]))?;
+        defer file.close(f);
+        // Before anything is in it, so that nobody can read what the old
+        // file kept from them.
+        if (const Ok(info) = file.read_file_info(target)) {
+            done(file.change_mode(temp, Mode.element(8, info) & 0b111_111_111_111))?;
+        }
+        for (const p in parts) {
+            done(file.write(f, p))?;
+        }
+        // (What `delayed_write` still had is written, or fails, here.)
+        return done(file.close(f));
+    }
+
+    function found(result: Ok(unknown) | Error(atom)): Result<unknown, FileError> {
+        return match (result) {
+            Ok(f) -> Ok(f),
+            Error(reason) -> Error(error_of(reason)),
+        };
+    }
+
+    // The file that a symbolic link leads to: a rename would replace the link.
+    function followed(path: string): string {
+        if (const Error(#eloop) = file.read_file_info(path)) {
+            return path;
+        }
+        return match (file.read_link(path)) {
+            Ok(to) -> followed(Path.absolute(unicode.characters_to_binary(to), Path.parent(path))),
+            Error(_) -> path,
         };
     }
 
