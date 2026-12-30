@@ -2639,6 +2639,20 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
                 let name = crate::arity::plain(name);
+                if operator && f == "cast" {
+                    let own = |t: &Type| matches!(t, Type::Struct(n, _) if *n == module.name);
+                    let fails = matches!(&func.ret, Type::Struct(n, _) if n == "Option" || n == "Result") || func.ret.to_string().starts_with("Option<") || func.ret.to_string().starts_with("Result<");
+                    if fails {
+                        return Err(CompileError::new(format!("a cast gives the type itself, not a `{}`: leave `@{shown}` out and call `{name}`", func.ret), a.span));
+                    }
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != 1 || own(&func.params[0].ty) == own(&func.ret) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with one parameter that takes the struct or gives it"), a.span));
+                    }
+                    if func.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                    }
+                    continue;
+                }
                 if operator {
                     let own = |p: &crate::ast::Param| matches!(&p.ty, Type::Struct(n, _) if *n == module.name);
                     let one = matches!(f.as_str(), "negate" | "bit_not");
@@ -6047,6 +6061,14 @@ impl FnCtx<'_> {
             }
             ExprKind::Cast(target, inner) => {
                 let from = self.expr(inner, scopes)?;
+                if matches!(from, Type::Struct(..)) || matches!(target, Type::Struct(..)) {
+                    let target = target.clone();
+                    if from != target {
+                        e.kind = self.struct_cast(inner, &from, &target, span, scopes)?;
+                    }
+                    e.ty = Some(target.clone());
+                    return Ok(target);
+                }
                 if !numeric(target) || !(numeric(&from) || number_union(&from)) {
                     return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`"), span));
                 }
@@ -8016,6 +8038,59 @@ impl FnCtx<'_> {
         call.ty = Some(t.clone());
         *l = call;
         Ok(Some(t))
+    }
+
+    /// `(Decimal) x`, `(float) price`: the call of the `@Operator.cast`
+    /// function, of the struct on either side, that takes one and gives the other.
+    fn struct_cast(&self, x: &mut Expr, from: &Type, target: &Type, span: Span, scopes: &Scopes) -> Result<ExprKind> {
+        let mut structs: Vec<&str> = Vec::new();
+        for t in [from, target] {
+            if let Type::Struct(s, _) = t {
+                if !structs.contains(&s.as_str()) {
+                    structs.push(s);
+                }
+            }
+        }
+        let name = fresh("operand");
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(name.clone(), from.clone())]));
+        let mut fits: Vec<(bool, String, Expr)> = Vec::new();
+        let mut casts = Vec::new();
+        for s in &structs {
+            let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
+            let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operator.iter().any(|o| o.0 == "cast") && sig.params.len() == 1).collect();
+            named.sort_by_key(|(n, _)| n.to_string());
+            for (f, sig) in named {
+                casts.push(format!("`{}` to `{}`", sig.params[0], sig.ret));
+                let args = vec![Expr::new(ExprKind::Var(name.clone()), x.span)];
+                let mut call = Expr::new(if *s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.to_string(), f.clone(), args) }, span);
+                if matches!(self.expr(&mut call, &inner), Ok(t) if t == *target) {
+                    fits.push((sig.params[0] == *from, format!("{s}.{f}"), call));
+                }
+            }
+        }
+        if fits.len() > 1 && fits.iter().any(|f| f.0) {
+            fits.retain(|f| f.0);
+        }
+        if fits.len() > 1 {
+            return Err(CompileError::new(format!("`({target})` of a `{from}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
+        }
+        let Some((_, _, mut call)) = fits.pop() else {
+            let there = if casts.is_empty() { String::new() } else { format!(" (there are casts of {})", casts.join(", ")) };
+            return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`{there}"), span));
+        };
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        let mut value = Some(std::mem::replace(x, Expr::new(ExprKind::Bool(false), span)));
+        put(&mut call, &name, &mut value);
+        Ok(call.kind)
     }
 
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.

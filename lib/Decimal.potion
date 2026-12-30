@@ -20,6 +20,7 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
     /// The number a text spells (see `parse`), or an `int`: `of("19.90")`,
     /// `of(20)`. Raises if the text is not a number, so it is for texts of
     /// the program's own.
+    @Operator.cast
     export function of(value: int | string): Decimal -> match (value) {
         n: int -> Decimal(n, 0),
         text: string -> match (parse(text)) {
@@ -92,7 +93,12 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
     /// The sum of the numbers, 0 for `[]`.
     export function sum(xs: list<Decimal>): Decimal -> List.reduce(xs, Decimal(0, 0), (total, x) -> add(total, x));
 
+    /// The nearest `float`.
+    @Operator.cast
+    export function to_float(a: Decimal): float -> Float.parse(to_string(a)) ?? 0.0;
+
     /// Its digits, with no zeros at the end: `"12.5"`.
+    @Operator.cast
     export function to_string(a: Decimal): string -> format(a, a.digits);
 
     /// With `digits` digits after the point, rounded as `round` does:

@@ -60,4 +60,9 @@ module Operator {
     /// `~a`: on a function with one parameter, the struct.
     @annotation<Fn<..., unknown>>(unique: true)
     export function bit_not(): bool -> false;
+
+    /// `(T) x`: on a function with one parameter that takes the struct and
+    /// gives a `T`, or takes the `x` and gives the struct.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function cast(): bool -> true;
 }
