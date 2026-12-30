@@ -5140,7 +5140,7 @@ module LibTour {
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
-| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
+| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info`; `stop(process)`: `void`, ends a process and those linked to it |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |

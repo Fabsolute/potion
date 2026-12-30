@@ -4,6 +4,7 @@ extern module "Potion.monitor@" as Monitor {
 extern module erlang {
     unchecked function is_pid(value: unknown): bool;
     unchecked function element as as_pid(n: int, made: (unknown,)): pid<unknown>;
+    unchecked function exit<T>(process: pid<T>, reason: #shutdown): bool;
 }
 
 /// Processes of the BEAM.
@@ -17,5 +18,13 @@ module Process {
     export function pid(server: unknown): Option<pid<unknown>> {
         const found = Monitor.running(server);
         return erlang.is_pid(found) ? Ok(erlang.as_pid(1, (found,))) : #none;
+    }
+
+    /// Ends the process or server, as its supervisor would (`#shutdown`),
+    /// and with it those that are linked to it. A server's `terminate`
+    /// runs. It does not wait for the end, and one that has ended already is
+    /// fine. `Process.stop(self())` ends the process that calls it.
+    export function stop<T>(process: pid<T>): void {
+        erlang.exit(process, #shutdown);
     }
 }

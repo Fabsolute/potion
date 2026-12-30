@@ -5535,6 +5535,42 @@ module Programs {
 }
 
 #[test]
+fn lib_process_stop() {
+    let src = r#"
+module Stops {
+    function wait(): void { sleep(60_000); }
+    export function plain(): pid<void> { const p = spawn wait(); Process.stop(p); Process.stop(p); return p; }
+    // Alone it ends by itself after "one".
+    export function itself(to: pid<string>): pid<void> -> spawn { send(to, "one"); Process.stop(self()); send(to, "two"); };
+    export function linked(): pid<void> { const p = spawn { spawn_link { Keep.keep(#linked_one, self()); wait(); } sleep(50); Process.stop(self()); }; return p; }
+    export function served(to: pid<string>): void { Process.stop(Served.start_detached(to)); }
+}
+server Served(to: pid<string>) {
+    export call get(state: Served): int -> 1;
+    function terminate(state: Served, reason: ExitReason) { send(state.to, reason == #shutdown ? "ended" : "other"); }
+}
+extern module erlang as Keep { unchecked function register as keep(name: atom, p: pid<void>): bool; }
+"#;
+    let dir = out_dir("lib_process_stop");
+    build_files(&[("Stops.potion", src)], &potion::Options::default(), &dir);
+    let gone = |p: &str| format!("(fun Gone(0) -> false; Gone(N) -> case {p} of true -> true; _ -> timer:sleep(20), Gone(N - 1) end end)(100)");
+    let got = "receive Text -> Text after 2000 -> none end";
+    assert_erlang(
+        &dir,
+        &[
+            "begin P = 'Potion.Stops':plain(), true end",
+            &gone("not is_process_alive(P)"),
+            &format!("begin 'Potion.Stops':itself(self()), ({got}) =:= <<\"one\">> end"),
+            "receive _ -> false after 100 -> true end",
+            "begin 'Potion.Stops':linked(), true end",
+            &gone("is_pid(whereis(linked_one))"),
+            &gone("whereis(linked_one) =:= undefined"),
+            &format!("begin 'Potion.Stops':served(self()), {} =:= <<\"ended\">> end", got.replace("Text", "Told")),
+        ],
+    );
+}
+
+#[test]
 fn lib_sockets() {
     let src = r#"
 module Nets {

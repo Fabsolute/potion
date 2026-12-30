@@ -1,10 +1,5 @@
 namespace Tcp;
 
-extern module erlang {
-    unchecked function exit(process: pid<void>, reason: #shutdown): bool;
-    unchecked function exit as end_with(reason: #shutdown): void;
-}
-
 /// Takes connections and gives each to `handle`, in a process of its own:
 ///
 ///     supervisor App {
@@ -51,7 +46,7 @@ server Server(listen: Fn<Result<Tcp.Listener, SocketError>>, handle: Fn<Tcp.Sock
 
     function terminate(state: Server, reason: ExitReason) {
         for (const (_, process) in state.open) {
-            erlang.exit(process, #shutdown);
+            Process.stop(process);
         }
     }
 
@@ -73,13 +68,17 @@ server Server(listen: Fn<Result<Tcp.Listener, SocketError>>, handle: Fn<Tcp.Sock
                 return;
             };
             send(me, #accepted);
-            defer socket.close();
-            handle(socket);
+            talk(socket, handle);
             // What it started ends too, which a normal end would not do.
-            erlang.end_with(#shutdown);
+            Process.stop(self());
         };
         const id = state.next;
         monitor(process, id);
         return {...state, open: {...state.open, [id]: process}, next: id + 1, waiting: Ok(id)};
+    }
+
+    function talk(socket: Tcp.Socket, handle: Fn<Tcp.Socket, void>): void {
+        defer socket.close();
+        handle(socket);
     }
 }
