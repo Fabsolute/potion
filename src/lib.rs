@@ -1326,7 +1326,7 @@ fn find_kept(units: &mut [Unit], whole: &Whole, cache: &mut cache::Cache) {
     let common = format!(
         "{:?}",
         (
-            (builtin::fingerprint(), &cache.also, o.beam_fallback, o.no_nif, &o.extra_lib, &o.rust, &o.version, o.tests),
+            (env!("POTION_SOURCES"), &cache.also, o.beam_fallback, o.no_nif, &o.extra_lib, &o.rust, &o.version, o.tests),
             (&o.relative_to, whole.project.is_some(), whole.marked),
             whole.packages.iter().map(|p| (&p.name, &p.version, p.rust_setup())).collect::<Vec<_>>(),
         )
