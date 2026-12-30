@@ -5586,6 +5586,11 @@ module Nets {
         a.send(p.host, p.port, bytes["ok"])?;
         return Ok((p.host, p.data, p.port == b.port(), b.receive(timeout: 2000)?.data));
     }
+    export function address(text: string): Option<(string, #inet | #inet6)> {
+        const a = Inet.parse(text)?;
+        return Ok((Inet.to_string(a), Inet.family(a)));
+    }
+    export function options(s: Tcp.Socket, options: list<unknown>): Result<void, SocketError> -> Inet.set_options(s.handle, options);
     export function udp_error(): Result<Udp.Packet, SocketError> -> Udp.open()?.receive(timeout: 20);
     export function udp_host(): Result<Udp.Socket, SocketError> -> Udp.open(host: "not an address");
 }
@@ -5653,7 +5658,14 @@ extern module erlang as Names { unchecked function register as keep(name: atom, 
             &t("line(F, 2000, 100)", r#"{ok, <<"\x{fffd}"/utf8>>}"#),
             &t(r#"write(E, <<Long/binary, "\n">>)"#, "ok"),
             &t("line(F, 2000, 1000)", "{error, line_too_long}"),
+            &t("options(F, [{keepalive, true}])", "ok"),
             "begin 'Potion.Nets':close(F), true end",
+            &t("options(F, [{keepalive, true}])", "{error, {other, <<\"einval\">>}}"),
+            // Addresses.
+            &t(r#"address(<<"127.0.0.1">>)"#, r#"{ok, {<<"127.0.0.1">>, inet}}"#),
+            &t(r#"address(<<"0:0::1">>)"#, r#"{ok, {<<"::1">>, inet6}}"#),
+            &t(r#"address(<<"localhost">>)"#, "none"),
+            &t(r#"address(<<"127.1">>)"#, "none"),
             &t("read(F)", "{error, closed}"),
             &t(r#"line(F, 10, 10)"#, "{error, closed}"),
             &t(r#"write(F, <<"x">>)"#, "{error, closed}"),

@@ -1,6 +1,6 @@
 extern module gen_tcp {
-    unchecked function connect(address: (#local, string), port: int, options: list<unknown>, timeout: int): Result<unknown, atom>;
-    unchecked function listen(port: int, options: list<unknown>): Result<unknown, atom>;
+    unchecked function connect(address: (#local, string), port: int, options: [#local, #binary, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool], timeout: int): Result<unknown, atom>;
+    unchecked function listen(port: int, options: [#local, #binary, ifaddr: (#local, string), backlog: int, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool]): Result<unknown, atom>;
 }
 
 /// Connections between programs of one computer, over a socket file (Unix
@@ -9,7 +9,7 @@ extern module gen_tcp {
 /// functions.
 module Unix {
     // As in lib/Tcp.potion.
-    const OPTIONS: list<unknown> = [#local, #binary, (#active, #false), (#packet, #raw), (#send_timeout, 30_000), (#send_timeout_close, #true)];
+    const OPTIONS: [#local, #binary, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool] = [#local, #binary, active: false, packet: #raw, send_timeout: 30_000, send_timeout_close: true];
 
     /// Opens a connection to the program that listens on the file `path`:
     /// `Unix.connect("/run/shop.sock")`. `#not_found` when there is no such
@@ -38,7 +38,7 @@ module Unix {
     function left_behind(path: string): bool -> connect(path) == Error(#refused) && !File.exists(path);
 
     function open(path: string): Result<Tcp.Listener, SocketError> {
-        return match (gen_tcp.listen(0, [(#ifaddr, (#local, path)), (#backlog, 1024), ...OPTIONS])) {
+        return match (gen_tcp.listen(0, [ifaddr: (#local, path), backlog: 1024, ...OPTIONS])) {
             Ok(handle) -> Ok(Tcp.Listener(handle)),
             Error(reason) -> Error(Tcp.error_of(reason)),
         };

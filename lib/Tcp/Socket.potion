@@ -5,9 +5,6 @@ extern module gen_tcp {
     unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<bytes, atom>;
     unchecked function close(socket: unknown): void;
 }
-extern module inet {
-    unchecked function setopts(socket: unknown, options: list<unknown>): Result<void, atom>;
-}
 extern module erlang {
     unchecked function monotonic_time(unit: #millisecond): int;
 }
@@ -50,8 +47,8 @@ struct Socket(handle: unknown) {
             #infinity -> #infinity,
             ms: int -> erlang.monotonic_time(#millisecond) + ms,
         };
-        inet.setopts(s.handle, [(#packet, #line)]);
-        defer inet.setopts(s.handle, [(#packet, #raw)]);
+        Inet.set_options(s.handle, [packet: #line]);
+        defer Inet.set_options(s.handle, [packet: #raw]);
         return line(s, end, max, bytes[]);
     }
 

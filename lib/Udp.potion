@@ -1,8 +1,5 @@
 extern module gen_udp {
-    unchecked function open(port: int, options: list<unknown>): Result<unknown, atom>;
-}
-extern module inet {
-    unchecked function parse_address(text: list<int>): Result<unknown, atom>;
+    unchecked function open(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, active: bool, buffer: int]): Result<unknown, atom>;
 }
 
 /// UDP: single packets, which may be lost, or come twice or in another
@@ -17,12 +14,11 @@ module Udp {
     ///     const packet = socket.receive()?;
     ///     socket.send(packet.host, packet.port, bytes["ok"])?;
     export function open(port: int = 0, host: string = "0.0.0.0"): Result<Udp.Socket, SocketError> {
-        const Ok(address) = inet.parse_address(String.to_charlist(host)) else {
+        const Ok(address) = Inet.parse(host) else {
             return Error(#unknown_host);
         };
-        const family = String.contains(host, ":") ? #inet6 : #inet;
         // (`buffer`: a longer packet than that would be cut.)
-        return match (gen_udp.open(port, [family, (#ip, address), #binary, (#active, #false), (#buffer, 65_536)])) {
+        return match (gen_udp.open(port, [Inet.family(address), #binary, ip: address, active: false, buffer: 65_536])) {
             Ok(handle) -> Ok(Udp.Socket(handle)),
             Error(reason) -> Error(Tcp.error_of(reason)),
         };

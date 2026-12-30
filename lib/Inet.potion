@@ -1,0 +1,52 @@
+extern module inet {
+    unchecked function parse_strict_address(text: list<int>): Result<IpAddress, atom>;
+    unchecked function ntoa(address: IpAddress): list<int>;
+    unchecked function port as port_of(socket: unknown): Result<unknown, atom>;
+    unchecked function setopts(socket: unknown, options: list<unknown>): Result<void, atom>;
+}
+
+/// Internet addresses, and what the sockets of `Tcp`, `Unix` and `Udp` have
+/// in common (Erlang's `inet`). Not for pure functions.
+module Inet {
+    /// An IPv4 address (`(127, 0, 0, 1)`) or an IPv6 one
+    /// (`(0, 0, 0, 0, 0, 0, 0, 1)`), as Erlang has them.
+    export type IpAddress = (int, int, int, int) | (int, int, int, int, int, int, int, int);
+
+    /// The address in a text: `"127.0.0.1"`, `"::1"`. `#none` for another
+    /// text, also for a host's name.
+    export function parse(text: string): Option<IpAddress> {
+        return match (inet.parse_strict_address(String.to_charlist(text))) {
+            Ok(address) -> Ok(address),
+            Error(_) -> #none,
+        };
+    }
+
+    /// The address as text: `"127.0.0.1"`, `"::1"`.
+    export function to_string(address: IpAddress): string {
+        return String.from_charlist(inet.ntoa(address));
+    }
+
+    /// `#inet` for an IPv4 address and `#inet6` for an IPv6 one, as Erlang's
+    /// functions for sockets want it.
+    export function family(address: IpAddress): #inet | #inet6;
+    function family((_, _, _, _)) -> #inet;
+    function family(_) -> #inet6;
+
+    /// The port of this computer that a socket has (its `handle`): `#none`
+    /// when it is closed, and for a socket file.
+    export function port(handle: unknown): Option<int> {
+        return match (inet.port_of(handle)) {
+            Ok((n: int)) -> Ok(n),
+            _ -> #none,
+        };
+    }
+
+    /// Changes options of an open socket (its `handle`), those of Erlang's
+    /// `inet:setopts`: `Inet.set_options(socket.handle, [keepalive: true])`.
+    export function set_options(handle: unknown, options: list<unknown>): Result<void, SocketError> {
+        return match (inet.setopts(handle, options)) {
+            Ok() -> Ok(),
+            Error(reason) -> Error(Tcp.error_of(reason)),
+        };
+    }
+}

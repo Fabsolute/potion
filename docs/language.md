@@ -5129,6 +5129,7 @@ module LibTour {
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>`; `lines(path)`: `Result<stream<string>, FileError>`, `chunks(path, size)`: `Result<stream<bytes>, FileError>`, `write_lines(path, lines)`, `write_chunks(path, parts)`: `Result<void, FileError>` (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Tcp` | `connect(host, port, timeout: 5000)`: `Result<Tcp.Socket, SocketError>`; `listen(port, host: "0.0.0.0")`: `Result<Tcp.Listener, SocketError>`; the server `Tcp.Server(listen, handle, max_connections: 10_000)`; `error_of(reason)`: `SocketError` (see [sockets](#sockets)) |
+| `Inet` | `parse(text)`: `Option<IpAddress>`, `to_string(address)`, `family(address)`: `#inet \| #inet6`; `port(handle)`: `Option<int>`, `set_options(handle, options)`: `Result<void, SocketError>` (see [sockets](#sockets)) |
 | `Unix` | the same over a socket file: `connect(path, timeout: 5000)`, `listen(path)` |
 | `Udp` | `open(port = 0, host: "0.0.0.0")`: `Result<Udp.Socket, SocketError>`; `s.send(host, port, data)`, `s.receive(timeout: #infinity)`: `Result<Udp.Packet, SocketError>`, `s.port()`, `s.close()` |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
@@ -5468,8 +5469,12 @@ module Pong {
   `#unknown_host`, `#unreachable`, `#in_use` (the port or file is taken),
   `#no_access`, `#not_found` (no such socket file), `#line_too_long`, or
   `(#other, reason)`. After a `#line_too_long`, close the connection.
-- `socket.handle` is Erlang's own socket, for functions of `inet` in an
-  `extern` block. Pure functions cannot use sockets.
+- `Inet` has the addresses: `Inet.parse("127.0.0.1")` is an
+  `Option<IpAddress>`, Erlang's tuple of numbers, and `Inet.to_string`
+  writes one as text. A name is none: `Inet.parse("localhost")` is `#none`.
+- `socket.handle` is Erlang's own socket: for `Inet.set_options(socket.handle,
+  [keepalive: true])`, or for Erlang's functions in an `extern` block.
+  Pure functions cannot use sockets.
 - [examples/Sockets.potion](../examples/Sockets.potion) has all of these.
 
 ### Decimal numbers

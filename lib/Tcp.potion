@@ -1,9 +1,6 @@
 extern module gen_tcp {
-    unchecked function connect(host: list<int>, port: int, options: list<unknown>, timeout: int): Result<unknown, atom>;
-    unchecked function listen(port: int, options: list<unknown>): Result<unknown, atom>;
-}
-extern module inet {
-    unchecked function parse_address(text: list<int>): Result<unknown, atom>;
+    unchecked function connect(host: list<int>, port: int, options: [#inet, #inet6, #binary, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool], timeout: int): Result<unknown, atom>;
+    unchecked function listen(port: int, options: [#inet, #inet6, #binary, ip: IpAddress, reuseaddr: bool, backlog: int, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool]): Result<unknown, atom>;
 }
 
 /// TCP connections: `Tcp.connect` opens one to a server, `Tcp.Server` and
@@ -19,7 +16,7 @@ module Tcp {
 
     // Nothing comes as a message: who wants data reads it. A client that
     // reads nothing for 30 seconds does not hold its writer longer.
-    const OPTIONS: list<unknown> = [#binary, (#active, #false), (#packet, #raw), (#nodelay, #true), (#send_timeout, 30_000), (#send_timeout_close, #true)];
+    const OPTIONS: [#binary, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool] = [#binary, active: false, packet: #raw, nodelay: true, send_timeout: 30_000, send_timeout_close: true];
 
     /// Opens a connection to `port` of `host`, a name or an address
     /// (`"127.0.0.1"`, `"::1"`):
@@ -47,11 +44,10 @@ module Tcp {
     /// come to: all its IPv4 ones if not given, `"127.0.0.1"` for programs
     /// on it only, `"::"` for IPv6. Mostly given to a `Tcp.Server`.
     export function listen(port: int, host: string = "0.0.0.0"): Result<Tcp.Listener, SocketError> {
-        const Ok(address) = inet.parse_address(String.to_charlist(host)) else {
+        const Ok(address) = Inet.parse(host) else {
             return Error(#unknown_host);
         };
-        const family = String.contains(host, ":") ? #inet6 : #inet;
-        return match (gen_tcp.listen(port, [family, (#ip, address), (#reuseaddr, #true), (#backlog, 1024), ...OPTIONS])) {
+        return match (gen_tcp.listen(port, [Inet.family(address), ip: address, reuseaddr: true, backlog: 1024, ...OPTIONS])) {
             Ok(handle) -> Ok(Tcp.Listener(handle)),
             Error(reason) -> Error(error_of(reason)),
         };

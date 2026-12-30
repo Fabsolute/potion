@@ -4,9 +4,6 @@ extern module gen_tcp {
     unchecked function accept(socket: unknown, timeout: int | #infinity): Result<unknown, atom>;
     unchecked function close(socket: unknown): void;
 }
-extern module inet {
-    unchecked function port(socket: unknown): Result<unknown, atom>;
-}
 
 /// Where clients connect, from `Tcp.listen` or `Unix.listen`. It closes with
 /// the process that made it. A `Tcp.Server` takes its connections by itself.
@@ -21,10 +18,7 @@ struct Listener(handle: unknown) {
 
     /// The port it listens on; 0 for a socket file, or when it is closed.
     export function port(l: Listener): int {
-        return match (inet.port(l.handle)) {
-            Ok((n: int)) -> n,
-            _ -> 0,
-        };
+        return Inet.port(l.handle) ?? 0;
     }
 
     export function close(l: Listener): void {

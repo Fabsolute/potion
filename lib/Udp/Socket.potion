@@ -2,12 +2,8 @@ namespace Udp;
 
 extern module gen_udp {
     unchecked function send(socket: unknown, host: list<int>, port: int, data: bytes): Result<void, atom>;
-    unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<(unknown, int, bytes), atom>;
+    unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<(IpAddress, int, bytes), atom>;
     unchecked function close(socket: unknown): void;
-}
-extern module inet {
-    unchecked function port(socket: unknown): Result<int, atom>;
-    unchecked function ntoa(address: unknown): list<int>;
 }
 
 /// An open UDP socket, from `Udp.open`. `handle` is Erlang's socket, for its
@@ -25,17 +21,14 @@ struct Socket(handle: unknown) {
     /// Waits for the next packet, `timeout` milliseconds at most.
     export function receive(s: Socket, timeout: int | #infinity = #infinity): Result<Udp.Packet, SocketError> {
         return match (gen_udp.recv(s.handle, 0, timeout)) {
-            Ok((address, port, data)) -> Ok(Udp.Packet(String.from_charlist(inet.ntoa(address)), port, data)),
+            Ok((address, port, data)) -> Ok(Udp.Packet(Inet.to_string(address), port, data)),
             Error(reason) -> Error(Tcp.error_of(reason)),
         };
     }
 
     /// The port it is open on; 0 when it is closed.
     export function port(s: Socket): int {
-        return match (inet.port(s.handle)) {
-            Ok(n) -> n,
-            _ -> 0,
-        };
+        return Inet.port(s.handle) ?? 0;
     }
 
     export function close(s: Socket): void {
