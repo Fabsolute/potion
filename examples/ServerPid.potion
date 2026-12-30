@@ -2,7 +2,7 @@
 // again. `Process.pid` gives the pid that runs it now, for an Erlang function
 // that takes nothing else.
 extern module erlang {
-    unchecked function process_info(process: pid<unknown>, item: #message_queue_len): (#message_queue_len, int) | #undefined;
+    unchecked function process_info(process: tagged<#pid>, item: #message_queue_len): (#message_queue_len, int) | #undefined;
 }
 
 server Cart(id: int, items: int = 0) {

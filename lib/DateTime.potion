@@ -3,7 +3,7 @@ extern module erlang {
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
 extern module calendar {
-    unchecked function system_time_to_rfc3339(time: int, options: list<(atom, atom) | (atom, int) | (atom, list<int>)>): list<int>;
+    unchecked function system_time_to_rfc3339(time: int, options: [unit: #millisecond, offset: int | list<int>]): list<int>;
     unchecked function system_time_to_universal_time(time: int, unit: atom): ((int, int, int), (int, int, int));
     unchecked function system_time_to_local_time(time: int, unit: atom): ((int, int, int), (int, int, int));
     unchecked function datetime_to_gregorian_seconds(datetime: ((int, int, int), (int, int, int))): int;
@@ -60,13 +60,13 @@ struct DateTime(unix_ms: int) {
 
     /// `"2026-12-23T01:44:30.000Z"`.
     export inline function to_string(t: DateTime): string {
-        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(#unit, #millisecond), (#offset, [90])]));
+        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [unit: #millisecond, offset: [90]]));
     }
 
     /// The same moment written at an offset in minutes:
     /// `to_string_at(180)` gives `"2026-12-23T04:44:30.000+03:00"`.
     export inline function to_string_at(t: DateTime, offset_minutes: int): string {
-        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(#unit, #millisecond), (#offset, offset_minutes * 60000)]));
+        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [unit: #millisecond, offset: offset_minutes * 60000]));
     }
 
     /// `d` later (earlier when its parts are negative).

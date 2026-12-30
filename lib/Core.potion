@@ -352,11 +352,11 @@ extern module erlang {
     unchecked function exit as exit_now(reason: atom): unknown;
     unchecked function link as link_any(process: unknown): bool;
     unchecked function unlink as unlink_any(process: unknown): bool;
-    unchecked function make_ref(): unknown;
+    unchecked function make_ref(): ref<#monitor>;
     unchecked function put(key: unknown, value: unknown): unknown;
     unchecked function erase(key: unknown): unknown;
-    unchecked function monitor as monitor_process(kind: atom, target: unknown): unknown;
-    unchecked function demonitor(ref: unknown, options: list<unknown>): bool;
+    unchecked function monitor as monitor_process(kind: #process, target: unknown): ref<#monitor>;
+    unchecked function demonitor(ref: ref<#monitor>, options: [#flush]): bool;
     unchecked function is_reference(value: unknown): bool;
     unchecked function is_tuple(value: unknown): bool;
     unchecked function is_function as is_fun(value: unknown): bool;
@@ -1362,7 +1362,7 @@ module "Potion.monitor@" {
     // `target` is a pid, a registered name (a supervisor's child: the
     // process registered now, or DOWN with `#noproc` at once), or a server
     // opened per key, `(#via, module, name)`.
-    export function monitor(target: unknown, key: unknown): unknown {
+    export function monitor(target: unknown, key: unknown): ref<#monitor> {
         if (const (#via, via, name) = target) {
             const found = erlang.apply(via, #"lookup@", [name]);
             if (found != #undefined) {
@@ -1380,7 +1380,7 @@ module "Potion.monitor@" {
 
     // No message of this monitor comes after: one already waiting is
     // dropped.
-    export function demonitor(made: unknown): unknown {
+    export function demonitor(made: ref<#monitor>): unknown {
         erlang.demonitor(made, [#flush]);
         erlang.erase((#"Potion.monitor@", made));
         return #ok;

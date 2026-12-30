@@ -13699,8 +13699,9 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
         }
         e.ty = Some(expected.clone());
         Ok(())
-    } else if let (Some(to), Type::Server(state)) = (converted(found).filter(|to| to == expected), found) {
-        // `server<Cache>` where a `pid<Cache.receive>` is expected.
+    } else if let (Some(to), Type::Server(state)) = (converted(found).filter(|to| to == expected || *expected == Type::untagged("pid")), found) {
+        // `server<Cache>` where a `pid<Cache.receive>` is expected, or any
+        // process, `tagged<#pid>`.
         let Type::Struct(server, _) = &**state else { unreachable!("a server type names a server") };
         let span = e.span;
         let value = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));

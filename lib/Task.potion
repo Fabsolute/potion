@@ -11,20 +11,20 @@ extern module erlang {
     unchecked function self as this_process(): pid<void>;
     unchecked function get as dictionary(): list<(unknown, unknown)>;
     unchecked function put(key: unknown, value: unknown): unknown;
-    unchecked function process_flag(flag: atom, value: unknown): unknown;
-    unchecked function monitor as watch(kind: #process, process: pid<void>): unknown;
-    unchecked function send_after as time_up_after(ms: int, to: pid<void>, message: (#time_up, unknown)): unknown;
-    unchecked function exit(process: unknown, reason: #kill): bool;
+    unchecked function process_flag(flag: #trap_exit, value: bool): bool;
+    unchecked function monitor as watch(kind: #process, process: pid<void>): ref<#monitor>;
+    unchecked function send_after as time_up_after(ms: int, to: pid<void>, message: (#time_up, (tagged<#pid>, unknown))): ref<#timer>;
+    unchecked function exit(process: tagged<#pid>, reason: #kill): bool;
     // These never return.
     unchecked function exit as end_with(reason: unknown): unknown;
     unchecked function error(reason: #badarg): unknown;
 }
 extern module gen_server {
-    unchecked function call(process: unknown, request: unknown, timeout: #infinity): unknown;
-    unchecked function reply(caller: unknown, answer: unknown): unknown;
+    unchecked function call(process: tagged<#pid>, request: unknown, timeout: #infinity): unknown;
+    unchecked function reply(caller: (tagged<#pid>, unknown), answer: unknown): #ok;
 }
 extern module logger {
-    unchecked function error(text: string, args: list<unknown>): unknown;
+    unchecked function error(text: string, args: list<unknown>): #ok;
 }
 extern module "Potion.erlang@" as Erl {
     unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
@@ -93,15 +93,16 @@ module "Potion.task@" {
     type Outcome = Result<unknown, (atom, unknown, unknown)>;
 
     // `gen_server.call(process, request)`: who asks, and for what.
-    type Asked<T> = (#"$gen_call", unknown, T);
-    type Exit = (#EXIT, unknown, unknown);
+    type Asker = (tagged<#pid>, unknown);
+    type Asked<T> = (#"$gen_call", Asker, T);
+    type Exit = (#EXIT, tagged<#pid>, unknown);
     // What `erlang.watch` gives when the process ends.
-    type Ended = (#DOWN, unknown, #process, unknown, unknown);
+    type Ended = (#DOWN, ref<#monitor>, #process, tagged<#pid>, unknown);
 
-    type ToHolder = Asked<(#await, int | #infinity)> | Exit | Ended | (#time_up, unknown);
-    type ToCrew = Asked<#results> | Exit | Ended | (#done, unknown, int, Outcome);
+    type ToHolder = Asked<(#await, int | #infinity)> | Exit | Ended | (#time_up, Asker);
+    type ToCrew = Asked<#results> | Exit | Ended | (#done, tagged<#pid>, int, Outcome);
 
-    export function start(work: Fn<unknown>): unknown {
+    export function start(work: Fn<unknown>): pid<ToHolder> {
         const starter = erlang.this_process();
         const values = provided();
         return spawn receives ToHolder {
@@ -117,7 +118,10 @@ module "Potion.task@" {
     // What the caller provides (`provide { Tenant: ... }`, see
     // src/provide.rs), which a process keeps for itself.
     function provided(): list<(unknown, unknown)> {
-        return [entry in erlang.dictionary() if (match (entry) { ((#provided, _), (#some, _)) -> true, _ -> false }) -> entry];
+        return [entry in erlang.dictionary() if (match (entry) {
+            ((#provided, _), (#some, _)) -> true,
+            _ -> false
+        }) -> entry];
     }
 
     function run(values: list<(unknown, unknown)>, work: Fn<unknown>): Outcome {
@@ -131,7 +135,7 @@ module "Potion.task@" {
     // holder ends after giving it. `waiting` is who awaits it, if any.
     function hold(worker: pid<void>): void receives ToHolder {
         let result: Option<unknown> = #none;
-        let waiting: Option<unknown> = #none;
+        let waiting: Option<Asker> = #none;
         while (true) {
             receive {
                 (#EXIT, process, reason) if process == worker -> {
@@ -183,17 +187,17 @@ module "Potion.task@" {
         _ -> (#error, (#exit, reason, [])),
     };
 
-    export function await(t: unknown): unknown -> match (ask(t, #infinity)) {
+    export function await(t: pid<ToHolder>): unknown -> match (ask(t, #infinity)) {
         (#ok, value) -> value,
         other -> other,
     };
 
-    export function await_within(t: unknown, ms: int): unknown -> ask(t, ms < 0 ? 0 : ms);
+    export function await_within(t: pid<ToHolder>, ms: int): unknown -> ask(t, ms < 0 ? 0 : ms);
 
-    export function done_within(t: unknown, ms: int): bool -> await_within(t, ms) != #none;
+    export function done_within(t: pid<ToHolder>, ms: int): bool -> await_within(t, ms) != #none;
 
     // `Ok(value)`, or `#none` when the time is up; a failure is raised here.
-    function ask(t: unknown, time: int | #infinity): unknown {
+    function ask(t: pid<ToHolder>, time: int | #infinity): unknown {
         return match (Erl.attempt(() -> gen_server.call(t, (#await, time), #infinity))) {
             Ok((#error, (class: atom, reason, stack))) -> Erl.reraise((class, reason, stack)),
             Ok(#noproc) -> erlang.end_with(#noproc),
@@ -204,7 +208,7 @@ module "Potion.task@" {
     }
 
     // The question gets no answer: it waits for the holder's end.
-    export function stop(t: unknown): void {
+    export function stop(t: pid<ToHolder>): void {
         erlang.exit(t, #kill);
         Erl.attempt(() -> gen_server.call(t, #stopped, #infinity));
     }
@@ -243,7 +247,7 @@ module "Potion.task@" {
         const crew = self();
         let left = xs;
         let started = 0;
-        let running: map<unknown, int> = {};
+        let running: map<tagged<#pid>, int> = {};
         // Results that wait for an earlier one, and those in order.
         let early: map<int, Outcome> = {};
         let results: list<unknown> = [];
@@ -288,7 +292,7 @@ module "Potion.task@" {
         }
     }
 
-    function stopped(running: map<unknown, int>, outcome: Outcome): Outcome {
+    function stopped(running: map<tagged<#pid>, int>, outcome: Outcome): Outcome {
         for (const (worker, _) in running) {
             erlang.exit(worker, #kill);
         }

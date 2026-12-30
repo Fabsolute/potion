@@ -5631,7 +5631,18 @@ module Stops {
     export function itself(to: pid<string>): pid<void> -> spawn { send(to, "one"); Process.stop(self()); send(to, "two"); };
     export function linked(): pid<void> { const p = spawn { spawn_link { Keep.keep(#linked_one, self()); wait(); } sleep(50); Process.stop(self()); }; return p; }
     export function served(to: pid<string>): void { Process.stop(Served.start_detached(to)); }
+    export function found(to: pid<string>): bool { const s = Served.start_detached(to); const Ok(p) = Process.pid(s) else { return false; }; Process.stop(p); return true; }
+    export function supervised(): bool {
+        StopsApp.start();
+        const Ok(before) = Process.pid(StopsApp.One) else { return false; };
+        Process.stop(StopsApp.One);
+        sleep(200);
+        const Ok(now) = Process.pid(StopsApp.One) else { return false; };
+        return now != before;
+    }
 }
+server Plain(n: int = 0) { export call get(state: Plain): int -> state.n; }
+supervisor StopsApp { Plain() as One; }
 server Served(to: pid<string>) {
     export call get(state: Served): int -> 1;
     function terminate(state: Served, reason: ExitReason) { send(state.to, reason == #shutdown ? "ended" : "other"); }
@@ -5653,6 +5664,8 @@ extern module erlang as Keep { unchecked function register as keep(name: atom, p
             &gone("is_pid(whereis(linked_one))"),
             &gone("whereis(linked_one) =:= undefined"),
             &format!("begin 'Potion.Stops':served(self()), {} =:= <<\"ended\">> end", got.replace("Text", "Told")),
+            &format!("begin true = 'Potion.Stops':found(self()), {} =:= <<\"ended\">> end", got.replace("Text", "Found")),
+            "'Potion.Stops':supervised()",
         ],
     );
 }

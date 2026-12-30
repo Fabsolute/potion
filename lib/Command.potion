@@ -32,7 +32,7 @@ module Command {
             return Error(#no_directory);
         }
         const path = find(program, dir, env)?;
-        const server = Command.Program.start_detached(port_options(path, dir, args, input, env), input, max_output);
+        const server = Command.Program.start_detached(arguments(path, args, input), dir, env, input, max_output);
         const time = Int.min(Int.max(timeout, 0), LONGEST);
         return match (try server.run(time)) {
             Ok(result) -> result,
@@ -66,13 +66,13 @@ module Command {
         };
     }
 
-    function port_options(path: string, dir: string, args: list<string>, input: string, env: map<string, string>): list<unknown> {
+    // What the shell gets, which runs the program.
+    function arguments(path: string, args: list<string>, input: string): list<string> {
         const script = match (input) {
             "" -> ["-c", WITHOUT_INPUT, "sh"],
             _ -> ["-c", WITH_INPUT, "${Bytes.size(String.to_bytes(input))}", tool("head"), tool("cat")],
         };
-        const variables = [(name, value) in env -> (String.to_charlist(name), String.to_charlist(value))];
-        return [(#args, [...script, path, ...args]), (#cd, String.to_charlist(dir)), (#env, variables), #binary, #exit_status, #use_stdio, #stderr_to_stdout, #hide];
+        return [...script, path, ...args];
     }
 
     function tool(name: string): string {

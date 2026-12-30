@@ -626,7 +626,7 @@ struct Listener(handle: Handle) { // Listener("hello") does not compile
   `task<T>` its result. A task only gives its result, so a `task<int64>` goes
   where a `task<int>` is taken; the messages of two `pid`s must be the same.
 - Without a tag, `tagged<#port>` is any port, `tagged<#pid>` any process (which
-  can be sent nothing: its messages are not known) and `ref` (`tagged<#ref>`)
+  can be sent nothing: its messages are not known; a server goes there too) and `ref` (`tagged<#ref>`)
   any reference. `ref<#timer>` goes where a `ref` is taken, not the other way
   round. An extern function that gives one needs no `unchecked`: that the
   value is a port, a process or a reference is checked when the program runs.
@@ -5342,7 +5342,7 @@ module LibTour {
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Operator` | annotations that make a struct's function an operator: `@Operator.add`, `@Operator.multiply(commutative: true)`, `@Operator.compare`, ... (see [operators of structs](#operators-of-structs)), or a cast: `@Operator.cast(implicit: true)` (see [casts of structs](#casts-of-structs)); `compare` functions give an `Ordering`, `#less \| #equal \| #greater` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
-| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info`; `stop(process)`: `void`, ends a process and those linked to it |
+| `Process` | `pid(server)`: `Option<tagged<#pid>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info`; `stop(process)`: `void`, ends a process and those linked to it |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.compare(other)`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |

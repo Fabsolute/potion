@@ -1,40 +1,45 @@
 namespace Command;
 
 extern module erlang {
-    unchecked function open_port(name: (atom, string), options: list<unknown>): unknown;
-    unchecked function port_info(port: unknown, item: atom): unknown;
-    unchecked function port_command(port: unknown, data: string): bool;
+    unchecked function open_port(name: (#spawn_executable, string), options: [#binary, #exit_status, #use_stdio, #stderr_to_stdout, #hide, args: list<string>, cd: list<int>, env: list<(list<int>, list<int>)>]): tagged<#port, #command>;
+    unchecked function port_info(port: tagged<#port, #command>, item: #os_pid): (#os_pid, int) | #undefined;
+    unchecked function port_command(port: tagged<#port, #command>, data: string): bool;
     unchecked function exit as end_server(reason: #normal): Program;
 }
 
 // The process that the program belongs to, which nothing kills: it sees the
 // caller end and then ends the program, as a closed port alone would not.
-server Program(options: list<unknown>, input: string, max: int, port: unknown = #none, caller: Option<Caller<Result<Command.Done, CommandError>>> = #none, parts: list<bytes> = [], size: int = 0, failed: Option<CommandError> = #none) {
+server Program(args: list<string>, dir: string, env: map<string, string>, input: string, max: int, port: Option<Handle> = #none, caller: Option<Caller<Result<Command.Done, CommandError>>> = #none, parts: list<bytes> = [], size: int = 0, failed: Option<CommandError> = #none) {
+    type Handle = tagged<#port, #command>;
+
     // (The server itself watches the time: it always answers, or ends.)
     export call run(state: Program, caller: Caller<Result<Command.Done, CommandError>>, time: int): Program timeout 4_294_967_295 {
         monitor(caller.process, #caller);
         send_after(self(), #time_up, time);
         state.caller = Ok(caller);
-        match (try erlang.open_port((#spawn_executable, "/bin/sh"), state.options)) {
-            Ok(port) -> { state.port = port; },
+        const env = [(name, value) in state.env -> (String.to_charlist(name), String.to_charlist(value))];
+        match (try erlang.open_port((#spawn_executable, "/bin/sh"), [args: state.args, cd: String.to_charlist(state.dir), env: env, #binary, #exit_status, #use_stdio, #stderr_to_stdout, #hide])) {
+            Ok(port) -> {
+                state.port = Ok(port);
+                if (state.input != "") {
+                    erlang.port_command(port, state.input);
+                }
+            },
             Error((_, why)) -> { return answer(state, Error((#other, why))); },
-        }
-        if (state.input != "") {
-            erlang.port_command(state.port, state.input);
         }
         return state;
     }
 
-    receive(state: Program, message: (unknown, (#data, bytes) | (#exit_status, int)) | #time_up | Down<#caller>): Program {
+    receive(state: Program, message: (Handle, (#data, bytes) | (#exit_status, int)) | #time_up | Down<#caller>): Program {
         match (message) {
-            (from, (#data, data: bytes)) if from == state.port && state.failed == #none -> {
+            (from, (#data, data)) if state.port == Ok(from) && state.failed == #none -> {
                 state.parts = [data, ...state.parts];
                 state.size += Bytes.size(data);
                 if (state.size > state.max) {
                     return stop(state, (#too_much_output, Bytes.to_string_lossy(Bytes.slice(joined(state), 0, state.max))));
                 }
             },
-            (from, (#exit_status, status: int)) if from == state.port -> {
+            (from, (#exit_status, status)) if state.port == Ok(from) -> {
                 return answer(state, Ok(Command.Done(status, Bytes.to_string_lossy(joined(state)))));
             },
             Down(#caller, _) -> { return stop(state, (#other, "its caller ended")); },
@@ -50,8 +55,10 @@ server Program(options: list<unknown>, input: string, max: int, port: unknown = 
     function stop(state: Program, why: CommandError): Program {
         if (state.failed == #none) {
             state.failed = Ok(why);
-            if (const (#os_pid, id: int) = erlang.port_info(state.port, #os_pid)) {
-                erlang.open_port((#spawn_executable, "/bin/sh"), [(#args, ["-c", "kill -s KILL -- -$0 2>/dev/null", "${id}"]), #exit_status, #hide]);
+            if (const Ok(port) = state.port) {
+                if (const (#os_pid, id) = erlang.port_info(port, #os_pid)) {
+                    erlang.open_port((#spawn_executable, "/bin/sh"), [args: ["-c", "kill -s KILL -- -$0 2>/dev/null", "${id}"], #exit_status, #hide]);
+                }
             }
         }
         return state;
