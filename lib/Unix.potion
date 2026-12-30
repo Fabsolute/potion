@@ -9,7 +9,7 @@ extern module gen_tcp {
 /// functions.
 module Unix {
     // As in lib/Tcp.potion.
-    const OPTIONS: [#local, #binary, active: bool, packet: #raw, send_timeout: int, send_timeout_close: bool] = [#local, #binary, active: false, packet: #raw, send_timeout: 30_000, send_timeout_close: true];
+    const OPTIONS = [#local, #binary, active: false, packet: #raw, send_timeout: 30_000, send_timeout_close: true];
 
     /// Opens a connection to the program that listens on the file `path`:
     /// `Unix.connect("/run/shop.sock")`. `#not_found` when there is no such

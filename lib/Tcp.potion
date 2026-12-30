@@ -16,7 +16,7 @@ module Tcp {
 
     // Nothing comes as a message: who wants data reads it. A client that
     // reads nothing for 30 seconds does not hold its writer longer.
-    const OPTIONS: [#binary, active: bool, packet: #raw, nodelay: bool, send_timeout: int, send_timeout_close: bool] = [#binary, active: false, packet: #raw, nodelay: true, send_timeout: 30_000, send_timeout_close: true];
+    const OPTIONS = [#binary, active: false, packet: #raw, nodelay: true, send_timeout: 30_000, send_timeout_close: true];
 
     /// Opens a connection to `port` of `host`, a name or an address
     /// (`"127.0.0.1"`, `"::1"`):
