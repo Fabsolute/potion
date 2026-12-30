@@ -1,0 +1,118 @@
+// Sockets: a server of lines over TCP and over a Unix socket file, a chat
+// room with a server for each connection, frames with their length in front,
+// and UDP.
+// Run: potion run examples/Sockets.potion demo
+
+module Sockets {
+    // Runs in a process of its own for each connection, which closes when it
+    // returns: here, when the client has closed.
+    export function echo(socket: Tcp.Socket): void {
+        while (const Ok(line) = socket.read_line()) {
+            socket.write_text("you said ${line}\n");
+        }
+    }
+
+    // A connection that also hears others: `Talk` takes the client's lines
+    // and the room's messages, and ends with the connection. `said` is a
+    // `call`, so a client is read no faster than its lines are handled.
+    export function chat(socket: Tcp.Socket): void {
+        const talk = Talk.start(socket, room: App.Room);
+        while (const Ok(line) = socket.read_line()) {
+            talk.said(line);
+        }
+    }
+
+    // `Tcp` and `Unix` give the same `Tcp.Socket`.
+    function ask(socket: Tcp.Socket, line: string): Result<string, SocketError> {
+        defer socket.close();
+        socket.write_text("${line}\n")?;
+        return socket.read_line(timeout: 1000);
+    }
+
+    // A binary message: its size in 4 bytes, then the message.
+    function write_frame(socket: Tcp.Socket, body: bytes): Result<void, SocketError> {
+        return socket.write(bytes[u32(Bytes.size(body)), ...body]);
+    }
+
+    function read_frame(socket: Tcp.Socket): Result<bytes, SocketError> {
+        const bytes[u32(size)] = socket.read_exactly(4, timeout: 1000)? else {
+            return Error(#closed);
+        };
+        return size > 1_000_000 ? Error((#other, "too big")) : socket.read_exactly(size, timeout: 1000);
+    }
+
+    // Without a `Tcp.Server`: this process takes one connection itself.
+    export function frames(): Result<bytes, SocketError> {
+        const listener = Tcp.listen(0, host: "127.0.0.1")?;
+        defer listener.close();
+        const client = Tcp.connect("127.0.0.1", listener.port())?;
+        const server = listener.accept(timeout: 1000)?;
+        write_frame(client, bytes[1, 2, 3])?;
+        return read_frame(server);
+    }
+
+    export function packets(): Result<string, SocketError> {
+        const server = Udp.open(host: "127.0.0.1")?;
+        const client = Udp.open()?;
+        client.send("127.0.0.1", server.port(), String.to_bytes("ping"))?;
+        const packet = server.receive(timeout: 1000)?;
+        server.send(packet.host, packet.port, bytes[...packet.data, "-pong"])?;
+        return Ok(Bytes.to_string_lossy(client.receive(timeout: 1000)?.data));
+    }
+
+    export function rooms(): Result<(string, string), SocketError> {
+        const ada = Tcp.connect("127.0.0.1", App.Chat.port())?;
+        const bob = Tcp.connect("127.0.0.1", App.Chat.port())?;
+        // Both are in the room once they have heard themselves.
+        bob.write_text("hi\n")?;
+        bob.read_line(timeout: 1000)?;
+        ada.write_text("hello\n")?;
+        return Ok((until(ada, "hello")?, until(bob, "hello")?));
+    }
+
+    function until(socket: Tcp.Socket, line: string): Result<string, SocketError> {
+        const next = socket.read_line(timeout: 1000)?;
+        return next == line ? Ok(line) : until(socket, line);
+    }
+
+    export function demo(): list<Result<string, SocketError>> {
+        App.start();
+        return [
+            match (Tcp.connect("127.0.0.1", App.Echo.port())) { Ok(s) -> ask(s, "over TCP"), Error(why) -> Error(why) },
+            match (Unix.connect("/tmp/potion-example.sock")) { Ok(s) -> ask(s, "over a file"), Error(why) -> Error(why) },
+            packets(),
+            match (rooms()) { Ok((ada, _)) -> Ok(ada), Error(why) -> Error(why) },
+            match (frames()) { Ok(body) -> Ok(Bytes.to_hex(body)), Error(why) -> Error(why) },
+            // Nobody listens there.
+            match (Tcp.connect("127.0.0.1", 1)) { Ok(_) -> Ok("open"), Error(why) -> Error(why) },
+        ];
+    }
+}
+
+server Talk(socket: Tcp.Socket, room: Topic<string, string>, lines: int = 0) {
+    function init(state: Talk): Talk {
+        state.room.join("lund", self());
+        return state;
+    }
+
+    // The client wrote a line.
+    export call said(state: Talk, line: string): (int, Talk) {
+        state.lines++;
+        state.room.publish("lund", line);
+        return (state.lines, state);
+    }
+
+    // The room has a message.
+    receive(state: Talk, message: string): Talk {
+        state.socket.write_text("${message}\n");
+        return state;
+    }
+}
+
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, string>() as Room;
+    // Port 0 is any free one; a real server names its own.
+    Tcp.Server(() -> Tcp.listen(0, host: "127.0.0.1"), handle: Sockets.echo) as Echo;
+    Tcp.Server(() -> Unix.listen("/tmp/potion-example.sock"), handle: Sockets.echo) as Local;
+    Tcp.Server(() -> Tcp.listen(0, host: "127.0.0.1"), handle: Sockets.chat, max_connections: 100) as Chat;
+}

@@ -5128,6 +5128,9 @@ module LibTour {
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
+| `Tcp` | `connect(host, port, timeout: 5000)`: `Result<Tcp.Socket, SocketError>`; `listen(port, host: "0.0.0.0")`: `Result<Tcp.Listener, SocketError>`; the server `Tcp.Server(listen, handle, max_connections: 10_000)`; `error_of(reason)`: `SocketError` (see [sockets](#sockets)) |
+| `Unix` | the same over a socket file: `connect(path, timeout: 5000)`, `listen(path)` |
+| `Udp` | `open(port = 0, host: "0.0.0.0")`: `Result<Udp.Socket, SocketError>`; `s.send(host, port, data)`, `s.receive(timeout: #infinity)`: `Result<Udp.Packet, SocketError>`, `s.port()`, `s.close()` |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
@@ -5306,6 +5309,130 @@ module Repository {
   given its input bit by bit, or whose output is read while it runs, is not
   there yet. It needs a `/bin/sh` (Linux, macOS), and pure functions cannot
   use it.
+
+### Sockets
+
+`Tcp` talks to other programs over the network, `Unix` to those of the same
+computer over a socket file, and `Udp` sends single packets.
+
+```potion
+module Echo {
+    // Runs for each connection, in a process of its own.
+    export function talk(socket: Tcp.Socket): void {
+        while (const Ok(line) = socket.read_line()) {
+            socket.write_text("you said ${line}\n");
+        }
+    }
+
+    export function ask(line: string): Result<string, SocketError> {
+        const socket = Tcp.connect("localhost", 4000)?;
+        defer socket.close();
+        socket.write_text("${line}\n")?;
+        return socket.read_line(timeout: 1000);
+    }
+}
+
+supervisor App {
+    Tcp.Server(() -> Tcp.listen(4000), handle: Echo.talk) as Echo;
+    Tcp.Server(() -> Unix.listen("/tmp/echo.sock"), handle: Echo.talk) as Local;
+}
+```
+
+- `Tcp.connect(host, port)` and `Unix.connect(path)` give a `Tcp.Socket`:
+
+  | Function | Gives |
+  |---|---|
+  | `s.read(timeout)` | the `bytes` that have come, at least one |
+  | `s.read_exactly(size, timeout)` | `size` bytes |
+  | `s.read_line(timeout, max: 65_536)` | the next line as a `string`, without its `\n` or `\r\n` |
+  | `s.write(data)`, `s.write_text(text)` | `Ok()` when the data is on its way |
+  | `s.close()` | |
+
+- Reading waits: for ever, or `timeout` milliseconds. When the other end has
+  closed it gives `Error(#closed)`, which ends a `while (const Ok(...) = ...)`.
+  A last line without its `\n` is lost.
+- Data comes as a stream: what one `write` sent may come in several `read`s.
+  A binary message has its size in front: `read_exactly(4)`, then
+  `bytes[u32(size)]`, then `read_exactly(size)`. The size comes from outside,
+  so check it first.
+- A socket belongs to the process that opened or accepted it and closes when
+  that ends. Any process may write to it.
+- `Tcp.Server(listen, handle)` is a [server](#servers-and-supervisors) that
+  takes connections and runs `handle` for each. The connection closes when
+  `handle` returns or fails; the others go on. Beyond `max_connections` (10,000)
+  new clients wait. `App.Echo.port()` is its port and
+  `App.Echo.connections()` how many are open; with `Tcp.listen(0)`, any free
+  port, tests find it so. It does not start when the port is taken.
+- Clients of the whole network reach `Tcp.listen(4000)`. For programs of this
+  computer only, write `Tcp.listen(4000, host: "127.0.0.1")`. Nothing is
+  encrypted: there is no TLS yet.
+- `Tcp.listen` and `Unix.listen` give a `Tcp.Listener`: `l.accept(timeout)`,
+  `l.port()`, `l.close()`, for a program that takes connections itself.
+- `Unix.listen(path)` makes the file and replaces one whose program has
+  ended.
+
+A connection that also hears other processes gets a server of its own, which
+`handle` starts and gives each line:
+
+```potion
+server Talk(socket: Tcp.Socket, room: Topic<string, string>) {
+    function init(state: Talk): Talk {
+        state.room.join("lund", self());
+        return state;
+    }
+
+    export call said(state: Talk, line: string): bool {      // the client wrote
+        state.room.publish("lund", line);
+        return true;
+    }
+
+    receive(state: Talk, message: string): Talk {            // the room has a message
+        state.socket.write_text("${message}\n");
+        return state;
+    }
+}
+
+module Lobby {
+    export function talk(socket: Tcp.Socket): void {
+        const talk = Talk.start(socket, room: App.Room);
+        while (const Ok(line) = socket.read_line()) {
+            talk.said(line);
+        }
+    }
+}
+
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, string>() as Room;
+    Tcp.Server(() -> Tcp.listen(4000), handle: Lobby.talk) as Lobby;
+}
+```
+
+- `Talk` is linked to the connection: it ends with it, and the connection
+  with `Talk` when that crashes.
+- `said` is a `call`, so the next line is read when this one is done: a fast
+  client waits and does not fill the server's mailbox, as it would with a
+  `cast`. Sockets never send messages by themselves (Erlang's active mode).
+
+UDP packets may be lost, or come twice or in another order:
+
+```potion
+module Pong {
+    export function serve(socket: Udp.Socket): Result<void, SocketError> {
+        const packet = socket.receive()?;           // Udp.Packet(host, port, data)
+        return socket.send(packet.host, packet.port, bytes["pong"]);
+    }
+
+    export function run(): Result<void, SocketError> -> serve(Udp.open(5000)?);
+}
+```
+
+- A `SocketError` is `#closed`, `#timeout`, `#refused` (nobody listens),
+  `#unknown_host`, `#unreachable`, `#in_use` (the port or file is taken),
+  `#no_access`, `#not_found` (no such socket file), `#line_too_long`, or
+  `(#other, reason)`. After a `#line_too_long`, close the connection.
+- `socket.handle` is Erlang's own socket, for functions of `inet` in an
+  `extern` block. Pure functions cannot use sockets.
+- [examples/Sockets.potion](../examples/Sockets.potion) has all of these.
 
 ### Decimal numbers
 

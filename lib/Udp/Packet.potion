@@ -1,0 +1,4 @@
+namespace Udp;
+
+/// A packet that came: the address and port that sent it, and its data.
+struct Packet(host: string, port: int, data: bytes);

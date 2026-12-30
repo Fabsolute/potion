@@ -5535,6 +5535,162 @@ module Programs {
 }
 
 #[test]
+fn lib_sockets() {
+    let src = r#"
+module Nets {
+    type Told = Result<string, SocketError>;
+
+    export function echo(socket: Tcp.Socket): void {
+        while (const Ok(line) = socket.read_line()) {
+            if (line == "crash") { raise "crash"; }
+            if (line == "bye") { return; }
+            socket.write_text("<${line}>\n");
+        }
+    }
+    export function held(socket: Tcp.Socket): void {
+        const held = Held.start();
+        while (const Ok(line) = socket.read_line()) { held.said(line); }
+    }
+    export function tcp(): server<Tcp.Server> -> Tcp.Server.start(() -> Tcp.listen(0, host: "127.0.0.1"), handle: echo, max_connections: 2);
+    export function unix(path: string): server<Tcp.Server> -> Tcp.Server.start(() -> Unix.listen(path), handle: echo);
+    export function holding(): server<Tcp.Server> -> Tcp.Server.start(() -> Tcp.listen(0), handle: held);
+    export function taken(port: int): server<Tcp.Server> -> Tcp.Server.start_detached(() -> Tcp.listen(port, host: "127.0.0.1"), handle: echo);
+    export function port(s: server<Tcp.Server>): int -> s.port();
+    export function open(s: server<Tcp.Server>): int -> s.connections();
+
+    export function connect(port: int): Result<Tcp.Socket, SocketError> -> Tcp.connect("127.0.0.1", port);
+    export function connect_to(host: string): Result<Tcp.Socket, SocketError> -> Tcp.connect(host, 1, timeout: 2000);
+    export function connect_file(path: string): Result<Tcp.Socket, SocketError> -> Unix.connect(path);
+    export function listen_file(path: string): Result<Tcp.Listener, SocketError> -> Unix.listen(path);
+    export function say(s: Tcp.Socket, text: string): Told { s.write_text(text)?; return s.read_line(timeout: 2000); }
+    export function write(s: Tcp.Socket, text: string): Result<void, SocketError> -> s.write_text(text);
+    export function line(s: Tcp.Socket, ms: int, max: int): Told -> s.read_line(timeout: ms, max: max);
+    export function read(s: Tcp.Socket): Result<bytes, SocketError> -> s.read(timeout: 2000);
+    export function exactly(s: Tcp.Socket, n: int): Result<bytes, SocketError> -> s.read_exactly(n, timeout: 2000);
+    export function close(s: Tcp.Socket): void { s.close(); }
+
+    // Both ends of a connection.
+    export function pair(host: string): Result<(Tcp.Socket, Tcp.Socket), SocketError> {
+        const l = Tcp.listen(0, host: host)?;
+        const a = Tcp.connect(host, l.port())?;
+        const b = l.accept(timeout: 2000)?;
+        l.close();
+        return Ok((a, b));
+    }
+
+    export function udp(host: string, data: bytes): Result<(string, bytes, bool, bytes), SocketError> {
+        const a = Udp.open(host: host)?;
+        const b = Udp.open(host: host)?;
+        b.send(host, a.port(), data)?;
+        const p = a.receive(timeout: 2000)?;
+        a.send(p.host, p.port, bytes["ok"])?;
+        return Ok((p.host, p.data, p.port == b.port(), b.receive(timeout: 2000)?.data));
+    }
+    export function udp_error(): Result<Udp.Packet, SocketError> -> Udp.open()?.receive(timeout: 20);
+    export function udp_host(): Result<Udp.Socket, SocketError> -> Udp.open(host: "not an address");
+}
+server Held(lines: int = 0) {
+    function init(state: Held): Held { Names.keep(#held, self()); return state; }
+    export call said(state: Held, line: string): (int, Held) { state.lines++; return (state.lines, state); }
+}
+extern module erlang as Names { unchecked function register as keep(name: atom, p: pid<void>): bool; }
+"#;
+    let dir = out_dir("lib_sockets");
+    build_files(&[("Nets.potion", src)], &potion::Options::default(), &dir);
+    // (A socket's path is short: about 100 bytes.)
+    let file = std::env::temp_dir().join(format!("potion-{}.sock", std::process::id()));
+    let plain = dir.join("plain.txt");
+    std::fs::write(&plain, "text").unwrap();
+    let (file, plain) = (file.display(), plain.display());
+    let n = |call: &str| format!("'Potion.Nets':{call}");
+    let t = |call: &str, want: &str| format!("'Potion.Nets':{call} =:= {want}");
+    let until = |test: &str| format!("(fun Until(0) -> false; Until(N) -> case {test} of true -> true; _ -> timer:sleep(20), Until(N - 1) end end)(100)");
+    let has = |name: &str, call: &str| format!("begin {{ok, {name}}} = {}, true end", n(call));
+    assert_erlang(
+        &dir,
+        &[
+            // A server: a process for each connection, two at most.
+            &format!("begin S = {}, Port = {}, true end", n("tcp()"), n("port(S)")),
+            &has("A", "connect(Port)"),
+            &t(r#"say(A, <<"one\r\n">>)"#, r#"{ok, <<"<one>">>}"#),
+            &has("B", "connect(Port)"),
+            &t(r#"say(B, <<"two\n">>)"#, r#"{ok, <<"<two>">>}"#),
+            &has("C", "connect(Port)"),
+            &t(r#"write(C, <<"three\n">>)"#, "ok"),
+            &t("line(C, 100, 100)", "{error, timeout}"),
+            &t("open(S)", "2"),
+            // One that fails closes its own connection only, and the next is taken.
+            &t(r#"say(A, <<"crash\n">>)"#, "{error, closed}"),
+            &t("line(C, 2000, 100)", r#"{ok, <<"<three>">>}"#),
+            &t(r#"say(B, <<"more\n">>)"#, r#"{ok, <<"<more>">>}"#),
+            &t(r#"say(B, <<"bye\n">>)"#, "{error, closed}"),
+            &until("'Potion.Nets':open(S) =:= 1"),
+            // The port is taken.
+            &format!("try {}, false catch error:{{server_start_failed, _, Why}} -> nomatch =/= string:find(io_lib:format(\"~tp\", [Why]), \"cannot listen: in_use\") end", n("taken(Port)")),
+            // The connections end with the server, which then lets the port go.
+            "begin gen_server:stop(S), true end",
+            &t("read(C)", "{error, closed}"),
+            &t("connect(Port)", "{error, refused}"),
+            // What a connection started ends with it.
+            &format!("begin H = {}, true end", n("holding()")),
+            &has("D", "connect('Potion.Nets':port(H))"),
+            &until("is_pid(whereis(held))"),
+            "begin 'Potion.Nets':close(D), true end",
+            &until("whereis(held) =:= undefined"),
+            // Lines, bytes and sizes of one stream.
+            r#"begin {ok, {E, F}} = 'Potion.Nets':pair(<<"127.0.0.1">>), true end"#,
+            &t(r#"write(E, <<"abc", "li">>)"#, "ok"),
+            &t("exactly(F, 3)", r#"{ok, <<"abc">>}"#),
+            &t("exactly(F, 0)", "{ok, <<>>}"),
+            &t("line(F, 50, 100)", "{error, timeout}"),
+            &t(r#"write(E, <<"ne\n\nrest">>)"#, "ok"),
+            &t("line(F, 2000, 100)", r#"{ok, <<"line">>}"#),
+            &t("line(F, 2000, 100)", r#"{ok, <<>>}"#),
+            &t("read(F)", r#"{ok, <<"rest">>}"#),
+            "begin Long = binary:copy(<<\"x\">>, 50000), true end",
+            &t(r#"write(E, <<Long/binary, "\n", 255, "\n">>)"#, "ok"),
+            &t("line(F, 2000, 50001)", "{ok, Long}"),
+            &t("line(F, 2000, 100)", r#"{ok, <<"\x{fffd}"/utf8>>}"#),
+            &t(r#"write(E, <<Long/binary, "\n">>)"#, "ok"),
+            &t("line(F, 2000, 1000)", "{error, line_too_long}"),
+            "begin 'Potion.Nets':close(F), true end",
+            &t("read(F)", "{error, closed}"),
+            &t(r#"line(F, 10, 10)"#, "{error, closed}"),
+            &t(r#"write(F, <<"x">>)"#, "{error, closed}"),
+            // Nobody there.
+            &t(r#"connect_to(<<"127.0.0.1">>)"#, "{error, refused}"),
+            &t(r#"connect_to(<<"no-such-host.invalid">>)"#, "{error, unknown_host}"),
+            // A socket file: one that is in use, one left behind, another file.
+            &t(&format!(r#"connect_file(<<"{file}">>)"#), "{error, not_found}"),
+            &format!(r#"begin U = {}, true end"#, n(&format!(r#"unix(<<"{file}">>)"#))),
+            &t("port(U)", "0"),
+            &has("G", &format!(r#"connect_file(<<"{file}">>)"#)),
+            &t(r#"say(G, <<"file\n">>)"#, r#"{ok, <<"<file>">>}"#),
+            &t(&format!(r#"listen_file(<<"{file}">>)"#), "{error, in_use}"),
+            "begin gen_server:stop(U), true end",
+            &t(&format!(r#"connect_file(<<"{file}">>)"#), "{error, refused}"),
+            &has("_", &format!(r#"listen_file(<<"{file}">>)"#)),
+            &t(&format!(r#"listen_file(<<"{plain}">>)"#), "{error, in_use}"),
+            &format!(r#"file:read_file(<<"{plain}">>) =:= {{ok, <<"text">>}}"#),
+            // Packets, large ones too.
+            &t(r#"udp(<<"127.0.0.1">>, <<1, 2>>)"#, r#"{ok, {<<"127.0.0.1">>, <<1, 2>>, true, <<"ok">>}}"#),
+            "begin Big = binary:copy(<<7>>, 60000), true end",
+            &t(r#"udp(<<"127.0.0.1">>, Big)"#, r#"{ok, {<<"127.0.0.1">>, Big, true, <<"ok">>}}"#),
+            &t("udp_error()", "{error, timeout}"),
+            &t("udp_host()", "{error, unknown_host}"),
+            // IPv6, where the computer has it.
+            "begin V6 = case gen_udp:open(0, [inet6, {ip, {0,0,0,0,0,0,0,1}}]) of {ok, Six} -> gen_udp:close(Six), true; _ -> false end, true end",
+            r#"not V6 orelse 'Potion.Nets':udp(<<"::1">>, <<3>>) =:= {ok, {<<"::1">>, <<3>>, true, <<"ok">>}}"#,
+            r#"not V6 orelse element(1, 'Potion.Nets':pair(<<"::1">>)) =:= ok"#,
+            // Nothing comes to the caller's mailbox but the ends of the two
+            // servers that were linked to it (it traps exits).
+            "[M || M <- element(2, process_info(self(), messages)), element(1, M) =/= 'EXIT'] =:= []",
+        ],
+    );
+    let _ = std::fs::remove_file(file.to_string());
+}
+
+#[test]
 fn try_in_named_arguments() {
     let src = r#"
 struct P(a: int, b: int) {

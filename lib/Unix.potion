@@ -1,0 +1,46 @@
+extern module gen_tcp {
+    unchecked function connect(address: (#local, string), port: int, options: list<unknown>, timeout: int): Result<unknown, atom>;
+    unchecked function listen(port: int, options: list<unknown>): Result<unknown, atom>;
+}
+
+/// Connections between programs of one computer, over a socket file (Unix
+/// domain sockets). They are the same `Tcp.Socket` and `Tcp.Listener` as
+/// those of `Tcp`, so code that talks over one talks over both. Not for pure
+/// functions.
+module Unix {
+    // As in lib/Tcp.potion.
+    const OPTIONS: list<unknown> = [#local, #binary, (#active, #false), (#packet, #raw), (#send_timeout, 30_000), (#send_timeout_close, #true)];
+
+    /// Opens a connection to the program that listens on the file `path`:
+    /// `Unix.connect("/run/shop.sock")`. `#not_found` when there is no such
+    /// file, `#refused` when no program listens on it any more.
+    export function connect(path: string, timeout: int = 5000): Result<Tcp.Socket, SocketError> {
+        return match (gen_tcp.connect((#local, path), 0, OPTIONS, timeout)) {
+            Ok(handle) -> Ok(Tcp.Socket(handle)),
+            Error(reason) -> Error(Tcp.error_of(reason)),
+        };
+    }
+
+    /// Takes connections on the file `path`, which it makes. The file stays
+    /// when the program ends; one that no program listens on any more is
+    /// replaced. A path may have about 100 bytes at most.
+    export function listen(path: string): Result<Tcp.Listener, SocketError> {
+        const made = open(path);
+        if (made == Error(#in_use) && left_behind(path)) {
+            File.delete(path);
+            return open(path);
+        }
+        return made;
+    }
+
+    // Only a socket file refuses a connection (another file does too, on
+    // Linux: that one is read first, which a socket file cannot be).
+    function left_behind(path: string): bool -> connect(path) == Error(#refused) && !File.exists(path);
+
+    function open(path: string): Result<Tcp.Listener, SocketError> {
+        return match (gen_tcp.listen(0, [(#ifaddr, (#local, path)), (#backlog, 1024), ...OPTIONS])) {
+            Ok(handle) -> Ok(Tcp.Listener(handle)),
+            Error(reason) -> Error(Tcp.error_of(reason)),
+        };
+    }
+}

@@ -67,6 +67,14 @@ pub const FILES: &[(&str, &str)] = &[
     ("Stream.potion", include_str!("../lib/Stream.potion")),
     ("Json/Tagged.potion", include_str!("../lib/Json/Tagged.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),
+    ("Tcp.potion", include_str!("../lib/Tcp.potion")),
+    ("Tcp/Listener.potion", include_str!("../lib/Tcp/Listener.potion")),
+    ("Tcp/Server.potion", include_str!("../lib/Tcp/Server.potion")),
+    ("Tcp/Socket.potion", include_str!("../lib/Tcp/Socket.potion")),
+    ("Udp.potion", include_str!("../lib/Udp.potion")),
+    ("Udp/Packet.potion", include_str!("../lib/Udp/Packet.potion")),
+    ("Udp/Socket.potion", include_str!("../lib/Udp/Socket.potion")),
+    ("Unix.potion", include_str!("../lib/Unix.potion")),
 ];
 
 /// The structs and interfaces that mean something to the compiler, by their
@@ -326,7 +334,7 @@ mod tests {
             assert_eq!(m.name.replace('.', "/") + ".potion", *file);
         }
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "Json", "SqlError"]);
+        assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "Json", "SqlError", "SocketError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

@@ -1,0 +1,85 @@
+namespace Tcp;
+
+extern module gen_tcp {
+    unchecked function send(socket: unknown, data: bytes): Result<void, atom>;
+    unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<bytes, atom>;
+    unchecked function close(socket: unknown): void;
+}
+extern module inet {
+    unchecked function setopts(socket: unknown, options: list<unknown>): Result<void, atom>;
+}
+extern module erlang {
+    unchecked function monotonic_time(unit: #millisecond): int;
+}
+
+/// An open connection, from `Tcp.connect`, `Unix.connect` or a listener.
+/// Any process may write to it; one at a time reads. Reading waits until
+/// there is something, or `timeout` milliseconds, and gives `#closed` when
+/// the other end has closed. `handle` is Erlang's socket, for its `inet`.
+struct Socket(handle: unknown) {
+    /// Sends the bytes. `Ok()` says that they are on their way, not that
+    /// they were read.
+    export function write(s: Socket, data: bytes): Result<void, SocketError> {
+        return match (gen_tcp.send(s.handle, data)) {
+            Ok() -> Ok(),
+            Error(reason) -> Error(Tcp.error_of(reason)),
+        };
+    }
+
+    /// Sends the text; a line needs its `\n`.
+    export function write_text(s: Socket, text: string): Result<void, SocketError> {
+        return s.write(String.to_bytes(text));
+    }
+
+    /// What has come, at least one byte. What was written at once may come
+    /// in parts, and what was written in parts at once.
+    export function read(s: Socket, timeout: int | #infinity = #infinity): Result<bytes, SocketError> {
+        return take(s, 0, timeout);
+    }
+
+    /// Exactly `size` bytes.
+    export function read_exactly(s: Socket, size: int, timeout: int | #infinity = #infinity): Result<bytes, SocketError> {
+        return size == 0 ? Ok(bytes[]) : take(s, size, timeout);
+    }
+
+    /// The next line, without its `\n` or `\r\n`. Bytes that are not UTF-8
+    /// become `�`. A line of more than `max` bytes is a `#line_too_long`;
+    /// close the connection then, since a part of the line is gone.
+    export function read_line(s: Socket, timeout: int | #infinity = #infinity, max: int = 65_536): Result<string, SocketError> {
+        const end = match (timeout) {
+            #infinity -> #infinity,
+            ms: int -> erlang.monotonic_time(#millisecond) + ms,
+        };
+        inet.setopts(s.handle, [(#packet, #line)]);
+        defer inet.setopts(s.handle, [(#packet, #raw)]);
+        return line(s, end, max, bytes[]);
+    }
+
+    // A long line comes in parts.
+    function line(s: Socket, end: int | #infinity, max: int, before: bytes): Result<string, SocketError> {
+        const left = match (end) {
+            #infinity -> #infinity,
+            at: int -> Int.max(at - erlang.monotonic_time(#millisecond), 0),
+        };
+        const all = bytes[...before, ...take(s, 0, left)?];
+        const size = Bytes.size(all);
+        return match (all) {
+            _ if size > max -> Error(#line_too_long),
+            bytes[bytes(text, size - 2), "\r\n"] -> Ok(Bytes.to_string_lossy(text)),
+            bytes[bytes(text, size - 1), "\n"] -> Ok(Bytes.to_string_lossy(text)),
+            _ -> line(s, end, max, all),
+        };
+    }
+
+    /// Closes the connection, once what was written is sent.
+    export function close(s: Socket): void {
+        gen_tcp.close(s.handle);
+    }
+
+    function take(s: Socket, size: int, timeout: int | #infinity): Result<bytes, SocketError> {
+        return match (gen_tcp.recv(s.handle, size, timeout)) {
+            Ok(data) -> Ok(data),
+            Error(reason) -> Error(Tcp.error_of(reason)),
+        };
+    }
+}

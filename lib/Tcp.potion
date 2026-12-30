@@ -1,0 +1,72 @@
+extern module gen_tcp {
+    unchecked function connect(host: list<int>, port: int, options: list<unknown>, timeout: int): Result<unknown, atom>;
+    unchecked function listen(port: int, options: list<unknown>): Result<unknown, atom>;
+}
+extern module inet {
+    unchecked function parse_address(text: list<int>): Result<unknown, atom>;
+}
+
+/// TCP connections: `Tcp.connect` opens one to a server, `Tcp.Server` and
+/// `Tcp.listen` take those of clients. `Unix` has the same over a socket
+/// file, and `Udp` single packets. Not for pure functions.
+module Tcp {
+    /// Why a socket operation of `Tcp`, `Unix` or `Udp` failed: the
+    /// connection has ended, the time was up, nobody listens there, no such
+    /// host, no way to it, the address is taken, not allowed, no such socket
+    /// file, a line over `max` bytes. `(#other, reason)` holds Erlang's
+    /// reason, as in `(#other, "emfile")`.
+    export type SocketError = #closed | #timeout | #refused | #unknown_host | #unreachable | #in_use | #no_access | #not_found | #line_too_long | (#other, string);
+
+    // Nothing comes as a message: who wants data reads it. A client that
+    // reads nothing for 30 seconds does not hold its writer longer.
+    const OPTIONS: list<unknown> = [#binary, (#active, #false), (#packet, #raw), (#nodelay, #true), (#send_timeout, 30_000), (#send_timeout_close, #true)];
+
+    /// Opens a connection to `port` of `host`, a name or an address
+    /// (`"127.0.0.1"`, `"::1"`):
+    ///
+    ///     const socket = Tcp.connect("example.com", 80)?;
+    ///     defer socket.close();
+    ///
+    /// A name with an IPv4 address is reached there, another by IPv6. It
+    /// waits `timeout` milliseconds at most for each. The connection
+    /// belongs to the process that opens it and closes when that ends.
+    export function connect(host: string, port: int, timeout: int = 5000): Result<Tcp.Socket, SocketError> {
+        const name = String.to_charlist(host);
+        const made = match (gen_tcp.connect(name, port, [#inet, ...OPTIONS], timeout)) {
+            Error(#nxdomain) -> gen_tcp.connect(name, port, [#inet6, ...OPTIONS], timeout),
+            first -> first,
+        };
+        return match (made) {
+            Ok(handle) -> Ok(Tcp.Socket(handle)),
+            Error(reason) -> Error(error_of(reason)),
+        };
+    }
+
+    /// Takes connections on `port`; 0 is any free one, which
+    /// `listener.port()` tells. `host` is the address of this computer they
+    /// come to: all its IPv4 ones if not given, `"127.0.0.1"` for programs
+    /// on it only, `"::"` for IPv6. Mostly given to a `Tcp.Server`.
+    export function listen(port: int, host: string = "0.0.0.0"): Result<Tcp.Listener, SocketError> {
+        const Ok(address) = inet.parse_address(String.to_charlist(host)) else {
+            return Error(#unknown_host);
+        };
+        const family = String.contains(host, ":") ? #inet6 : #inet;
+        return match (gen_tcp.listen(port, [family, (#ip, address), (#reuseaddr, #true), (#backlog, 1024), ...OPTIONS])) {
+            Ok(handle) -> Ok(Tcp.Listener(handle)),
+            Error(reason) -> Error(error_of(reason)),
+        };
+    }
+
+    /// The `SocketError` for a reason of Erlang's `gen_tcp`, `gen_udp` or
+    /// `inet`, for code that calls them itself.
+    export function error_of(reason: atom): SocketError;
+    function error_of(#closed | #enotconn | #epipe | #econnreset | #econnaborted) -> #closed;
+    function error_of(#timeout | #etimedout) -> #timeout;
+    function error_of(#econnrefused) -> #refused;
+    function error_of(#nxdomain) -> #unknown_host;
+    function error_of(#ehostunreach | #enetunreach) -> #unreachable;
+    function error_of(#eaddrinuse) -> #in_use;
+    function error_of(#eacces | #eperm) -> #no_access;
+    function error_of(#enoent) -> #not_found;
+    function error_of(other) -> (#other, Atom.to_string(other));
+}

@@ -1,0 +1,85 @@
+namespace Tcp;
+
+extern module erlang {
+    unchecked function exit(process: pid<void>, reason: #shutdown): bool;
+    unchecked function exit as end_with(reason: #shutdown): void;
+}
+
+/// Takes connections and gives each to `handle`, in a process of its own:
+///
+///     supervisor App {
+///         Tcp.Server(() -> Tcp.listen(4000), handle: Echo.talk) as Echo;
+///     }
+///
+/// The connection closes when `handle` returns or fails, and what it
+/// started linked to it (a server's `start`) ends too. At `max_connections`
+/// the next clients wait until one closes. All connections end with the
+/// server. The other fields are its own.
+server Server(listen: Fn<Result<Tcp.Listener, SocketError>>, handle: Fn<Tcp.Socket, void>, max_connections: int = 10_000, listener: Option<Tcp.Listener> = #none, open: map<int, pid<void>> = {}, next: int = 0, waiting: Option<int> = #none) {
+    function init(state: Server): Server {
+        state.listener = match (state.listen()) {
+            Ok(listener) -> Ok(listener),
+            Error((#other, reason)) -> raise "cannot listen: ${reason}",
+            Error((reason: atom)) -> raise "cannot listen: ${reason}",
+        };
+        return accept(state);
+    }
+
+    /// The port it listens on (0 for a socket file).
+    export call port(state: Server): int -> match (state.listener) {
+        Ok(listener) -> listener.port(),
+        #none -> 0,
+    };
+
+    /// How many connections are open.
+    export call connections(state: Server): int -> Map.size(state.open) - (state.waiting == #none ? 0 : 1);
+
+    receive(state: Server, message: #accepted | Down<int>): Server {
+        match (message) {
+            #accepted -> {
+                state.waiting = #none;
+            },
+            Down(id, _) -> {
+                state.open = Map.remove(state.open, id);
+                if (state.waiting == Ok(id)) {
+                    state.waiting = #none;
+                }
+            },
+        }
+        return accept(state);
+    }
+
+    function terminate(state: Server, reason: ExitReason) {
+        for (const (_, process) in state.open) {
+            erlang.exit(process, #shutdown);
+        }
+    }
+
+    // One process waits for the next connection and then is that
+    // connection's: the socket is its own from the start.
+    function accept(state: Server): Server {
+        const Ok(listener) = state.listener else {
+            return state;
+        };
+        if (state.waiting != #none || Map.size(state.open) >= state.max_connections) {
+            return state;
+        }
+        const me = self();
+        const handle = state.handle;
+        const process = spawn {
+            const Ok(socket) = listener.accept() else {
+                // Too many open files, for one: not again at once.
+                sleep(100);
+                return;
+            };
+            send(me, #accepted);
+            defer socket.close();
+            handle(socket);
+            // What it started ends too, which a normal end would not do.
+            erlang.end_with(#shutdown);
+        };
+        const id = state.next;
+        monitor(process, id);
+        return {...state, open: {...state.open, [id]: process}, next: id + 1, waiting: Ok(id)};
+    }
+}

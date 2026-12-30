@@ -176,6 +176,7 @@ repository that they were last tested with.
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
 | [examples/Commands.potion](examples/Commands.potion) | `Command.run`: other programs, their exit status and output, `input`, `dir`, `env`, `timeout`, `CommandError` values |
+| [examples/Sockets.potion](examples/Sockets.potion) | `Tcp`, `Unix` and `Udp`: `Tcp.Server` with a process for each connection, lines and frames, a chat room with a server for each connection, `SocketError` values |
 | [examples/Logging.potion](examples/Logging.potion) | `Log`: `info`, `warning`, `error` and `debug` lines with fields, `Log.context` for all lines of a process |
 | [examples/MarkdownPages.potion](examples/MarkdownPages.potion) | `Markdown.to_html`: a user's Markdown in a page, with lists, a table and code; HTML and unsafe links in it do nothing |
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |
