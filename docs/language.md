@@ -590,7 +590,7 @@ module Prices {
 ### Tagged types
 
 `atom<T>` and `ref<T>` are ordinary types of lib/Core.potion, made from one
-built-in type, `tagged<Kind, T>`:
+built-in type, `tagged<Kind, T>`, or `tagged<Kind>` without a tag:
 
 ```potion skip
 export type atom<T> = tagged<#atom, T>;

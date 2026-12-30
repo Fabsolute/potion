@@ -30,9 +30,13 @@ module Core {
     /// known to the compiler: `type Handle = tagged<#port, #tcp>;`.
     ///
     /// Only a function that is `unchecked` can give one, and one of another
-    /// tag does not go in its place. `tagged<#port>` is any port, with any
-    /// tag or none.
+    /// tag does not go in its place.
     export native type tagged<Kind, T>;
+
+    /// A value of that kind, with any tag or none: `tagged<#port>` is any
+    /// port, `type regex = tagged<#regex>;` any regular expression. What it
+    /// is can be checked when the program runs.
+    export native type tagged<Kind>;
 
     /// An atom tagged with what made it: `type Table = atom<#table>;`. It is
     /// an `atom` too, but an `atom`, or one of another tag, is not a `Table`.
