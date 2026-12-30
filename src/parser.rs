@@ -4300,11 +4300,11 @@ impl Parser {
                         return Err(CompileError::new("`assert const` has no `else`: it fails the test when the pattern does not match", self.span()));
                     }
                     self.expect(Tok::Semi)?;
-                    return Ok(Stmt::Assert { pattern: Some(pattern), value, constant, span });
+                    return Ok(Stmt::Assert { pattern: Some(pattern), value, constant, sides: None, span });
                 }
                 let value = self.expr()?;
                 self.expect(Tok::Semi)?;
-                Ok(Stmt::Assert { pattern: None, value, constant: false, span })
+                Ok(Stmt::Assert { pattern: None, value, constant: false, sides: None, span })
             }
             // `defer close(file);`, `defer { ... }`: `defer` is a word only
             // here, before a name, `try` or a block.

@@ -70,9 +70,21 @@ struct DateTime(unix_ms: int) {
     }
 
     /// `d` later (earlier when its parts are negative).
+    @Operator.add
     export inline function add(t: DateTime, d: Duration): DateTime {
         return DateTime(t.unix_ms + d.to_ms());
     }
+
+    /// `d` earlier: `t - Duration(hours: 1)`.
+    @Operator.subtract
+    export inline function subtract(t: DateTime, d: Duration): DateTime {
+        return DateTime(t.unix_ms - d.to_ms());
+    }
+
+    /// Whether `t` is earlier than `other`, the same moment or later.
+    @Operator.compare
+    export function compare(t: DateTime, other: DateTime): Ordering ->
+        t.unix_ms < other.unix_ms ? #less : t.unix_ms == other.unix_ms ? #equal : #greater;
 
     /// The milliseconds from `other` to `t`: positive when `t` is later.
     export inline function diff_ms(t: DateTime, other: DateTime): int {

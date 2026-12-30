@@ -1,0 +1,4 @@
+# The compiler runs on a thread with a large stack (src/main.rs). The tests
+# call it from their own threads, whose 2 MB are too few without optimization.
+[env]
+RUST_MIN_STACK = "16777216"

@@ -1811,6 +1811,9 @@ pub enum Stmt {
         pattern: Option<Pattern>,
         value: Expr,
         constant: bool,
+        /// `assert a < b;` of structs, after the type checker: the two sides,
+        /// which `value` reads as [`ASSERT_LEFT`] and [`ASSERT_RIGHT`].
+        sides: Option<Box<(BinOp, Expr, Expr)>>,
         span: Span,
     },
     If {
@@ -2324,6 +2327,10 @@ pub struct Lambda {
     pub body: Vec<Stmt>,
     pub expr_body: bool,
 }
+
+/// The names of the sides of `assert a < b;` (see [`Stmt::Assert`]).
+pub const ASSERT_LEFT: &str = "assert@left";
+pub const ASSERT_RIGHT: &str = "assert@right";
 
 /// The name the value of `a` has in the `match` that `a ?? b` becomes.
 pub const DEFAULT_VALUE: &str = "value@";
@@ -2969,7 +2976,9 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys()).collect()
             }
-            Stmt::Assert { pattern, value, .. } => std::iter::once(value).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
+            Stmt::Assert { pattern, value, sides, .. } => {
+                sides.iter().flat_map(|s| [&s.1, &s.2]).chain(std::iter::once(value)).chain(pattern.iter().flat_map(|p| p.keys())).collect()
+            }
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
@@ -3006,7 +3015,13 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys_mut()).collect()
             }
-            Stmt::Assert { pattern, value, .. } => std::iter::once(value).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
+            Stmt::Assert { pattern, value, sides, .. } => {
+                let sides = sides.iter_mut().flat_map(|s| {
+                    let (_, a, b) = &mut **s;
+                    [a, b]
+                });
+                sides.chain(std::iter::once(value)).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect()
+            }
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
@@ -3068,7 +3083,12 @@ impl Stmt {
                     out.push(b);
                 }
             }
-            Stmt::Assert { pattern, value, .. } => {
+            Stmt::Assert { pattern, value, sides, .. } => {
+                if let Some(s) = sides {
+                    let (_, a, b) = &mut **s;
+                    expr_blocks_mut(a, &mut out);
+                    expr_blocks_mut(b, &mut out);
+                }
                 expr_blocks_mut(value, &mut out);
                 for k in pattern.iter_mut().flat_map(|p| p.keys_mut()) {
                     expr_blocks_mut(k, &mut out);

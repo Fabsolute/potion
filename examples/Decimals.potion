@@ -16,9 +16,9 @@ struct Order(customer: Email, lines: list<Line>, discount: Option<Decimal>);
 module Decimals {
     // The lines, less the discount, with a tax of 25%.
     export function total(order: Order): Decimal {
-        const lines = Decimal.sum([l in order.lines -> l.price.multiply(l.quantity)]);
-        const net = lines.subtract(order.discount ?? Decimal.of(0));
-        return net.add(net.multiply(Decimal.of("0.25"))).round(2);
+        const lines = Decimal.sum([l in order.lines -> l.price * l.quantity]);
+        const net = lines - (order.discount ?? Decimal.of(0));
+        return (net + net * Decimal.of("0.25")).round(2);
     }
 
     export function receipt(text: string): Result<string, string> {
@@ -29,14 +29,14 @@ module Decimals {
     // What each of `people` pays; the first ones pay a cent more if it does
     // not come out even.
     export function split(amount: Decimal, people: int): list<string> {
-        const cents = amount.multiply(100).round().units;
+        const cents = (amount * 100).round().units;
         return [i in Stream.range(1, people) ->
             Decimal.of(cents / people + (i <= cents % people ? 1 : 0)).divide(100, 2).format(2)];
     }
 
-    export function demo(): (bool, string, list<Result<string, string>>, list<string>, string, #less | #equal | #greater) {
+    export function demo(): (bool, string, list<Result<string, string>>, list<string>, string, bool) {
         return (
-            Decimal.of("0.1").add(Decimal.of("0.2")) == Decimal.of("0.30"),
+            Decimal.of("0.1") + Decimal.of("0.2") == Decimal.of("0.30"),
             Json.encode(Order(Email("ada@example.com"), [Line("tea", Decimal.of("4.50"), 2)], #none)),
             [
                 receipt("{\"customer\": \"ada@example.com\", \"lines\": [{\"name\": \"tea\", \"price\": \"19.90\", \"quantity\": 3}], \"discount\": 5.5}"),
@@ -45,7 +45,7 @@ module Decimals {
             ],
             split(Decimal.of(10), 3),
             Decimal.of(2).divide(3, 4).to_string(),
-            Decimal.of("9.99").compare(10),
+            10 > Decimal.of("9.99"),
         );
     }
 }
