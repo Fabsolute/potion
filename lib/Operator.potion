@@ -62,7 +62,8 @@ module Operator {
     export function bit_not(): bool -> false;
 
     /// `(T) x`: on a function with one parameter that takes the struct and
-    /// gives a `T`, or takes the `x` and gives the struct.
+    /// gives a `T`, or takes the `x` and gives the struct. With
+    /// `implicit: true`, also where a `T` is expected and an `x` is given.
     @annotation<Fn<..., unknown>>(unique: true)
-    export function cast(): bool -> true;
+    export function cast(implicit: bool = false): bool -> implicit;
 }

@@ -2024,6 +2024,17 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    let mut implicit = Vec::new();
+    let own = interface(module);
+    for (m, iface) in others.iter().map(|(m, i)| (m.to_string(), i)).filter(|(m, _)| *m != module.name).chain([(module.name.clone(), &own)]) {
+        for (f, sig) in iface.iter() {
+            if sig.params.len() == 1 && sig.operator.iter().any(|o| o.0 == "cast" && o.1) {
+                implicit.push((sig.params[0].clone(), sig.ret.clone(), m.clone(), f.to_string()));
+            }
+        }
+    }
+    implicit.sort_by(|a, b| (&a.2, &a.3).cmp(&(&b.2, &b.3)));
+    IMPLICIT.with(|c| *c.borrow_mut() = implicit);
     WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
     IMPLEMENTS.with(|s| {
         let mut s = s.borrow_mut();
@@ -3562,6 +3573,7 @@ thread_local! {
     static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
     /// For each struct the module being checked can see, whether each of
     /// its type arguments may widen (see [`widening`]).
+    static IMPLICIT: std::cell::RefCell<Vec<(Type, Type, String, String)>> = Default::default();
     static WIDENING: std::cell::RefCell<HashMap<String, Vec<bool>>> = Default::default();
 }
 
@@ -5603,7 +5615,10 @@ impl FnCtx<'_> {
             ExprKind::Template(pieces) => {
                 for piece in pieces.iter_mut() {
                     if let TemplatePiece::Value(v) = piece {
-                        let t = self.expr(v, scopes)?;
+                        let mut t = self.expr(v, scopes)?;
+                        if matches!(t, Type::Struct(..)) && implicit_cast(&Type::String, v, &t)? {
+                            t = Type::String;
+                        }
                         printable(&t, v.span)?;
                         // Native code knows an atom's text only from its type.
                         if self.pure && t.members().contains(&Type::Atom) {
@@ -13366,6 +13381,37 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     coerce_value(expected, e, found).map_err(|err| if entry && err.span == span { keyword_error(expected, found, span).unwrap_or(err) } else { err })
 }
 
+/// Turns `e` into the call of the `@Operator.cast(implicit: true)` function
+/// that makes an `expected` of it, if there is one. One cast at most: what
+/// the function takes has to fit without another.
+fn implicit_cast(expected: &Type, e: &mut Expr, found: &Type) -> Result<bool> {
+    if !matches!(expected, Type::Struct(..)) && !matches!(found, Type::Struct(..)) {
+        return Ok(false);
+    }
+    let casts = IMPLICIT.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let mut fits: Vec<(bool, Expr, String, String)> = Vec::new();
+    for (takes, gives, m, f) in casts.iter().filter(|c| c.1 == *expected) {
+        let _ = gives;
+        let mut x = e.clone();
+        x.ty = Some(found.clone());
+        if coerce(takes, &mut x, found).is_ok() {
+            fits.push((takes == found, x, m.clone(), f.clone()));
+        }
+    }
+    IMPLICIT.with(|c| *c.borrow_mut() = casts);
+    if fits.iter().any(|f| f.0) {
+        fits.retain(|f| f.0);
+    }
+    if fits.len() > 1 {
+        return Err(CompileError::new(format!("a `{found}` becomes a `{expected}` through `{}.{}` or `{}.{}`: call the one you mean", fits[0].2, fits[0].3, fits[1].2, fits[1].3), e.span));
+    }
+    let Some((_, x, m, f)) = fits.pop() else { return Ok(false) };
+    let span = e.span;
+    *e = Expr::new(ExprKind::ExternCall(ExternCall { module: crate::codegen::beam_module(&m), function: f, args: vec![x], check: false, rust: None }), span);
+    e.ty = Some(expected.clone());
+    Ok(true)
+}
+
 fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     if expected == found {
         return Ok(());
@@ -13480,6 +13526,8 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             format!("type mismatch: expected `{expected}`, found `{found}`: an extern server's `server<{short}>` is the name of the library's process, and does not convert to a `pid`"),
             e.span,
         ))
+    } else if implicit_cast(expected, e, found)? {
+        Ok(())
     } else {
         expect_type(expected, found, e.span)
     }
