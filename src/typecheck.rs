@@ -2641,8 +2641,10 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 let name = crate::arity::plain(name);
                 if operator {
                     let own = |p: &crate::ast::Param| matches!(&p.ty, Type::Struct(n, _) if *n == module.name);
-                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != 2 || !func.params.iter().any(own) {
-                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with two parameters, one of them the struct"), a.span));
+                    let one = matches!(f.as_str(), "negate" | "bit_not");
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != if one { 1 } else { 2 } || !func.params.iter().any(own) {
+                        let takes = if one { "one parameter, the struct" } else { "two parameters, one of them the struct" };
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with {takes}"), a.span));
                     }
                     if func.visibility != Visibility::Export {
                         return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
@@ -6461,6 +6463,30 @@ impl FnCtx<'_> {
             }
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner, scopes)?;
+                // `-price`: the call of the struct's `@Operator.negate`.
+                if let (Type::Struct(s, _), Some(sign)) = (&t, match op {
+                    UnOp::Neg => Some("negate"),
+                    UnOp::BitNot => Some("bit_not"),
+                    UnOp::Not => None,
+                }) {
+                    let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(s.as_str()) };
+                    let found = iface.into_iter().flatten().find(|(_, sig)| sig.operator.iter().any(|o| o.0 == sign));
+                    if let Some(f) = found.map(|(f, _)| f.clone()) {
+                        let x = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+                        let name = fresh("operand");
+                        let mut scope = scopes.clone();
+                        scope.push(HashMap::from([(name.clone(), t.clone())]));
+                        let args = vec![Expr::new(ExprKind::Var(name), x.span)];
+                        let mut call = Expr::new(if *s == self.module { ExprKind::Call(f, args) } else { ExprKind::RemoteCall(s.clone(), f, args) }, span);
+                        let ty = self.expr(&mut call, &scope)?;
+                        if let ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) = &mut call.kind {
+                            args[0] = x;
+                        }
+                        e.kind = call.kind;
+                        e.ty = Some(ty.clone());
+                        return Ok(ty);
+                    }
+                }
                 if let (UnOp::Neg, Some(v)) = (*op, number_var(&t)) {
                     let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
                     e.kind = ExprKind::ExternCall(num_call("neg", &v, vec![inner], span));
@@ -7875,6 +7901,12 @@ impl FnCtx<'_> {
             BinOp::Sub => "subtract",
             BinOp::Mul => "multiply",
             BinOp::Div => "divide",
+            BinOp::Rem => "remainder",
+            BinOp::BitAnd => "bit_and",
+            BinOp::BitOr => "bit_or",
+            BinOp::BitXor => "bit_xor",
+            BinOp::Shl => "shift_left",
+            BinOp::Shr => "shift_right",
             _ if compares => "compare",
             _ => return Ok(None),
         };

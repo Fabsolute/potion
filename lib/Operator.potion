@@ -28,4 +28,36 @@ module Operator {
     /// `a < b`, `a <= b`, `a > b` and `a >= b`, and the same for `b` and `a`.
     @annotation<Fn<..., Ordering>>(unique: true)
     export function compare(): bool -> true;
+
+    /// `a % b`.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function remainder(): bool -> false;
+
+    /// `-a`: on a function with one parameter, the struct.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function negate(): bool -> false;
+
+    /// `a & b`. With `commutative: true`, `b & a` too.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function bit_and(commutative: bool = false): bool -> commutative;
+
+    /// `a | b`. With `commutative: true`, `b | a` too.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function bit_or(commutative: bool = false): bool -> commutative;
+
+    /// `a ^ b`. With `commutative: true`, `b ^ a` too.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function bit_xor(commutative: bool = false): bool -> commutative;
+
+    /// `a << b`.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function shift_left(): bool -> false;
+
+    /// `a >> b`.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function shift_right(): bool -> false;
+
+    /// `~a`: on a function with one parameter, the struct.
+    @annotation<Fn<..., unknown>>(unique: true)
+    export function bit_not(): bool -> false;
 }
