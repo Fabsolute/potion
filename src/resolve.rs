@@ -729,12 +729,8 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         return Ok(Type::Struct(s.name.clone(), args));
     }
     let Some((mref, tname)) = name.rsplit_once('.') else {
-        // A native type of lib/Core.potion with a capitalised name: `Topic`.
-        if let Some((_, arity)) = crate::parser::NATIVE_TYPES.iter().find(|(n, _)| *n == name && n.starts_with(|c: char| c.is_ascii_uppercase())) {
-            if args.len() != *arity {
-                return Err(format!("`{name}` takes {arity} type argument(s)"));
-            }
-            return Ok(Type::Native(name.into(), args));
+        if let Some(t) = crate::ast::core_tagged(name, &args) {
+            return t;
         }
         return Err(crate::parser::unknown_type(name));
     };

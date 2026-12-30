@@ -2340,10 +2340,8 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         return members_anywhere(text, path, &r, &name, true, false);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
-    if let Some(potion::ast::Type::Native(n, _)) = binding_type(&r, &bindings, sym) {
-        if n == "Topic" {
-            return Some(topic_items());
-        }
+    if binding_type(&r, &bindings, sym).is_some_and(|t| t.is_kind("topic")) {
+        return Some(topic_items());
     }
     // A struct value (a server's `state` too), not a running server.
     let mut value = matches!(binding_type(&r, &bindings, sym), Some(potion::ast::Type::Struct(..)));
@@ -6828,6 +6826,9 @@ fn completions(text: &str) -> Vec<CompletionItem> {
         .collect();
     // Core's patterns: `Ok`, `Error`.
     let own: Vec<String> = document_symbols(text).into_iter().flat_map(|m| m.children.unwrap_or_default()).map(|c| c.name).collect();
+    // `atom` and `atom<T>`, `ref` and `ref<T>`: one name each.
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|i| i.kind != Some(CompletionItemKind::TYPE_PARAMETER) || seen.insert(i.label.clone()));
     items.extend(exported_patterns(potion::builtin::source_of("Core").map(|(_, src)| src).unwrap_or("")).into_iter().filter(|i| !own.contains(&i.label)));
     // The lib modules: `String`, `Option`, `Env`, ...
     for (file, _) in potion::builtin::FILES {
@@ -8141,7 +8142,7 @@ mod tests {
         assert!(shown("${page * 20}", 3).starts_with("```potion\npage: int"));
         assert!(shown("Sql.text(adults", 1).starts_with("```potion\nmodule Sql"));
         assert!(shown("Sql.text(adults", 5).starts_with("```potion\nexport function text(query: Sql): string"));
-        assert!(shown("): Sql {", 4).starts_with("```potion\nexport native type Sql"));
+        assert!(shown("): Sql {", 4).starts_with("```potion\nexport type Sql = tagged<#sql>"));
         assert!(diagnostics_for(Some(&path), &text).is_empty());
         // an error on a later line of the literal, at its place
         let bad = text.replace("offset ${page * 20}", "offset ${pagez * 20}");

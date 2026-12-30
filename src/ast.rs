@@ -137,30 +137,80 @@ impl std::fmt::Display for NativeName {
 /// value is at run time; the second, if any, is only known to the compiler.
 pub const TAGGED: &str = "tagged";
 
-/// What a tagged value is at run time. All that differs from one kind to
-/// another is here.
+/// What a tagged value is at run time. What differs from one kind to another
+/// is here, but for what only one of them can do (`"${...}"` with an atom, a
+/// topic's `publish`).
 pub struct Kind {
     /// As it is written, `#ref`.
     pub name: &'static str,
+    /// Its type in lib/Core.potion, which is how messages write it: `ref<T>`
+    /// for `tagged<#ref, T>`. A port has none.
+    pub lib: Option<&'static str>,
     /// Erlang's name of the type, `reference()`, checked with `is_reference`.
     pub erlang: &'static str,
+    /// For a tuple of Potion's own: its first element and its size.
+    pub record: Option<(&'static str, usize)>,
     /// See [`tag`].
     shape: u8,
-    /// Whether lib/Core.potion has `ref<T>` for `tagged<#ref, T>`, which is
-    /// how messages write it.
-    short: bool,
 }
 
-pub const KINDS: [Kind; 3] = [
-    Kind { name: "atom", erlang: "atom", shape: 2, short: true },
-    Kind { name: "port", erlang: "port", shape: 12, short: false },
-    Kind { name: "ref", erlang: "reference", shape: 11, short: true },
+pub const KINDS: [Kind; 7] = [
+    Kind { name: "atom", lib: Some("atom"), erlang: "atom", record: None, shape: 2 },
+    Kind { name: "html", lib: Some("Html"), erlang: "tuple", record: Some((crate::codegen::HTML_TAG, 3)), shape: 11 },
+    Kind { name: "port", lib: None, erlang: "port", record: None, shape: 12 },
+    Kind { name: "ref", lib: Some("ref"), erlang: "reference", record: None, shape: 11 },
+    Kind { name: "regex", lib: Some("regex"), erlang: "tuple", record: Some((crate::codegen::REGEX_TAG, 4)), shape: 11 },
+    Kind { name: "sql", lib: Some("Sql"), erlang: "tuple", record: Some((crate::codegen::SQL_TAG, 2)), shape: 11 },
+    // The name it is registered under.
+    Kind { name: "topic", lib: Some("Topic"), erlang: "atom", record: None, shape: 2 },
 ];
+
+impl Kind {
+    /// `ref`, or `tagged<#port>`.
+    pub fn shown(&self) -> String {
+        self.lib.map_or_else(|| format!("{TAGGED}<#{}>", self.name), str::to_string)
+    }
+}
+
+/// `Topic<K, M>`, `Sql` or `Html` of lib/Core.potion with `args`, if `name` is
+/// one. A program's struct of that name comes first, so these are looked up
+/// after the structs (see `resolve::qualified_types`).
+pub fn core_tagged(name: &str, args: &[Type]) -> Option<std::result::Result<Type, String>> {
+    if !later_tagged(name) {
+        return None;
+    }
+    let d = crate::builtin::prelude().iter().find(|d| d.name == name)?;
+    if d.params.len() != args.len() {
+        return Some(Err(format!("`{name}` takes {} type argument(s)", d.params.len())));
+    }
+    Some(d.ty.resolve(&|n, a| match d.params.iter().position(|p| p == n) {
+        Some(i) => Ok(args[i].clone()),
+        None => Ok(Type::Named(n.into(), a)),
+    }))
+}
+
+/// Whether [`core_tagged`] knows `name`.
+pub fn later_tagged(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase()) && KINDS.iter().any(|k| k.lib == Some(name))
+}
 
 impl Type {
     /// `ref<#timer>`, `atom<#node>`: `tagged<#ref, #timer>`.
     pub fn tagged(kind: &str, tag: &str) -> Type {
         Type::Native(TAGGED.into(), vec![Type::AtomLit(kind.into()), Type::AtomLit(tag.into())])
+    }
+
+    /// `Sql`, `tagged<#sql>`.
+    pub fn untagged(kind: &str) -> Type {
+        Type::Native(TAGGED.into(), vec![Type::AtomLit(kind.into())])
+    }
+
+    /// `K` and `M` of a `Topic<K, M>`, `tagged<#topic, (K, M)>`.
+    pub fn topic_parts(&self) -> Option<(&Type, &Type)> {
+        match self.tagged_parts() {
+            Some((k, Some(Type::Tuple(ts)))) if k.name == "topic" && ts.len() == 2 => Some((&ts[0], &ts[1])),
+            _ => None,
+        }
     }
 
     /// The kind and the tag of a tagged type.
@@ -443,8 +493,6 @@ fn tag(t: &Type) -> u8 {
         // (Only among a function type's parameters.)
         Type::Rest => 11,
         Type::Native(n, _) if n == "stream" => 10,
-        // A topic is reached by its registered name.
-        Type::Native(n, _) if n == "Topic" => 2,
         Type::Native(..) => 11,
         Type::Rec(..) => 7,
     }
@@ -755,8 +803,13 @@ impl std::fmt::Display for Type {
         if let Some(name) = tag_name(self) {
             return f.write_str(&name);
         }
-        if let Some((k, Some(tag))) = self.tagged_parts().filter(|(k, _)| k.short) {
-            return write!(f, "{}<{tag}>", k.name);
+        if let Some((k, m)) = self.topic_parts() {
+            return write!(f, "Topic<{k}, {m}>");
+        }
+        match self.tagged_parts() {
+            Some((k, Some(tag))) if k.name == "atom" || k.name == "ref" => return write!(f, "{}<{tag}>", k.name),
+            Some((Kind { lib: Some(name), .. }, None)) if *name != "atom" => return f.write_str(name),
+            _ => {}
         }
         let s = match self {
             Type::Int => "int",

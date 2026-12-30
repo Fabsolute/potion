@@ -2018,7 +2018,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     }
                     seen.push((c.name.clone(), written));
                     if let Some(t) = &c.topic {
-                        if !matches!(t, Type::Native(n, _) if n == "Topic") {
+                        if !t.is_kind("topic") {
                             return Err(CompileError::new(format!("`{t}` is not a topic"), c.span));
                         }
                         continue;
@@ -6228,7 +6228,7 @@ impl FnCtx<'_> {
                 if self.pure {
                     return Err(CompileError::new("cannot use a regex in a pure function yet", span));
                 }
-                Type::Native("regex".into(), Vec::new())
+                Type::untagged("regex")
             }
             ExprKind::List(items) => {
                 let elem = self.unify(items.iter_mut().collect(), scopes, "a list")?;
@@ -7841,7 +7841,7 @@ impl FnCtx<'_> {
                 let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
                 return Err(CompileError::new(format!("`{whole}` is opened per key: give the key, as in `{whole}({})`, or use its `find`, `keys`, `start` and `stop`", example.join(", ")), span));
             }
-            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)` and use `{sup}.{path}`"), span)),
+            t if t.is_kind("topic") => return Err(CompileError::new(format!("`{whole}`: a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)` and use `{sup}.{path}`"), span)),
             _ if extern_server_of(&ty).is_some() => {
                 return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
             }
@@ -8337,11 +8337,8 @@ impl FnCtx<'_> {
         if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
             recv.kind = ExprKind::Atom(name);
         }
-        if let Type::Native(n, ts) = &rt {
-            if n == "Topic" && ts.len() == 2 {
-                let (k, m) = (ts[0].clone(), ts[1].clone());
-                return self.topic_call(e, recv, &k, &m, &f, args, scopes);
-            }
+        if let Some((k, m)) = rt.topic_parts() {
+            return self.topic_call(e, recv, k, m, &f, args, scopes);
         }
         if let Type::Server(state) = &rt {
             let Type::Struct(s, xs) = &**state else { unreachable!() };
@@ -11751,11 +11748,11 @@ fn untestable_results(module: &Module) -> Result<()> {
         for f in ext.functions.iter().filter(|f| !f.unchecked) {
             let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
             let why = match &r {
+                r if r.is_kind("topic") => "only \"is an atom\" can be checked, not the topic's types".to_string(),
                 r if r.tagged_parts().is_some() => {
                     let what = r.tagged_parts().map_or("", |(k, _)| k.erlang);
                     format!("only \"is {} {what}\" can be checked, not what made it", article(what))
                 }
-                Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types".to_string(),
                 Type::Struct(n, _) => format!("only \"is a `{n}`\" can be checked for that one, as it sits inside a `{n}` with other type arguments"),
                 _ => "only \"is a process\" can be checked, not the messages it takes".to_string(),
             };
@@ -13479,11 +13476,11 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     };
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
-        Type::Native(n, _) if n == "Sql" || n == "Html" => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
+        t if t.is_kind("sql") || t.is_kind("html") => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
-        t if t.is_kind("atom") => not_yet(t),
+        t if t.is_kind("atom") || t.is_kind("regex") => not_yet(t),
         Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),
-        Type::Native(n, _) if n != "regex" => never(t),
+        Type::Native(..) => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
         Type::List(e) => pure_type(name, e, span, fields),
@@ -13520,7 +13517,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             Err(CompileError::new(format!("a function type with `...` (`{t}`) cannot be used in a pure function: it is not called from Potion (in `{name}`)"), span))
         }
         Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).try_for_each(|m| pure_type(name, m, span, fields)),
-        Type::Map(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
+        Type::Map(..) | Type::Interface(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
     }
 }
 
@@ -13873,8 +13870,8 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
     match t {
         Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
         Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
-        t if t.tagged_parts().is_some() => t.tagged_parts().and_then(|(k, tag)| tag.map(|_| format!("what {} `{}` is about cannot be checked", article(k.name), k.name))),
-        Type::Native(n, _) if n == "task" || n == "stream" || n == "Topic" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
+        t if t.tagged_parts().is_some() => t.tagged_parts().and_then(|(k, tag)| tag.map(|_| format!("what {} `{}` is about cannot be checked", article(&k.shown()), k.shown()))),
+        Type::Native(n, _) if n == "task" || n == "stream" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
         Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is, or check a `{v}` itself in a function with `<{v}: json>`")),
         Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
         Type::List(e) => inner(e),
@@ -14135,7 +14132,7 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
             format!("`Iterable` values cannot be compared with `{op}`: one may be a stream, which holds how to make its elements, not the elements"),
             span,
         )),
-        Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "regex")) => Err(CompileError::new(
+        Eq | Ne if [lt, rt].iter().any(|t| t.is_kind("regex")) => Err(CompileError::new(
             format!("regexes cannot be compared with `{op}`: two regexes that match the same texts can be written differently"),
             span,
         )),
@@ -14686,7 +14683,7 @@ mod tests {
 
 /// The type of `sql"..."` literals.
 fn sql_type() -> Type {
-    Type::Native("Sql".into(), Vec::new())
+    Type::untagged("sql")
 }
 
 /// The interfaces, and after them the ones they are made from (`interface

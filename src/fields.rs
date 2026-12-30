@@ -348,10 +348,11 @@ fn type_value(t: &Type, span: Span) -> Result<Expr> {
         Type::Fn(ps, r) => Ok(with("Fn", all(ps)?.into_iter().chain([type_value(r, span)?]).collect())),
         Type::Struct(n, ts) | Type::Interface(n, ts) | Type::Rec(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
         // `(#ref, (#atom, #timer))`, as `ref<#timer>` is written.
-        Type::Native(..) if t.tagged_parts().is_some() => match t.tagged_parts() {
-            Some((k, Some(tag))) => one(k.name, tag),
-            Some((k, None)) => Ok(with(k.name, Vec::new())),
-            None => unreachable!(),
+        Type::Native(..) if t.tagged_parts().is_some() => match (t.topic_parts(), t.tagged_parts()) {
+            (Some((k, m)), _) => Ok(with("Topic", vec![type_value(k, span)?, type_value(m, span)?])),
+            (_, Some((k, Some(tag)))) => one(k.lib.unwrap_or(k.name), tag),
+            (_, Some((k, None))) => Ok(atom(k.lib.unwrap_or(k.name))),
+            _ => unreachable!(),
         },
         Type::Native(n, ts) if !ts.is_empty() => Ok(with(n, all(ts)?)),
         Type::Union(ms) => {

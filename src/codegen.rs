@@ -493,12 +493,13 @@ fn spec(f: &Function, name: &str) -> String {
 /// `list<T>` is `[T]`.
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
-        Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
-        Type::Native(n, _) if n == "regex" || n == "Sql" || n == "Html" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
-        Type::Native(..) => format!("{{type,{l},{},[]}}", ty.tagged_parts().expect("a tagged type").0.erlang),
+        Type::Native(..) => match ty.tagged_parts().expect("a tagged type").0 {
+            k if k.record.is_some() => format!("{{type,{l},tuple,any}}"),
+            k => format!("{{type,{l},{},[]}}", k.erlang),
+        },
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
             "{{type,{l},range,[{{op,{l},'-',{{integer,{l},{}}}}},{{integer,{l},{}}}]}}",
@@ -960,14 +961,10 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
-        Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
-        Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
-        Type::Native(n, _) if n == "Html" => html_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
-        Type::Native(..) => bif(&format!("is_{}", ty.tagged_parts().expect("a tagged type").0.erlang)),
+        Type::Native(..) => kind_test(l, ty.tagged_parts().expect("a tagged type").0, &var_v),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
         Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -1043,14 +1040,10 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
-        Type::Native(n, _) if n == "regex" => regex_test(l, v),
-        Type::Native(n, _) if n == "Sql" => sql_test(l, v),
-        Type::Native(n, _) if n == "Html" => html_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
-        Type::Native(..) => bif(&format!("is_{}", ty.tagged_parts().expect("a tagged type").0.erlang)),
+        Type::Native(..) => kind_test(l, ty.tagged_parts().expect("a tagged type").0, v),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),
         Type::Fn(ps, _) if any_number(ps) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
@@ -2543,13 +2536,14 @@ pub fn atom(name: &str) -> String {
     format!("'{escaped}'")
 }
 
-/// A constant (a field's default) as an expression.
-/// A guard: `V` is a `regex` value.
-fn regex_test(l: usize, v: &str) -> String {
-    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
-    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},4}}"));
-    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(REGEX_TAG)));
-    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
+/// A guard: `V` is a tagged value of `kind`.
+fn kind_test(l: usize, kind: &crate::ast::Kind, v: &str) -> String {
+    let bif = |name: &str, args: &[String]| remote(l, "erlang", name, args);
+    let test = bif(&format!("is_{}", kind.erlang), &[v.to_string()]);
+    let Some((first, size)) = kind.record else { return test };
+    let size = op2(l, "=:=", bif("tuple_size", &[v.to_string()]), format!("{{integer,{l},{size}}}"));
+    let tag = op2(l, "=:=", bif("element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(first)));
+    op2(l, "andalso", test, op2(l, "andalso", size, tag))
 }
 
 /// The atom a `regex` value is tagged with at run time.
@@ -2559,24 +2553,9 @@ pub const REGEX_TAG: &str = "$potion_regex";
 /// Parts}` (see [`crate::sql`]).
 pub const SQL_TAG: &str = "$potion_sql";
 
-fn sql_test(l: usize, v: &str) -> String {
-    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
-    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},2}}"));
-    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(SQL_TAG)));
-    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
-}
-
 /// The atom a `Html` value is tagged with at run time: `{'$potion_html',
 /// Texts, Values}` (see [`crate::html`]).
 pub const HTML_TAG: &str = "$potion_html";
-
-/// A guard: `V` is a `Html` value.
-fn html_test(l: usize, v: &str) -> String {
-    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
-    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},3}}"));
-    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(HTML_TAG)));
-    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
-}
 
 /// The options `re:compile` takes for a regex's flags: Unicode always.
 pub fn regex_options(flags: &str) -> Vec<&'static str> {

@@ -286,7 +286,7 @@ pub fn prelude() -> &'static [TypeDecl] {
             // capitalised ones (`Topic`), which a module may also define.
             // `Json.Check` has a name a program may well use: only by its
             // full name.
-            for d in types.into_iter().filter(|d| (m.name.as_str(), d.name.as_str()) != ("Json", "Check") && d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
+            for d in types.into_iter().filter(|d| (m.name.as_str(), d.name.as_str()) != ("Json", "Check") && d.export && !d.native) {
                 assert!(!out.iter().any(|o| o.clash(&d).is_some()), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }
@@ -338,7 +338,7 @@ mod tests {
             assert_eq!(m.name.replace('.', "/") + ".potion", *file);
         }
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["number", "atom", "Fn", "Ordering", "ref", "ref", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
+        assert_eq!(names, ["number", "atom", "Fn", "Ordering", "ref", "ref", "regex", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

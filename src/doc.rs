@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn sigils_have_a_section() {
-        let source = "module Core {\n    /// A regular expression: `r\"\\d+\"`.\n    export native sigil r: regex;\n    export native type regex;\n}\n";
+        let source = "module Core {\n    /// A regular expression: `r\"\\d+\"`.\n    export native sigil r: regex;\n    export type regex = tagged<#regex>;\n}\n";
         let module = crate::parser::parse_lib(crate::lexer::lex(source).unwrap(), true).unwrap();
         let output = CompileOutput {
             module: "Core".into(),

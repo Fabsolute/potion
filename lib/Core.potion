@@ -25,8 +25,9 @@ module Core {
     export native type atom;
 
     /// A value that only names something, tagged with what made it. `Kind`
-    /// is what it is at run time, `#atom`, `#port` or `#ref`; the tag `T` is
-    /// only known to the compiler: `type Handle = tagged<#port, #tcp>;`.
+    /// is what it is at run time: `#atom`, `#port`, `#ref`, or one of
+    /// Potion's own, `#html`, `#regex`, `#sql`, `#topic`. The tag `T` is only
+    /// known to the compiler: `type Handle = tagged<#port, #tcp>;`.
     ///
     /// Only a function that is `unchecked` can give one, and one of another
     /// tag does not go in its place. `tagged<#port>` is any port, with any
@@ -186,7 +187,7 @@ module Core {
 
     /// A regular expression: `r"\d+"`, with flags after it (`r"^hi"i`), or
     /// `Regex.parse(text)`. Used with the functions of `Regex`.
-    export native type regex;
+    export type regex = tagged<#regex>;
 
     /// Any value, whose type is not known here: a message of `receives
     /// unknown`, what an Erlang function gives. Every value but `void`
@@ -202,7 +203,7 @@ module Core {
 
     /// A SQL query, or a part of one, made by `sql"..."` (see docs/sql.md).
     /// Its values are parameters, never text; `Sql.text` gives its text.
-    export native type Sql;
+    export type Sql = tagged<#sql>;
 
     /// A SQL query: `sql"select name from users where id = ${id}"`. It may
     /// span lines. `${...}` is a parameter, sent apart from the text, or a
@@ -213,7 +214,7 @@ module Core {
 
     /// A page or a part of one, made by `html"..."` (see docs/html.md). It
     /// is no `string`: `Html.to_string` gives its text.
-    export native type Html;
+    export type Html = tagged<#html>;
 
     /// HTML: `html"<b>${name}</b>"`. It may span lines, and `html"""..."""`
     /// may have `"` in it. Its tags are checked when the program is built,
@@ -300,7 +301,7 @@ module Core {
     /// `.leave(key, pid)`, `.publish(key, message)`, `.members(key)` (a
     /// `list<pid<M>>`). A member that ends leaves by itself; if the topic
     /// ends, its members end too.
-    export native type Topic<K, M>;
+    export type Topic<K, M> = tagged<#topic, (K, M)>;
 
     /// A running Erlang system, a node (`shop@10.0.0.5`): what `Node.self()`,
     /// `Node.list()` and `Node.connect(...)` give, and what `App.on(node)`
