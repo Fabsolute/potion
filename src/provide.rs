@@ -363,10 +363,17 @@ fn marked(parts: &[Part], package: usize) -> At<Vec<Marked>> {
             match &c.topic {
                 Some(t) => types.push(t.clone()),
                 None => {
+                    // `Cache<string, int>()`: the types its entry gives.
+                    let entry = format!("child@{}", c.name);
+                    let args = match parts[part].module.functions.iter().find(|f| f.name == entry).map(|f| &f.ret) {
+                        Some(Type::Struct(_, args)) => args.clone(),
+                        _ => Vec::new(),
+                    };
                     if let Some(s) = parts.iter().find(|p| p.module.name == c.ty) {
-                        types.extend(s.module.implements.iter().map(|(t, _)| t.clone()));
+                        let given = |v: &str| s.module.type_params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned());
+                        types.extend(s.module.implements.iter().map(|(t, _)| t.subst(&given).unwrap_or_else(|_| t.clone())));
                     }
-                    types.push(Type::Server(Box::new(Type::Struct(c.ty.clone(), Vec::new()))));
+                    types.push(Type::Server(Box::new(Type::Struct(c.ty.clone(), args))));
                 }
             }
             let name = format!("{}.{}", p.module.name, path.join("."));

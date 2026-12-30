@@ -6,7 +6,7 @@
 
 /// A page of rows of any type: `for` goes over its rows.
 struct Page<A>(rows: list<A>, number: int): Iterable<A> {
-    export function iterate<A>(p: Page<A>): stream<A> -> Stream.from(p.rows);
+    export function iterate(p: Page<A>): stream<A> -> Stream.from(p.rows);
 }
 
 /// The numbers from `from` down to 1, each made when it is asked for.

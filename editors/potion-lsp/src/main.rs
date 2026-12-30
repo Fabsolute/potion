@@ -1890,7 +1890,7 @@ fn without_caller(sig: &str, server: &str) -> Option<String> {
         Some((params, ret)) => (params, ret),
         None => (rest.trim_end().trim_end_matches(')'), ""),
     };
-    let word = ret.split(' ').next().unwrap_or("");
+    let word = if ret.starts_with(server) { server } else { ret.split(' ').next().unwrap_or("") };
     Some(if word.is_empty() || word == "void" || word == server {
         format!("({params}): {reply}{}", &ret[word.len()..])
     } else {
@@ -1902,7 +1902,20 @@ fn without_caller(sig: &str, server: &str) -> Option<String> {
 /// `(rooms: atom, room: string): int` → `(room: string): int`.
 fn drop_first_param(sig: &str) -> String {
     let Some(open) = sig.find('(') else { return sig.to_string() };
-    match sig[open..].find([',', ')']).map(|p| p + open) {
+    // (`state: Cache<K, V>, key: K`: not the `,` of a type)
+    let mut depth = 0i32;
+    let mut before = ' ';
+    let end = sig[open..].char_indices().find(|&(_, c)| {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            '>' if before == '-' => {}
+            ')' | ']' | '}' | '>' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+        depth == 0 || (depth == 1 && c == ',')
+    });
+    match end.map(|(p, _)| p + open) {
         Some(p) if sig[p..].starts_with(',') => format!("{}({}", &sig[..open], sig[p + 1..].trim_start()),
         Some(p) => format!("{}({}", &sig[..open], &sig[p..]),
         None => sig.to_string(),
@@ -1984,6 +1997,7 @@ fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: 
         let extern_server = d
             .strip_prefix("server<")
             .and_then(|t| t.strip_suffix('>'))
+            .map(|t| t.split('<').next().unwrap_or(t))
             .is_some_and(|t| match r.local_struct(t) {
                 Some(sd) => sd.external,
                 None => struct_file(path, r, t).is_some_and(|(_, tr)| tr.local_struct(t).is_some_and(|sd| sd.external)),
@@ -1991,6 +2005,15 @@ fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: 
         matches!(i.kind, Some(CompletionItemKind::FIELD | CompletionItemKind::MODULE)) && !d.starts_with("Topic<") && !extern_server
     });
     Some(items)
+}
+
+/// `Cache<K, V>` of a `server Cache<K, V>(...)`, `Counter` of one without
+/// type parameters: its detail starts with them.
+fn with_params(s: &DocumentSymbol) -> String {
+    let params = s.detail.as_deref().filter(|d| d.starts_with('<')).and_then(|d| d.split_once(">(")).map(|(p, _)| format!("{p}>")).unwrap_or_default();
+    // (`<T, L = int>`: without the default)
+    let names: Vec<&str> = params.trim_matches(['<', '>']).split(',').map(|p| p.split('=').next().unwrap_or(p).trim()).filter(|p| !p.is_empty()).collect();
+    if names.is_empty() { s.name.clone() } else { format!("{}<{}>", s.name, names.join(", ")) }
 }
 
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
@@ -2048,14 +2071,10 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
                 let d = c.detail.clone().unwrap_or_default();
                 let (head, sig) = d.split_at(d.find('(').unwrap_or(d.len()));
                 // Drop the first parameter (the state).
-                let rest = match sig.find([',', ')']) {
-                    Some(p) if sig[p..].starts_with(',') => format!("({}", sig[p + 1..].trim_start()),
-                    Some(p) => format!("({}", &sig[p..]),
-                    None => sig.to_string(),
-                };
+                let rest = drop_first_param(sig);
                 // What the caller gets: a cast nothing, a call its reply
                 // (`(reply, state)` gives `reply`).
-                let state = format!(", {})", s.name);
+                let state = format!(", {})", with_params(&s));
                 let rest = match rest.split_once("): ") {
                     Some((params, _)) if head.contains("cast") => format!("{params})"),
                     Some((params, ret)) if ret.starts_with('(') && ret.contains(&state) => {
@@ -2065,7 +2084,7 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
                     }
                     _ => rest,
                 };
-                let rest = without_caller(&rest, &s.name).unwrap_or(rest);
+                let rest = without_caller(&rest, &with_params(&s)).unwrap_or(rest);
                 item(&c.name, CompletionItemKind::METHOD, format!("{}{rest}", head.trim_start_matches("export ")))
             })
             .collect();
@@ -2080,7 +2099,7 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
     for (name, what) in [("start", "linked to the caller"), ("start_detached", "not linked")] {
         items.push(CompletionItem {
             documentation: Some(Documentation::String(format!("Starts the server, {what}."))),
-            ..item(name, CompletionItemKind::FUNCTION, format!("({}): server<{}>", params.join(", "), s.name))
+            ..item(name, CompletionItemKind::FUNCTION, format!("({}): server<{}>", params.join(", "), with_params(&s)))
         });
     }
     items
@@ -5959,7 +5978,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             }
             // `Topic<string, Rooms.ChatMsg>()`
             let mut open = v + 1;
-            if target == "Topic" && next(open) == "<" {
+            let mut type_args = String::new();
+            if next(open) == "<" {
                 let mut d = 0i32;
                 while open < toks.len() {
                     match toks[open].text.as_str() {
@@ -5973,7 +5993,10 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                     }
                 }
                 let args: Vec<&str> = toks[v + 1..open].iter().map(|t| t.text.as_str()).collect();
-                target = format!("Topic{}", args.join("").replace(',', ", "));
+                type_args = args.join("").replace(',', ", ").replace('|', " | ");
+                if target == "Topic" {
+                    target.push_str(&type_args);
+                }
             }
             if next(open) == "(" {
                 let mut d = 0i32;
@@ -5992,7 +6015,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 let named = next(c + 1) == "as" && toks.get(c + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word);
                 let at = if named { toks[c + 2] } else { toks[v] };
                 let short = if target.starts_with("Topic<") { target.as_str() } else { target.rsplit('.').next().unwrap_or(&target) };
-                let keys: Vec<&str> = (v + 2..c)
+                let keys: Vec<&str> = (open + 1..c)
                     .filter(|&a| toks[a].text == "_" && toks[a - 1].text == ":")
                     .map(|a| toks[a - 2].text.as_str())
                     .collect();
@@ -6001,9 +6024,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 } else if supervisors.contains(short) {
                     format!("supervisor {target}")
                 } else if keys.is_empty() {
-                    format!("server<{target}>")
+                    format!("server<{target}{type_args}>")
                 } else {
-                    format!("{}server<{target}> by {}", if manual { "manual " } else { "" }, keys.join(", "))
+                    format!("{}server<{target}{type_args}> by {}", if manual { "manual " } else { "" }, keys.join(", "))
                 };
                 // `... idle_timeout 60_000;`
                 let after = if named { c + 3 } else { c + 1 };
@@ -6172,7 +6195,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i += 2;
             continue;
         }
-        if (t == "struct" || (t == "server" && next(i + 2) == "("))
+        if matches!(t, "struct" | "server")
             && decl_head
             && toks.get(i + 2).is_some_and(|n| matches!(n.text.as_str(), "(" | "<"))
         {
@@ -8683,6 +8706,27 @@ mod tests {
         // a function and a type
         assert_eq!(hover_text(src, 9, 31).as_deref(), Some("function g(y: float): int"));
         assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type R = (#ok, int) | (#error, string)"));
+    }
+
+    /// `server Cache<K, V>(...)`, `Cache<int, string>() as Names;`.
+    #[test]
+    fn generic_servers() {
+        let src = "server Cache<K, V = int>(items: map<K, V> = {}) {\n    export call get(state: Cache<K, V>, key: K): Option<V> -> Map.get(state.items, key);\n    export call take(state: Cache<K, V>, caller: Caller<V>, key: K): Cache<K, V> -> state;\n    export call size(state: Cache<K, V>): (int, Cache<K, V>) -> (1, state);\n    export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V> -> state;\n}\nsupervisor App {\n    Cache<int, string>() as Names;\n    Cache<string>(items: _) as Keyed;\n}\nmodule M {\n    export function f(): Option<string> {\n        App.Names.put(1, \"a\");\n        const other = Cache.start<int, string>();\n        return other.get(1);\n    }\n}\n";
+        let hover = |line: usize, word: &str| {
+            let col = src.lines().nth(line).unwrap().find(word).unwrap() + 1;
+            hover_text(src, line, col).unwrap_or_default()
+        };
+        assert_eq!(hover(12, "put"), "export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V>");
+        assert_eq!(hover(12, "Names"), "App.Names: server<Cache<int, string>>");
+        assert_eq!(hover(13, "other"), "other: server<Cache<int, string>>");
+        assert_eq!(hover(14, "get"), "export call get(state: Cache<K, V>, key: K): Option<V>");
+        let shown = |dot| struct_members(src, "Cache", dot, false).unwrap().into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect::<Vec<_>>();
+        let own = |l: &str, d: &str| (l.to_string(), d.to_string());
+        assert_eq!(shown(true), [own("get", "call (key: K): Option<V>"), own("take", "call (key: K): V"), own("size", "call (): int"), own("put", "cast (key: K, value: V)")]);
+        assert_eq!(shown(false)[0], own("start", "(items: map<K, V> = {}): server<Cache<K, V>>"));
+        let entries = struct_members(src, "App", false, false).unwrap();
+        assert_eq!(entries[0].detail.as_deref(), Some("server<Cache<int, string>>"));
+        assert_eq!(entries[1].detail.as_deref(), Some("server<Cache<string>> by items"));
     }
 
     #[test]

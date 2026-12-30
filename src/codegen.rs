@@ -448,8 +448,23 @@ fn spec(f: &Function, name: &str) -> String {
                 walk(k, count);
                 walk(v, count);
             }
-            Type::Tuple(ts) | Type::Union(ts) => ts.iter().for_each(|t| walk(t, count)),
-            Type::Pid(m) | Type::Server(m) => walk(m, count),
+            Type::Tuple(ts) => ts.iter().for_each(|t| walk(t, count)),
+            // One of the types: a variable once in each is used once.
+            Type::Union(ts) => {
+                let mut most: HashMap<String, usize> = HashMap::new();
+                for t in ts {
+                    let mut own = HashMap::new();
+                    walk(t, &mut own);
+                    for (n, k) in own {
+                        let m = most.entry(n).or_default();
+                        *m = k.max(*m);
+                    }
+                }
+                for (n, k) in most {
+                    *count.entry(n).or_default() += k;
+                }
+            }
+            // (A `pid<T>` is `pid()`: its `T` is not written.)
             Type::Fn(ps, r) => {
                 ps.iter().for_each(|t| walk(t, count));
                 walk(r, count);
@@ -460,7 +475,8 @@ fn spec(f: &Function, name: &str) -> String {
     f.params.iter().for_each(|p| walk(&p.ty, &mut count));
     walk(&f.ret, &mut count);
     let once = |t: &Type| {
-        t.subst(&|n| (count.get(n) == Some(&1)).then(|| Type::Var("_".into()))).unwrap_or_else(|_| t.clone())
+        // (Typed clauses may return a `T` or a `list<T>`.)
+        crate::ast::lenient(|| t.subst(&|n| (count.get(n) == Some(&1)).then(|| Type::Var("_".into())))).unwrap_or_else(|_| t.clone())
     };
     let args: Vec<String> = f.params.iter().map(|p| type_spec(l, &once(&p.ty))).collect();
     format!(

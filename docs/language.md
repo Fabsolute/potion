@@ -1511,7 +1511,8 @@ module Boxes {
   by hand after the function's name: `first<int>(xs)`,
   `Json.decode<list<User>>(text)`, `user.get<int>()`, also after a pipe:
   `text |> Json.decode<User>()`. Given by hand, they
-  decide and the arguments must fit them; give all of them or none, and
+  decide and the arguments must fit them; give all of them or none (a
+  struct's function may leave out the struct's, see [Structs](#structs)), and
   only to a generic function in a call (not to a function value). After a
   name, `<` starts type arguments when what follows reads as types and then
   `(`; otherwise it is a comparison (put parentheses around `b > (c)` in
@@ -3787,7 +3788,13 @@ module Pets {
 
 - A struct can take type parameters: `struct Page<T>(items: list<T>,
   next: int);` is used as `Page<string>`; `Page(["a"], next: 2)` infers it.
-  Its functions write their own: `function size<T>(page: Page<T>): int`.
+  Its type parameters are known in its body: `function size(page: Page<T>):
+  int` is `size<T>(page: Page<T>)`, which may be written too, also with
+  another name. A function writes only those it adds, `function
+  map<U>(page: Page<T>, change: Fn<T, U>): Page<U>`, and one that takes a
+  `Page<int>` is only for those. In a call, type arguments by hand are the
+  function's own (`page.map<string>(...)`) or all of them, the struct's
+  first (`page.map<int, string>(...)`).
 - Structs are immutable, like every value: a call gives a new struct, so a
   call whose struct result is not used is a warning:
 
@@ -3995,9 +4002,8 @@ module Shop {
   child (`App.Cache`) is its registered name on its node: `send` and
   `send_after` use the name, and the other conversions take the pid
   running now, raising `{server_not_running, Name}` when there is none.
-- A server with no state is `server Ticker() { ... }`. Servers cannot take
-  type parameters yet; `call`, `cast`, `receive`, `server` and `timeout` are
-  contextual words.
+- A server with no state is `server Ticker() { ... }`. `call`,
+  `cast`, `receive`, `server` and `timeout` are contextual words.
 - A `call` on a server of the server's own type, inside it, warns: if it is
   the same server, it waits for itself until the timeout.
 
@@ -4161,7 +4167,66 @@ module Site {
   `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
   at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
-- Not yet: generic servers.
+
+### Generic servers
+
+A server can take type parameters, as a struct can, so one `Cache` keeps any
+keys and values:
+
+```potion
+struct User(name: string);
+
+server Cache<K, V>(items: map<K, V> = {}) {
+    export call get(state: Cache<K, V>, key: K): Option<V> -> Map.get(state.items, key);
+
+    export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V> -> {...state, items: {...state.items, [key]: value}};
+
+    receive(state: Cache<K, V>, message: #clear): Cache<K, V> -> {...state, items: {}};
+}
+
+supervisor App {
+    Cache<int, User>() as Users;
+    Cache<string, int>() as Counts;
+}
+
+module Shop {
+    function names(users: server<Cache<int, User>>): Option<string> -> match (users.get(1)) {
+        Ok(user) -> Ok(user.name),
+        #none -> #none,
+    };
+
+    export function demo(): (Option<string>, Option<int>, Option<float>) {
+        App.start();
+        App.Users.put(1, User("Ada"));
+        App.Counts.put("tea", 3);
+        const prices = Cache.start<string, float>();
+        prices.put("tea", 2.5);
+        return (names(App.Users), App.Counts.get("tea"), prices.get("tea"));
+    }
+}
+```
+
+- `K` and `V` are known in the whole body of the server. A `call`, a `cast`
+  and `receive` take the state as the header has it, `Cache<K, V>`, and have
+  no type parameters of their own.
+- A supervisor's entry writes the types, `Cache<int, User>() as Users;`.
+  With `Cache.start(...)` they come from the values (`Cache.start({"tea":
+  1})`), from the type that is expected (`const c: server<Cache<string,
+  int>> = Cache.start();`) or are written, `Cache.start<string, int>()`; when
+  nothing tells them, that is an error.
+- A running server's types are exact: a `server<Cache<string, int>>` is not a
+  `server<Cache<string, int | string>>`, through which a `string` could be
+  put into it.
+- Generic servers implement interfaces (`server Cache<K, V>(...): Store<K,
+  V>`), are opened per key and take a [`Caller<T>`](#replies-that-come-later)
+  like others.
+- Types are erased: the running server does not know its `K` and `V`. When a
+  new version of the program gives an entry other types, a live update keeps
+  the state that is there; restart the server then.
+- Not yet: constraints (`server Cache<K: json, V>`), generic extern servers.
+
+[examples/GenericServers.potion](../examples/GenericServers.potion) has a
+cache and a queue.
 
 ### Servers opened per key
 

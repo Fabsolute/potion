@@ -823,3 +823,41 @@ fn provided_by_a_tagged_type() {
     let (ok, _, err) = p.potion_in(".", &["check"]);
     assert!(ok, "{err}");
 }
+
+/// Two entries of one generic server are provided as different types; its
+/// parts and `migrate` blocks know its type parameters.
+#[test]
+fn generic_servers_marked_provide() {
+    if !have_erlang() {
+        return eprintln!("skipping: erl not found");
+    }
+    let main = r#"supervisor App { provide Cache<int, string>() as Names; provide Cache<string, int>() as Counts; }
+module Main {
+    function a(s: Store<int, string> = provided): Option<string> { s.put(1, "a"); return s.get(1); }
+    function b(s: server<Cache<string, int>> = provided): Option<int> { s.put("x", 1); return s.get("x"); }
+    export function main() { App.start(); IO.println("${a() == Ok("a")} ${b() == Ok(1)}"); }
+}
+"#;
+    let p = Project::new(
+        "generic",
+        &[
+            ("src/Cache.potion", r#"interface Store<K, V> for server { call get(key: K): Option<V>; cast put(key: K, value: V); }
+partial server Cache<K, V>(items: map<K, V> = {}, count: int = 0): Store<K, V> {
+    migrate 0.1 to 0.2 { upgrade items(values: list<(K, V)>): map<K, V> { return {(k, v) in values -> [k]: v}; } }
+    export call get(state: Cache<K, V>, key: K): Option<V> -> found(state, key);
+}
+"#),
+            ("src/Cache.put.potion", r#"partial server Cache {
+    export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V> -> {...state, items: {...state.items, [key]: value}};
+    function found(state: Cache<K, V>, key: K): Option<V> -> Map.get(state.items, key);
+}
+"#),
+            ("src/Main.potion", main),
+        ],
+    );
+    p.write("potion.toml", "[project]\nname = \"app\"\nversion = \"0.2.0\"\n");
+    assert_eq!(p.run(), "true true");
+    p.write("src/Main.potion", &main.replace("Cache<string, int>() as Counts", "Cache<int, string>() as Counts"));
+    let err = p.check_fails();
+    assert!(err.contains("`App.Counts` and `App.Names` are all marked `provide` as the `Store<int, string>`"), "{err}");
+}

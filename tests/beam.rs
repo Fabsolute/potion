@@ -7162,7 +7162,6 @@ module Main {
         ("server S(n: int) { export function f(): int receives int { return 1; } }", "not `receives`"),
         ("server S(n: int) { export cast put(state: S): S timeout 5 { return state; } }", "only a server's `call` has a `timeout`"),
         ("server S(n: int) { export receive(state: S, m: int): S { return state; } }", "`receive` takes the messages sent to the server: it is not exported"),
-        ("server S<T>(n: T) { }", "a server cannot take type parameters yet"),
         ("server S(n: int) { export call init(state: S): int { return 1; } }", "`init` is a function the server runs itself"),
         ("struct U(n: int); module M { export function f(u: server<U>) { } }", "`server<U>`: `U` is not a server"),
         ("module M { function f() { let s = self(); } }", "`self()` is a `pid<T>`"),
@@ -14387,6 +14386,10 @@ fn json_own_check_errors() {
 
 #[test]
 fn validated_annotations() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(validated_annotations_in).unwrap().join().unwrap();
+}
+
+fn validated_annotations_in() {
     // The keys come from a program's own annotation, on the BEAM and in Rust.
     let extra = r#"struct Row(@ValidatedAnnotations.column("n") @K.even n: int, @K.long("a", up: true) t: string);
 module K {
@@ -16933,9 +16936,9 @@ fn potion_packages() {
     assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));
     // Where it comes from, and the Erlang it needs.
     let lib_app = std::fs::read_to_string(potion_lib.join("src/potion_lib.app.src")).unwrap();
-    assert!(lib_app.contains("{links, [{\"GitHub\", \"https://github.com/potion-language/potion\"}]}"), "{lib_app}");
+    assert!(lib_app.contains("{links, [{\"GitHub\", \"https://github.com/potion-lang/potion\"}]}"), "{lib_app}");
     let readme = std::fs::read_to_string(potion_lib.join("README.md")).unwrap();
-    assert!(readme.contains(&format!("It needs Erlang/OTP {} or newer", potion::MIN_OTP)) && readme.contains("https://github.com/potion-language/potion"), "{readme}");
+    assert!(readme.contains(&format!("It needs Erlang/OTP {} or newer", potion::MIN_OTP)) && readme.contains("https://github.com/potion-lang/potion"), "{readme}");
     let lib_rebar = std::fs::read_to_string(potion_lib.join("rebar.config")).unwrap();
     assert!(lib_rebar.contains(&format!("{{minimum_otp_vsn, \"{}\"}}.", potion::MIN_OTP)), "{lib_rebar}");
     // Erlang code that runs without Potion: both packages built by erlc.
@@ -17189,7 +17192,7 @@ fn potion_publish() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(logged(), "deps.get\nhex.publish package --yes\n");
     let lib_exs = std::fs::read_to_string(pkg.join(format!("_build/package/potion_lib-{}/mix.exs", env!("CARGO_PKG_VERSION")))).unwrap();
-    assert!(lib_exs.contains("links: %{\"GitHub\" => \"https://github.com/potion-language/potion\"}") && lib_exs.contains("licenses: [\"Apache-2.0\"]"), "{lib_exs}");
+    assert!(lib_exs.contains("links: %{\"GitHub\" => \"https://github.com/potion-lang/potion\"}") && lib_exs.contains("licenses: [\"Apache-2.0\"]"), "{lib_exs}");
     // A dry run asks nothing and runs Mix only to build the tarball.
     std::fs::write(&log, "").unwrap();
     let (code, stdout, stderr) = publish(&["--dry-run"], &fake, "");
@@ -20162,4 +20165,108 @@ fn assert_of_any_value() {
     let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("test").current_dir(&dir).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && out.contains("3 tests, all passed"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// `server Cache<K, V>(...)`, and a struct's or server's type parameters known
+/// in its body.
+#[test]
+fn generic_servers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let room = r#"server Room<T>(lines: list<T> = [], n: int = 0) {
+    function say(m: (#say, T)): T { const (_, t) = m; return t; }
+    receive(state: Room<T>, message: #clear): Room<T> -> {...state, lines: []};
+    receive(state: Room<T>, message: (#say, T)): Room<T> -> {...state, lines: [say(message), ...state.lines]};
+    export call line(state: Room<T>, index: int): Option<T> -> List.nth(state.lines, index);
+    export call line(state: Room<T>, all: bool): list<T> -> state.lines;
+    export call swap(state: Room<T>, by: list<T>): (list<T>, Room<T>) -> (state.lines, {...state, lines: by});
+    export call every(state: Room<T>, f: Fn<T, bool>): int -> List.length(List.filter(state.lines, f));
+}
+module RoomUse { export function demo(): (Option<string>, list<string>, list<string>, int) {
+  const r = Room.start<string>(); send(r, (#say, "a")); send(r, (#say, "b"));
+  return (r.line(0), r.line(true), r.swap(["z"]), r.every(x -> x == "z")); } }
+"#;
+    let boxes = r#"struct Box<T>(v: T) {
+  export function kind(b: Box<T>, n: int): (T, int) -> (b.v, n);
+  export function kind(b: Box<T>, s: string): list<T> -> [b.v];
+  export function as_list<U>(b: Box<T>, f: Fn<T, U>): list<U> -> [f(b.v)];
+  export function empty(): list<Box<T>> -> [];
+  export function old<T, U>(b: Box<T>, u: U): (T, U) -> (b.v, u);
+  export function other<A>(b: Box<A>): A -> b.v;
+  export function js<J: json>(b: Box<T>, j: J): (T, string) -> (b.v, Json.encode(j));
+}
+module BoxUse { export function demo(): unknown {
+  const b = Box(1);
+  const e = Box.empty<int>();
+  const o: Option<float> = Ok(1.0);
+  return (b.kind(1), b.kind("s"), b.as_list<int | string>(n -> n), Box.as_list<string>(b, n -> "${n}"), e, b.old("x"), b.old<string>("y"), b.old<int, string>("z"), b.other(), b.js<list<int>>([]), List.map([b], Box.other)); } }
+"#;
+    let held = r#"server Held<T, Note = string>(v: list<T> = [], note: Note, n: int = 0) {
+    export call get(state: Held<T, Note>): (list<T>, Note) -> (state.v, state.note);
+}
+struct Holder(s: server<Held<int>>);
+supervisor App {
+    Held<float>(note: "default");
+    Held<string, int>(note: 1, n: _) as Keyed;
+}
+module HeldUse {
+    function held<T>(x: T): server<Held<list<T>>> -> Held.start([[x]], "in");
+    function take(s: server<Held<int, bool>>): (list<int>, bool) -> s.get();
+    export function demo(): unknown {
+        App.start();
+        const h = Holder(Held.start(note: "field"));
+        const declared: server<Held<int | string, atom>> = Held.start([1], #x);
+        return (held(1).get(), take(Held.start(note: true)), h.s.get(), declared.get(), App.Held.get(), App.Keyed(3).get(), Held.start([1.5], 2).get());
+    }
+}
+"#;
+    let dir = out_dir("generic_servers");
+    let example = read_example("GenericServers.potion");
+    let outs = build_bodies(&[("RoomUse.potion", room), ("BoxUse.potion", boxes), ("GenericServers.potion", &example)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.RoomUse':demo() =:= {{ok, <<\"b\">>}, [<<\"b\">>, <<\"a\">>], [<<\"b\">>, <<\"a\">>], 1}",
+            "'Potion.BoxUse':demo() =:= {{1, 1}, [1], [1], [<<\"1\">>], [], {1, <<\"x\">>}, {1, <<\"y\">>}, {1, <<\"z\">>}, 1, {1, <<\"[]\">>}, [1]}",
+            "'Potion.GenericServers':demo() =:= {{ok, #'Potion.User':'User'{name = <<\"Ada\">>}}, {ok, 3}, <<\"send the mail\">>, [{ok, 2.5}, none], {2, 4}}",
+        ],
+    );
+    let dir = out_dir("generic_servers_held");
+    build_bodies(&[("HeldUse.potion", held)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.HeldUse':demo() =:= {{[[1]], <<\"in\">>}, {[], true}, {[], <<\"field\">>}, {[1], x}, {[], <<\"default\">>}, {[], 1}, {[1.5], 2}}"],
+    );
+}
+
+#[test]
+fn generic_server_errors() {
+    let cache = "server Cache<K, V>(items: map<K, V> = {}) { export call get(state: Cache<K, V>, key: K): Option<V> -> Map.get(state.items, key); \
+                 export cast put(state: Cache<K, V>, key: K, value: V): Cache<K, V> -> {...state, items: {...state.items, [key]: value}}; \
+                 receive(state: Cache<K, V>, message: (#drop, K)): Cache<K, V> -> state; } server Plain() { export call x(state: Plain): int -> 1; } supervisor Sub { Plain(); } \
+                 struct Box<T>(v: T) { export function change<U>(b: Box<T>, u: U): (T, U) -> (b.v, u); }";
+    for (rest, want) in [
+        ("module M { export function f() { const c = Cache.start(); } }", "cannot tell what `K` of server `Cache<K, V>` is: no value given here says it. Give the types by hand, `Cache.start<...>(...)` with one for each"),
+        ("module M { export function f() { const c = Cache.start({\"a\": []}); } }", "cannot tell what `V` of server `Cache<K, V>` is"),
+        ("module M { export function f() { const c = Cache.start<int>(); } }", "takes 2 type argument(s), `<K, V>`, and 1 were given"),
+        ("module M { export function f() { Cache.start<string, int>().put(1, 2); } }", "expected `string`, found `int`"),
+        ("module M { export function f() { const n: string = Cache.start({\"a\": 1}).get(\"a\") ?? \"\"; } }", "string"),
+        ("module M { export function f() { send(Cache.start<string, int>(), (#drop, 1)); } }", "this process takes `(#drop, string)` messages"),
+        ("module M { function g(c: server<Cache<string, int | string>>) { } export function f() { const c = Cache.start<string, int>(); g(c); } }", "expected `server<Cache<string, int | string>>`, found `server<Cache<string, int>>`"),
+        ("module M { function g(c: server<Cache>) { } }", "server `Cache` takes 2 type argument(s): `Cache<K, V>`"),
+        ("supervisor App { Cache() as Users; } module M { }", "server `Cache` takes 2 type argument(s): `Cache<K, V>`"),
+        ("supervisor App { Cache<int, string>({\"a\": \"b\"}); } module M { }", "expected `int`, found `string`"),
+        ("supervisor App { Plain<int>(); } module M { }", "server `Plain` takes no type arguments"),
+        ("supervisor App { Sub<int>(); } module M { }", "supervisor `Sub` takes no type arguments: `Sub()`"),
+        ("server Own<T>(v: T) { export call get<A>(state: Own<T>, a: A): T -> state.v; } module M { }", "have no type parameters of their own: the server's"),
+        ("server Own<T>(v: T) { export call get(state: Own<int>): int -> state.v; } module M { }", "a `call` takes the state first: `call get(state: Own<T>, ...): Reply`"),
+        ("module M { export function f(): int { return Box(1).change<int, int, int>(2); } }", "`Box.change` takes 2 type argument(s), `<T, U>`, and 3 were given: give all of them, its own (`<U>`) or none"),
+        ("module M { export function f(): (int, int) { return Box(1).change<string>(2); } }", "expected `string`, found `int`"),
+    ] {
+        let err = compile_error(&[("M.potion", &format!("{cache} {rest}"))], &potion::Options::default());
+        assert!(err.contains(want), "{rest}: {err}");
+    }
 }

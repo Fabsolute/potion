@@ -811,6 +811,40 @@ fn upper_first(s: &str) -> String {
 
 const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
 
+/// The type parameters of a struct or server are known in its body: each
+/// function whose parameters or result name one that it does not declare
+/// itself is generic in it, `size(p: Page<T>)` as `size<T>(p: Page<T>)`. They
+/// come before the function's own.
+fn header_params(module: &mut Module) {
+    if module.fields.is_none() || module.type_params.is_empty() {
+        return;
+    }
+    let header = module.type_params.clone();
+    for f in &mut module.functions {
+        let mut named = std::collections::HashSet::new();
+        for t in f.params.iter().map(|p| &p.ty).chain([&f.ret]).chain(&f.receives) {
+            names_in(t, &mut named);
+        }
+        let implied: Vec<String> = header.iter().filter(|v| named.contains(*v) && !f.type_params.contains(v)).cloned().collect();
+        f.type_params.splice(0..0, implied);
+    }
+}
+
+/// The names written in a type without type arguments.
+fn names_in(t: &Type, out: &mut std::collections::HashSet<String>) {
+    let seen = std::cell::RefCell::new(std::mem::take(out));
+    // (Only a walk: whether the type is right is checked where it is resolved.)
+    let _ = crate::ast::lenient(|| {
+        t.resolve(&|n, a| {
+            if a.is_empty() {
+                seen.borrow_mut().insert(n.to_string());
+            }
+            Ok(Type::Named(n.to_string(), a))
+        })
+    });
+    *out = seen.into_inner();
+}
+
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
 /// Replaces type names with their definitions everywhere in the module:
@@ -821,6 +855,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     // `Ok(User)`: the module's own patterns and `Core`'s by their shapes.
     crate::patterns::early(module)?;
     crate::arity::separate(module)?;
+    header_params(module);
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
         if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
@@ -1886,8 +1921,8 @@ impl Parser {
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(CompileError::new(format!("{} {kind} name starts with an uppercase letter: `{}`", if self.extern_server { "an" } else { "a" }, upper_first(&name)), nspan));
         }
-        if (server || self.extern_server) && *self.peek() == Tok::Lt {
-            return Err(CompileError::new(format!("{} cannot take type parameters yet", if server { "a server" } else { "an extern server" }), self.span()));
+        if self.extern_server && *self.peek() == Tok::Lt {
+            return Err(CompileError::new("an extern server cannot take type parameters yet", self.span()));
         }
         let (type_params, type_defaults) = self.type_params_with_defaults()?;
         let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
@@ -2195,6 +2230,12 @@ impl Parser {
             }
             let mut value = self.expr()?;
             let cspan = value.span;
+            // `Cache<string, int>() as Counts;`: the types of a generic server.
+            let mut type_args = Vec::new();
+            if let ExprKind::TypeArgs(inner, ts) = value.kind {
+                type_args = ts;
+                value = *inner;
+            }
             let ty = match &value.kind {
                 ExprKind::Call(n, _) if n.starts_with(|c: char| c.is_ascii_uppercase()) => n.clone(),
                 ExprKind::RemoteCall(m, f, _) if f.starts_with(|c: char| c.is_ascii_uppercase()) => format!("{m}.{f}"),
@@ -2269,6 +2310,10 @@ impl Parser {
             }
             // The child's initial state, built each time it starts, in the
             // copy whose registered names start with `prefix@`.
+            if !type_args.is_empty() {
+                let at = value.span;
+                value = Expr::new(ExprKind::TypeArgs(Box::new(value), type_args.clone()), at);
+            }
             functions.push(Function {
                 infer: false,
                 found: false,
@@ -2283,7 +2328,7 @@ impl Parser {
                 params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan, default: None, label: None })
                     .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan, default: None, label: None }))
                     .collect(),
-                ret: Type::Named(ty.clone(), Vec::new()),
+                ret: Type::Named(ty.clone(), type_args),
                 receives: None,
                 handler: None,
                 clauses: Clauses::None,
@@ -3209,7 +3254,7 @@ impl Parser {
             ));
         }
         if handler.is_some() && !type_params.is_empty() {
-            return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot take type parameters", span));
+            return Err(CompileError::new("a server's `call`, `cast` and `receive` have no type parameters of their own: the server's, written after its name as in `server Cache<K, V>(...)`, are known in its body", span));
         }
         self.numbers = bounds.iter().filter(|b| b.number).map(|b| b.param.clone()).collect();
         self.current_fn = name.clone();

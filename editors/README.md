@@ -8,7 +8,7 @@ built on its code.
 | `potion-fmt/` | The formatter (`potion-fmt`). It keeps comments, and it refuses to write output whose tokens differ from the input. |
 | `potion-lsp/` | The language server (`potion-lsp`). It embeds the compiler's lexer, parser, name resolution and type checker. |
 
-The [grammar](https://github.com/potion-language/tree-sitter-potion) and the [extensions for Zed](https://github.com/potion-language/zed-potion), with how
+The [grammar](https://github.com/potion-lang/tree-sitter-potion) and the [extensions for Zed](https://github.com/potion-lang/zed-potion), with how
 to install them, have repositories of their own.
 
 ## Installation

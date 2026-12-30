@@ -12,6 +12,9 @@ use crate::error::{CompileError, Result, Span, Warning};
 pub struct Sig {
     /// `function first<T>(...)`: inferred at each call.
     pub type_params: Vec<String>,
+    /// Those of them that are its struct's (`T` in `struct Page<T>`): type
+    /// arguments given by hand may leave them to the arguments.
+    pub header_params: Vec<String>,
     pub params: Vec<Type>,
     pub ret: Type,
     pub pure: bool,
@@ -556,6 +559,7 @@ pub fn interface(module: &Module) -> Interface {
         let shown = &f.params[..f.params.len() - f.hidden_count()];
         let sig = Sig {
             type_params: f.type_params.clone(),
+            header_params: if module.fields.is_some() { f.type_params.iter().filter(|p| module.type_params.contains(p)).cloned().collect() } else { Vec::new() },
             params: shown.iter().map(|p| p.ty.clone()).collect(),
             ret: seen_return(module, f),
             // A portable lib function can be called from a pure function.
@@ -595,6 +599,7 @@ pub fn interface(module: &Module) -> Interface {
     if let (Some(fields), Some(ty)) = (&module.fields, module.struct_type()) {
         let sig = Sig {
             type_params: module.type_params.clone(),
+            header_params: Vec::new(),
             params: fields.iter().map(|f| f.ty.clone()).collect(),
             ret: ty,
             pure: false,
@@ -639,6 +644,7 @@ pub fn interface(module: &Module) -> Interface {
     if let (Some(decl), Some(ty)) = (&module.interface, module.interface_type()) {
         let sig = Sig {
             type_params: module.type_params.clone(),
+            header_params: Vec::new(),
             params: Vec::new(),
             ret: ty,
             pure: false,
@@ -695,6 +701,7 @@ pub fn interface(module: &Module) -> Interface {
             .collect();
         let base = Sig {
             type_params: Vec::new(),
+            header_params: Vec::new(),
             params: Vec::new(),
             ret: Type::Void,
             pure: false,
@@ -748,6 +755,7 @@ pub fn interfaces_of(module: &Module) -> Vec<(String, Interface)> {
 pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
     Sig {
         type_params: Vec::new(),
+        header_params: Vec::new(),
         params: s.fields.iter().map(|f| f.ty.clone()).collect(),
         ret: Type::Struct(s.name.clone(), Vec::new()),
         pure: false,
@@ -819,6 +827,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
     for f in &ext.functions {
         let sig = Sig {
             type_params: f.type_params.clone(),
+            header_params: Vec::new(),
             params: f.params.iter().map(|p| p.ty.clone()).collect(),
             ret: f.ret.clone(),
             pure: ext.rust,
@@ -1240,8 +1249,13 @@ fn extern_server_of(t: &Type) -> Option<&str> {
 }
 
 /// The message type of server `name`'s `receive`: `void` without one.
-fn receive_of(name: &str) -> Type {
-    RECEIVES.with(|r| r.borrow().get(name).cloned()).unwrap_or(Type::Void)
+fn receive_of(name: &str, args: &[Type]) -> Type {
+    let t = RECEIVES.with(|r| r.borrow().get(name).cloned()).unwrap_or(Type::Void);
+    if args.is_empty() {
+        return t;
+    }
+    let params = STRUCTS.with(|s| s.borrow().get(name).map(|(ps, _)| ps.clone())).unwrap_or_default();
+    t.subst(&|v| params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or(t)
 }
 
 /// What a value of type `t` converts to, as lib/Core.potion declares it
@@ -1261,7 +1275,7 @@ fn converted(t: &Type) -> Option<Type> {
     to.resolve(&|n, _| {
         if let Some(p) = n.strip_suffix(".receive") {
             return match param(p) {
-                Some(Type::Struct(s, _)) => Ok(receive_of(&s)),
+                Some(Type::Struct(s, xs)) => Ok(receive_of(&s, &xs)),
                 _ => Err(format!("`{n}`: `{p}` is not a server")),
             };
         }
@@ -1759,6 +1773,14 @@ pub fn default_sigs(all: &mut Interfaces) {
 /// Checks a module that may call the modules in `others`.
 pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     crate::ast::show_types_in(&module.name);
+    if module.supervisor.is_some() {
+        // `Cache<string>()` of a `server Cache<K, V = int>`: with the default.
+        for f in module.functions.iter_mut().filter(|f| f.name.starts_with("child@")) {
+            if let (Type::Struct(_, args), Some(Stmt::Return { value: Some(Expr { kind: ExprKind::TypeArgs(_, given), .. }), .. })) = (&f.ret, f.body.first_mut()) {
+                given.clone_from(args);
+            }
+        }
+    }
     let mut receives = HashMap::new();
     for (name, iface) in others.iter().filter(|(_, i)| i.contains_key(SERVER)) {
         // (A malformed `receive` is reported when its server is checked.)
@@ -2397,6 +2419,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
         if let Some(native) = crate::builtin::annotation_function(&f) {
             let sig = Sig {
                 type_params: native.type_params.clone(),
+                header_params: Vec::new(),
                 params: native.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: native.ret.clone(),
                 pure: false,
@@ -5389,6 +5412,9 @@ impl FnCtx<'_> {
         if let (ExprKind::Field(..) | ExprKind::MethodCall(..) | ExprKind::RemoteCall(..), Mode::Value(Some(expected @ Type::Fn(..)))) = (&e.kind, &mode) {
             return self.expr_expecting(e, Some(expected), scopes);
         }
+        if let (true, Mode::Value(expected)) = (self.is_generic_start(e), &mode) {
+            return self.expr_expecting(e, expected.as_ref(), scopes);
+        }
         if matches!(e.kind, ExprKind::Match(..)) {
             Ok(self.match_expr(e, scopes, mode)?.0)
         } else if let (ExprKind::Cond(..), Mode::Value(expected)) = (&e.kind, &mode) {
@@ -6539,8 +6565,34 @@ impl FnCtx<'_> {
                 ));
             }
             ExprKind::RemoteCall(m, func, args) if (func == "start" || func == "start_detached") && (self.is_server(m) || self.is_extern(m)) => {
+                let want = self.want.borrow_mut().take();
+                let by_hand = self.explicit.borrow().as_ref().is_some_and(|(s, _)| *s == span);
+                // `const c: server<Cache<string, int>> = Cache.start();`
+                let expected = match want {
+                    Some(Type::Server(st)) => match *st {
+                        Type::Struct(n, xs) if n == *m && !xs.is_empty() && !xs.iter().any(has_unknown_var) => Some(xs),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let told = by_hand || expected.is_some();
+                if let (false, Some(xs)) = (by_hand, expected) {
+                    *self.explicit.borrow_mut() = Some((span, xs));
+                }
                 let mut state = Expr::new(ExprKind::Call(m.clone(), std::mem::take(args)), span);
                 let st = self.construct(&mut state, scopes)?;
+                // A running server's type stays as it is, so an empty list
+                // cannot leave it open.
+                if let (false, Type::Struct(_, xs)) = (told, &st) {
+                    let params = self.struct_sig(m).map(|s| s.type_params.clone()).unwrap_or_default();
+                    if let Some((p, _)) = params.iter().zip(xs).find(|(_, x)| **x == Type::Void || !unknown_ok(x) || empty_part(x)) {
+                        let short = m.rsplit('.').next().unwrap_or(m);
+                        return Err(CompileError::new(
+                            format!("cannot tell what `{p}` of server `{short}<{}>` is: no value given here says it. Give the types by hand, `{short}.{func}<...>(...)` with one for each", params.join(", ")),
+                            span,
+                        ));
+                    }
+                }
                 *args = vec![state];
                 Type::Server(Box::new(st))
             }
@@ -7052,6 +7104,7 @@ impl FnCtx<'_> {
             let err = Type::Var("E".into());
             let sig = Sig {
                 type_params: vec!["T".into(), "E".into()],
+                header_params: Vec::new(),
                 params: vec![Type::Fn(vec![server.clone()], Box::new(result(t.clone(), err.clone())?))],
                 ret: result(t, err)?,
                 pure: false,
@@ -7249,7 +7302,7 @@ impl FnCtx<'_> {
 
     /// `cache.get("tea")` on a `server<Cache>`: a `call` (waits for the
     /// reply) or `cast` (gives `void`) of the server, without the state.
-    fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+    fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, targs: &[Type], f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         if is_extern_server(s) {
             return self.extern_call(e, recv, s, f, args, scopes);
         }
@@ -7297,6 +7350,20 @@ impl FnCtx<'_> {
             names: sig.names.get(hidden..).unwrap_or_default().to_vec(),
             defaults: sig.defaults.get(hidden..).unwrap_or_default().to_vec(),
             ..sig.clone()
+        };
+        // A `server<Cache<string, int>>`: `K` and `V` are what it says.
+        let client = match self.struct_sig(s).map(|d| d.type_params.clone()) {
+            Some(ps) if !targs.is_empty() => {
+                let sub = |t: &Type| t.subst(&|v| ps.iter().position(|p| p == v).and_then(|i| targs.get(i).cloned())).map_err(|m| CompileError::new(m, span));
+                Sig {
+                    type_params: Vec::new(),
+                    params: client.params.iter().map(sub).collect::<Result<_>>()?,
+                    ret: sub(&client.ret)?,
+                    overloads: client.overloads.iter().map(|(ts, r)| Ok((ts.iter().map(sub).collect::<Result<_>>()?, sub(r)?))).collect::<Result<_>>()?,
+                    ..client
+                }
+            }
+            _ => client,
         };
         let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;
         e.kind = ExprKind::ServerCall(Box::new(recv), s.to_string(), f, args, timeout);
@@ -7904,8 +7971,8 @@ impl FnCtx<'_> {
             }
         }
         if let Type::Server(state) = &rt {
-            let Type::Struct(s, _) = &**state else { unreachable!() };
-            return self.server_call(e, recv, s, f, args, scopes);
+            let Type::Struct(s, xs) = &**state else { unreachable!() };
+            return self.server_call(e, recv, s, xs, f, args, scopes);
         }
         if f == "with" && matches!(rt, Type::Fn(..)) {
             return self.with_call(e, recv, &rt, args, scopes);
@@ -9732,10 +9799,13 @@ impl FnCtx<'_> {
             if sig.type_params.is_empty() {
                 return Err(CompileError::new(format!("`{name}` is not generic: it takes no type arguments `<...>`"), span));
             }
-            if types.len() != sig.type_params.len() {
+            let own = sig.type_params.len() - sig.header_params.len();
+            if types.len() != sig.type_params.len() && (own == 0 || types.len() != own) {
+                let mine: Vec<&str> = sig.type_params.iter().filter(|p| !sig.header_params.contains(p)).map(|p| p.as_str()).collect();
+                let part = if own == 0 || mine.len() == sig.type_params.len() { String::new() } else { format!(", its own (`<{}>`)", mine.join(", ")) };
                 return Err(CompileError::new(
                     format!(
-                        "`{name}` takes {} type argument(s), `<{}>`, and {} were given: give all of them or none",
+                        "`{name}` takes {} type argument(s), `<{}>`, and {} were given: give all of them{part} or none",
                         sig.type_params.len(),
                         sig.type_params.join(", "),
                         types.len()
@@ -9743,6 +9813,30 @@ impl FnCtx<'_> {
                     span,
                 ));
             }
+        }
+        // Typed clauses in a generic struct: what its type parameters are,
+        // from the arguments, then the definition they fit.
+        if !sig.overloads.is_empty() && !sig.type_params.is_empty() {
+            let mut found: Found = HashMap::new();
+            for (arg, pt) in args.iter().zip(&sig.params) {
+                let at = self.expr(&mut arg.clone(), scopes)?;
+                collect_vars(pt, &at, &sig.type_params, &mut found);
+            }
+            let given: HashMap<String, Type> = match explicit {
+                Some(types) => sig.type_params.iter().cloned().zip(types).collect(),
+                None => sig.type_params.iter().filter_map(|v| Some((v.clone(), found.get(v).and_then(infer_given).unwrap_or(Type::Void)))).collect(),
+            };
+            let sub = |t: &Type| t.subst(&|v| given.get(v).cloned()).map_err(|m| CompileError::new(m, span));
+            let plain = Sig {
+                type_params: Vec::new(),
+                header_params: Vec::new(),
+                overloads: sig.overloads.iter().map(|(ts, r)| Ok((ts.iter().map(sub).collect::<Result<_>>()?, sub(r)?))).collect::<Result<_>>()?,
+                // (Each definition's, which may not form a union here.)
+                params: sig.params.iter().map(|t| crate::ast::lenient(|| sub(t))).collect::<Result<_>>()?,
+                ret: crate::ast::lenient(|| sub(&sig.ret))?,
+                ..sig.clone()
+            };
+            return self.call(name, &plain, args, scopes, span);
         }
         if !sig.type_params.is_empty() {
             let ret = self.generic_call(name, sig, args, scopes, span, explicit)?;
@@ -10000,6 +10094,12 @@ impl FnCtx<'_> {
         })
     }
 
+    /// `Cache.start(...)` of a server with type parameters, which the expected
+    /// type may tell.
+    fn is_generic_start(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::RemoteCall(m, f, _) if (f == "start" || f == "start_detached") && self.is_server(m) && self.struct_sig(m).is_some_and(|s| !s.type_params.is_empty()))
+    }
+
     /// `expr`, with the expected type passed to a lambda (its parameter
     /// types may then be left out).
     fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
@@ -10014,7 +10114,7 @@ impl FnCtx<'_> {
             // A named function as a value takes its type parameters from
             // the expected type.
             ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::Field(..) | ExprKind::MethodCall(..) | ExprKind::RemoteCall(..)
-                if !matches!(e.kind, ExprKind::MethodCall(..) | ExprKind::RemoteCall(..)) || self.is_with(e, scopes) =>
+                if !matches!(e.kind, ExprKind::MethodCall(..) | ExprKind::RemoteCall(..)) || self.is_with(e, scopes) || self.is_generic_start(e) =>
             {
                 *self.want.borrow_mut() = expected.cloned();
                 let t = self.expr(e, scopes);
@@ -10855,6 +10955,20 @@ impl FnCtx<'_> {
     /// stands for (numbers mix to float, distinct types form a union).
     fn generic_call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
         // Type arguments given by hand: they decide, the arguments must fit.
+        // Only the function's own, `page.map<string>(f)`: its struct's come from
+        // the arguments.
+        let whole = sig;
+        let mut given: HashMap<String, Type> = HashMap::new();
+        let rest_of;
+        let (sig, explicit) = match explicit {
+            Some(types) if types.len() < sig.type_params.len() => {
+                given = sig.type_params.iter().filter(|p| !sig.header_params.contains(p)).cloned().zip(types).collect();
+                let sub = |t: &Type| t.subst(&|n| given.get(n).cloned()).map_err(|m| CompileError::new(m, span));
+                rest_of = Sig { type_params: sig.header_params.clone(), params: sig.params.iter().map(sub).collect::<Result<_>>()?, ret: sub(&sig.ret)?, ..sig.clone() };
+                (&rest_of, None)
+            }
+            explicit => (sig, explicit),
+        };
         if let Some(types) = explicit {
             let bound: HashMap<String, Type> = sig.type_params.iter().cloned().zip(types).collect();
             let subst = |t: &Type| t.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span));
@@ -10955,7 +11069,8 @@ impl FnCtx<'_> {
                 span,
             ));
         }
-        let hidden = self.constrain(name, sig, &bound, span)?;
+        bound.extend(given);
+        let hidden = self.constrain(name, whole, &bound, span)?;
         args.extend(hidden);
         Ok(ret)
     }
@@ -11961,6 +12076,16 @@ fn atom_lits(t: &Type, out: &mut Vec<String>) {
 /// (`#timer`) gives.
 fn tagged_ref(tag: &str) -> Type {
     Type::Native("ref".into(), vec![Type::AtomLit(tag.into())])
+}
+
+/// Whether the elements of a list or map in `t` are unknown (`[]`).
+fn empty_part(t: &Type) -> bool {
+    match t {
+        Type::List(e) => **e == Type::Void || empty_part(e),
+        Type::Map(k, v) => **k == Type::Void || **v == Type::Void || empty_part(k) || empty_part(v),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(empty_part),
+        _ => false,
+    }
 }
 
 /// Whether the unknown type `?` (from a type parameter no argument

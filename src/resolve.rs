@@ -520,7 +520,11 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<
                         let names: Vec<String> = fields.iter().map(|x| format!("`{}`", x.name)).collect();
                         return Err(CompileError::new(format!("server `{}` has no field `{k}` (it has: {})", c.ty, names.join(", ")), c.span));
                     };
-                    p.ty = field.ty.clone();
+                    let given = match &g.ret {
+                        Type::Named(_, ts) | Type::Struct(_, ts) => ts.clone(),
+                        _ => Vec::new(),
+                    };
+                    p.ty = field.ty.subst(&|v| server.type_params.iter().position(|q| q == v).and_then(|i| given.get(i).cloned())).unwrap_or(field.ty.clone());
                 }
             }
             continue;
@@ -528,6 +532,9 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Rc<
         let f = format!("child@{}", c.name);
         if let Some(pos) = module.functions.iter().position(|g| g.name == f) {
             let g = module.functions.remove(pos);
+            if let Some(Stmt::Return { value: Some(Expr { kind: ExprKind::TypeArgs(..), .. }), .. }) = g.body.first() {
+                return Err(CompileError::new(format!("supervisor `{}` takes no type arguments: `{}()`", c.ty, c.ty.rsplit('.').next().unwrap_or(&c.ty)), c.span));
+            }
             let given = match g.body.first() {
                 Some(Stmt::Return { value: Some(e), .. }) => match &e.kind {
                     ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => !args.is_empty(),
