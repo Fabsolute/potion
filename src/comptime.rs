@@ -95,6 +95,7 @@ pub fn run(mut modules: Vec<&mut Module>) -> Result<(), (usize, CompileError)> {
     }
     for (i, m) in modules.iter_mut().enumerate() {
         m.functions.retain(|f| f.name != TABLE);
+        reader.fresh.set(0);
         for f in m.functions.iter_mut().filter(|f| reads_stmts(&f.body)) {
             reader.stmts(&mut f.body, Env::new()).map_err(|e| (i, e))?;
         }

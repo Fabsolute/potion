@@ -53,6 +53,18 @@ pub fn is_block(name: &str) -> bool {
     name == TEST_MODULE || name.strip_suffix(MODULE).is_some_and(|ns| ns.is_empty() || ns.ends_with('.'))
 }
 
+/// Whether `m` gives or takes provided values (before they are known).
+pub fn used(m: &Module) -> bool {
+    let mut m = m.clone();
+    let mut any = m.provide.marked.is_some() || !m.provide.entries.is_empty() || m.supervisor.iter().flat_map(|s| &s.children).any(|c| c.provided);
+    fill_types(&mut m);
+    defaults(&mut m, &mut |_, _, _, _| any = true);
+    for f in &mut m.functions {
+        each_expr(&mut f.body, &mut |e| any |= matches!(e.kind, ExprKind::Provide(..)));
+    }
+    any
+}
+
 /// Whether `e` takes a value of a block: a default, once it is known.
 pub fn is_call(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::RemoteCall(m, f, _) if is_block(m) && f.starts_with(CALLED))

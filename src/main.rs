@@ -388,7 +388,13 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(p) => p.rust_setup().map_err(|e| format!("error: {e}"))?,
         None => potion::RustSetup::default(),
     };
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", all_lib: cmd == "repl", ..Default::default() };
+    // Checks and code of unchanged modules, where the code goes to `out_dir`.
+    let cache = kept.erlang().filter(|_| matches!(cmd, "build" | "run" | "start" | "test" | "release")).map(|erlang| potion::cache::Setup {
+        file: out_dir.join(potion::cache::FILE),
+        mode: potion::cache::Mode::Last,
+        also: erlang.to_string(),
+    });
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", all_lib: cmd == "repl", cache, ..Default::default() };
     // Hex packages: fetched (if needed) and compiled first: Potion packages
     // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {

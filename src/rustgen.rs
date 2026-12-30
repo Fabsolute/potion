@@ -475,7 +475,7 @@ pub fn rust_nif_name(c: &ExternCall) -> String {
 
 /// An `extern rust` shim in the generated `lib.rs`: lines `first..=last`
 /// (from 1) call `path` and belong to the declaration `decl`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shim {
     pub first: usize,
     pub last: usize,

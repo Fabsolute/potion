@@ -11,6 +11,7 @@ front end (`src/main.rs`).
 | File | Job |
 |---|---|
 | `kept.rs` | what a build keeps for the next one (`_build/.built`): unchanged modules, valid regexes |
+| `cache.rs` | the checks and the generated code of unchanged modules, kept for the next build (`_build/.modules`): a module is found again when all that it reaches is the same |
 | `lexer.rs` | source text to tokens |
 | `parser.rs` | recursive-descent parser; the grammar is in the file's header comment |
 | `ast.rs` | the syntax tree |
