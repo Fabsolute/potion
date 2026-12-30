@@ -27,6 +27,7 @@ front end (`src/main.rs`).
 | `rustjson.rs` | `Json.decode` and `Json.encode` in pure functions |
 | `project.rs` | `potion.toml` |
 | `deps.rs` | Hex packages through a hidden Mix project |
+| `disk.rs` | where paths lead and what files declare, asked once while a program is compiled |
 | `foreign.rs` | a project's `.erl` and `.ex` files, bridges, cleaning stale output |
 | `error.rs` | errors and warnings with source positions |
 

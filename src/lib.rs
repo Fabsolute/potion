@@ -9,6 +9,7 @@ pub mod comptime;
 pub mod config;
 pub mod consts;
 pub mod deps;
+pub mod disk;
 pub mod doc;
 pub mod dotenv;
 pub mod error;
@@ -355,12 +356,12 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
     }
     // (An editor's file that is not saved yet.)
     for (path, _) in &options.texts {
-        if project.contains(path) && !files.iter().any(|f| externs_same_path(f, path)) {
+        if project.contains(path) && !files.iter().any(|f| disk::same(f, path)) {
             files.push(path.clone());
         }
     }
     for path in files {
-        if let Some((_, text)) = options.texts.iter().find(|(p, _)| externs_same_path(p, &path)) {
+        if let Some((_, text)) = options.texts.iter().find(|(p, _)| disk::same(p, &path)) {
             sources.push((path, text.clone()));
             continue;
         }
@@ -832,6 +833,7 @@ fn compile_units(
     project: Option<&project::Project>,
     packages: &[project::Project],
 ) -> Result<Vec<CompileOutput>, FileError> {
+    let _asked_once = disk::keep();
     // Not those of a program compiled before.
     ast::forget_type_names();
     // The lib's recursive types are defined before the program's: a program
@@ -896,7 +898,7 @@ fn compile_units(
                 let group: Vec<(PathBuf, String)> = partial::group_on_disk(path)
                     .into_iter()
                     .filter(|p| options.tests != Tests::Leave || !partial::is_test_file(p))
-                    .map(|p| match files.iter().find(|(f, _)| externs_same_path(f, &p)) {
+                    .map(|p| match files.iter().find(|(f, _)| disk::same(f, &p)) {
                         Some((f, s)) => (f.clone(), s.clone()),
                         None => {
                             let s = std::fs::read_to_string(&p).unwrap_or_default();
@@ -905,7 +907,7 @@ fn compile_units(
                     })
                     .collect();
                 // A given file that is not on disk (yet): itself.
-                let group = if group.iter().any(|(p, _)| externs_same_path(p, path)) { group } else { vec![(path.clone(), files.iter().find(|(f, _)| f == path).map(|(_, s)| s.clone()).unwrap_or_default())] };
+                let group = if group.iter().any(|(p, _)| disk::same(p, path)) { group } else { vec![(path.clone(), files.iter().find(|(f, _)| f == path).map(|(_, s)| s.clone()).unwrap_or_default())] };
                 units.extend(parse_group(group)?);
             }
         }
@@ -1006,7 +1008,7 @@ fn compile_units(
                     continue;
                 }
                 if let Some(path) = find_declared(&units[i].path, &units[i].module, &c, search) {
-                    let known = |u: &Unit| externs_same_path(&u.path, &path) || u.parts.iter().any(|(p, _)| externs_same_path(p, &path));
+                    let known = |u: &Unit| disk::same(&u.path, &path) || u.parts.iter().any(|(p, _)| disk::same(p, &path));
                     if units.iter().any(known) {
                         continue;
                     }
@@ -1304,7 +1306,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         .map(|(k, s)| {
             let mut s = s.clone();
             let declared = |path: &Path, block: &str, function: &str, params: usize| {
-                let in_file = |u: &&Unit| externs_same_path(&u.path, path) || u.parts.iter().any(|(p, _)| externs_same_path(p, path));
+                let in_file = |u: &&Unit| disk::same(&u.path, path) || u.parts.iter().any(|(p, _)| disk::same(p, path));
                 units.iter().filter(|u| !u.lib && u.package == k).filter(in_file).find_map(|u| extern_types(&u.module, block, function, params))
             };
             resolve_shared_types(&mut s, &declared, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(false, k, n)).cloned());
@@ -2034,17 +2036,7 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
 pub fn find_module(from_file: &Path, name: &str, search: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}.potion");
     let here = from_file.parent().map(|d| d.to_path_buf());
-    here.into_iter().chain(search.iter().cloned()).map(|d| d.join(&file)).find(|p| exact_file(p))
-}
-
-/// `path` is a file whose name has exactly this spelling.
-fn exact_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == name))
+    here.into_iter().chain(search.iter().cloned()).map(|d| d.join(&file)).find(|p| disk::exact_file(p))
 }
 
 /// Checks a file of `lib/` (`Core.potion` may declare `native type`s and
@@ -2115,7 +2107,7 @@ pub fn check_file_with(
 /// it knows of types stays as it is.)
 fn compile_around<T: Send>(path: &Path, source: &str, open: &[(PathBuf, String)], search: &[PathBuf], options: Options, take: fn() -> T) -> Result<T, FileError> {
     let mut texts = open.to_vec();
-    texts.retain(|(p, _)| !externs_same_path(p, path));
+    texts.retain(|(p, _)| !disk::same(p, path));
     texts.push((path.to_path_buf(), source.to_string()));
     let compile = move || -> Result<T, FileError> {
         let options = Options { texts, ..options };
@@ -2177,6 +2169,7 @@ pub fn check_file_open(
     search: &[PathBuf],
     index: &externs::ExternIndex,
 ) -> Result<ast::Module, CompileError> {
+    let _asked_once = disk::keep();
     // The lib's recursive types are defined before the program's.
     builtin::modules();
     let _reading = {
@@ -2189,9 +2182,9 @@ pub fn check_file_open(
     let group: Vec<(PathBuf, String)> = {
         let mut g: Vec<(PathBuf, String)> = partial::group_on_disk(path)
             .into_iter()
-            .filter(|p| !externs_same_path(p, path))
+            .filter(|p| !disk::same(p, path))
             .map(|p| {
-                let s = match open.iter().find(|(o, _)| externs_same_path(o, &p)) {
+                let s = match open.iter().find(|(o, _)| disk::same(o, &p)) {
                     Some((_, text)) => text.clone(),
                     None => std::fs::read_to_string(&p).unwrap_or_default(),
                 };
@@ -2200,7 +2193,7 @@ pub fn check_file_open(
             .collect();
         // An open part not saved yet.
         for (o, text) in open {
-            if partial::same_group(o, path) && !externs_same_path(o, path) && !g.iter().any(|(p, _)| externs_same_path(p, o)) {
+            if partial::same_group(o, path) && !disk::same(o, path) && !g.iter().any(|(p, _)| disk::same(p, o)) {
                 g.push((o.clone(), text.clone()));
             }
         }
@@ -2402,7 +2395,7 @@ fn find_open_returns(main: &mut Ready, path: &Path, source: &str, search: &[Path
         }
         read.push(name.clone());
         let decls;
-        let (source, file) = if externs_same_path(&at, path) {
+        let (source, file) = if disk::same(&at, path) {
             (source.to_string(), file)
         } else {
             decls = partial::read_group(&at, builtin::prelude()).unwrap_or_default();
@@ -2492,7 +2485,7 @@ fn ready_declaration(
     let mut elsewhere: std::collections::HashMap<String, (ast::ExternStruct, PathBuf)> = index
         .structs
         .iter()
-        .filter(|(_, p)| !externs_same_path(p, path) && !module.parts.iter().any(|q| externs_same_path(p, q)))
+        .filter(|(_, p)| !disk::same(p, path) && !module.parts.iter().any(|q| disk::same(p, q)))
         .map(|(s, p)| (s.name.clone(), (s.clone(), p.clone())))
         .collect();
     for (st, part) in module.externs.iter().filter_map(|e| e.structure.as_ref().map(|s| (s, e.span.file))) {
@@ -2520,7 +2513,7 @@ fn ready_declaration(
         let home = |p: &Path| project::Project::find(p).and_then(|r| r.ok()).map(|r| (r.root.clone(), r.in_test_dir(p)));
         let block = parser::is_block(&module.name).then(|| home(path));
         let apart = |p: &Path| block.as_ref().is_some_and(|mine| *mine != home(p));
-        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !apart(p) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
+        if let Some(other) = files.iter().find(|p| !disk::same(p, path) && !apart(p) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
             let message = if module.name == provide::MODULE {
                 format!("a project has one `provide` block, and {} has one too", other.display())
             } else {
@@ -2666,7 +2659,7 @@ fn ready_declaration(
     resolve::qualified_types(&mut module, &load)?;
     let mut typed = shared.clone();
     let declared = |p: &Path, block: &str, function: &str, params: usize| {
-        let own = externs_same_path(p, path) || module.parts.iter().any(|q| externs_same_path(p, q));
+        let own = disk::same(p, path) || module.parts.iter().any(|q| disk::same(p, q));
         own.then(|| extern_types(&module, block, function, params)).flatten()
     };
     resolve_shared_types(&mut typed, &declared, &load);
@@ -2756,10 +2749,6 @@ fn with_skipped_note(mut error: CompileError, index: &externs::ExternIndex) -> C
     error
 }
 
-fn externs_same_path(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
-}
-
 /// The file declares `extern module name` (checked on the parsed text again,
 /// since `resolve` borrows the module mutably).
 fn module_has_extern(source: &str, name: &str) -> bool {
@@ -2777,7 +2766,7 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
     let mut dirs: Vec<PathBuf> = here.iter().cloned().collect();
     if let (Some(here), Some(ns)) = (&here, &from.namespace) {
         let segments: Vec<&str> = ns.split('.').collect();
-        let abs = here.canonicalize().unwrap_or_else(|_| here.clone());
+        let abs = disk::real(here).map_or_else(|| here.clone(), |d| d.to_path_buf());
         let tail: Vec<String> = abs.iter().rev().take(segments.len()).map(|s| s.to_string_lossy().to_string()).collect();
         if tail.iter().rev().map(String::as_str).eq(segments.iter().copied()) {
             let mut root = abs.clone();
@@ -2800,11 +2789,7 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
     for dir in dirs {
         for file in &files {
             let p = dir.join(file);
-            if !exact_file(&p) {
-                continue;
-            }
-            let declared = std::fs::read_to_string(&p).ok().and_then(|s| lexer::lex(&s).and_then(parser::parse).ok());
-            if declared.is_some_and(|m| m.name == full || m.structs.iter().any(|s| s.name == full)) {
+            if disk::declared(&p).is_some_and(|names| names.iter().any(|n| n == full)) {
                 return Some(p);
             }
         }

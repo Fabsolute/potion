@@ -171,7 +171,7 @@ fn alone(source: &Path, module: &str, name: &str) -> Option<Result<Expr>> {
     let values = a.values.get_or_insert_with(|| (a.read)());
     let result = match values {
         Ok(values) => values.get(&(module.to_string(), name.to_string())).cloned().ok_or_else(|| CompileError::new(format!("the value of `{name}` is not known"), Default::default())),
-        Err(why) if crate::externs_same_path(&why.path, source) => Err(why.error.clone()),
+        Err(why) if crate::disk::same(&why.path, source) => Err(why.error.clone()),
         Err(why) => Err(CompileError::new(
             format!("the value of `{name}` is not known: {} (in {}:{})", why.error.message, why.path.display(), why.error.span.line),
             Default::default(),

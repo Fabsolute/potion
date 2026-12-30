@@ -1885,6 +1885,9 @@ pub fn iface_send(ret: &Type) -> &'static str {
 /// The runtime of interface calls (`module "Potion.iface@"` in
 /// lib/Core.potion).
 pub const IFACE_MODULE: &str = "Potion.iface@";
+/// What running streams have open (`module "Potion.stream@"` in
+/// lib/Core.potion).
+pub const STREAM_MODULE: &str = "Potion.stream@";
 /// The runtime of lib `Task` (src/runtime/task.erl).
 pub const TASK_MODULE: &str = "Potion.task@";
 pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
@@ -2649,6 +2652,12 @@ fn local(l: usize, f: &str, args: &[String]) -> String {
 
 fn remote(l: usize, m: &str, f: &str, args: &[String]) -> String {
     format!("{{call,{l},{{remote,{l},{{atom,{l},{}}},{{atom,{l},{}}}}},[{}]}}", atom(m), atom(f), args.join(","))
+}
+
+/// `try <run> after 'Potion.stream@':close(Mark) end`: a run of a stream,
+/// which closes what the stream opened since `Mark`.
+fn closing(l: usize, run: &str, mark: String) -> String {
+    format!("{{'try',{l},[{run}],[],[],[{}]}}", remote(l, STREAM_MODULE, "close", &[mark]))
 }
 
 fn op1(l: usize, op: &str, a: String) -> String {
@@ -4174,6 +4183,11 @@ impl FnGen {
     /// 'f$loop1'(done, A) -> A.
     /// ```
     ///
+    /// What a stream opened (`Stream.resource`) is closed when its loop ends,
+    /// however it does: the call of the loop is
+    /// `try 'f$loop1'(S(), A) after 'Potion.stream@':close(Mark) end`, after
+    /// `Mark = 'Potion.stream@':mark()`.
+    ///
     /// When the body has a `return`, or a `break` of an outer loop:
     ///
     /// ```erlang
@@ -4228,7 +4242,14 @@ impl FnGen {
             lo
         } else {
             let from = self.expr(&source.from, &source_env);
-            if stream { format!("{{call,{l},{from},[]}}") } else { from }
+            if stream {
+                // The loop runs in a `try`: the stream before it.
+                let v = var(l, &self.fresh_tmp());
+                out.push(format!("{{match,{l},{v},{from}}}"));
+                format!("{{call,{l},{v},[]}}")
+            } else {
+                from
+            }
         };
 
         // The function's clauses. All have the same names for the variables.
@@ -4356,7 +4377,12 @@ impl FnGen {
         let mut args = vec![first];
         args.extend(carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let keep = vec![true; carried.len()];
-        let call = self.loop_call(l, &me, &clauses.join(","), &args, &keep, created);
+        let mut call = self.loop_call(l, &me, &clauses.join(","), &args, &keep, created);
+        if stream {
+            let mark = var(l, &self.fresh_tmp());
+            out.push(format!("{{match,{l},{mark},{}}}", remote(l, STREAM_MODULE, "mark", &[])));
+            call = closing(l, &call, mark);
+        }
         out.extend(self.after_loop(l, me.id, call, &carried, &keep, rest, env, conts));
         out
     }
@@ -4427,7 +4453,8 @@ impl FnGen {
     }
 
     /// The elements of the stream `code` gives, in a list:
-    /// `(fun L(F, Acc) -> case F() of done -> lists:reverse(Acc); {X, N} -> L(N, [X | Acc]) end end)(S, [])`.
+    /// `(fun L(F, Acc) -> case F() of done -> lists:reverse(Acc); {X, N} -> L(N, [X | Acc]) end end)(S, [])`,
+    /// which closes what the stream opened, as a `for` does.
     fn stream_list(&mut self, l: usize, code: String) -> String {
         let name = self.fresh_tmp();
         let (f, acc, x, n) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
@@ -4437,7 +4464,9 @@ impl FnGen {
             remote(l, "lists", "reverse", std::slice::from_ref(&acc))
         );
         let fun = format!("{{named_fun,{l},{},[{{clause,{l},[{f},{acc}],[],[{body}]}}]}}", atom(&name));
-        format!("{{call,{l},{fun},[{code},{{nil,{l}}}]}}")
+        let (s, mark) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+        let run = closing(l, &format!("{{call,{l},{fun},[{s},{{nil,{l}}}]}}"), mark.clone());
+        format!("{{block,{l},[{{match,{l},{s},{code}}},{{match,{l},{mark},{}}},{run}]}}", remote(l, STREAM_MODULE, "mark", &[]))
     }
 
     /// A `for` statement with several sources: one `for` inside another. The
