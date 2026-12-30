@@ -7164,11 +7164,36 @@ module Main {
         ("server S(n: int) { export receive(state: S, m: int): S { return state; } }", "`receive` takes the messages sent to the server: it is not exported"),
         ("server S(n: int) { export call init(state: S): int { return 1; } }", "`init` is a function the server runs itself"),
         ("struct U(n: int); module M { export function f(u: server<U>) { } }", "`server<U>`: `U` is not a server"),
-        ("module M { function f() { let s = self(); } }", "`self()` is a `pid<T>`"),
     ] {
         let err = compile_error(&[("S.potion", src)], &potion::Options::default());
         assert!(err.contains(want), "{src}: {err}");
     }
+}
+
+/// `self()` in a function without `receives`: a `pid<void>`, with a warning
+/// unless its type is written.
+#[test]
+fn self_without_receives() {
+    let check = |src: &str| -> Vec<String> {
+        let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &out_dir("self_without_receives"));
+        outs.iter().flat_map(|o| &o.warnings).map(|w| w.message.clone()).collect()
+    };
+    let module = |f: &str| format!("module M {{ export function look(p: pid<void>) {{}} export function worker(boss: pid<int>) {{ send(boss, 1); }} {f} }}");
+    let one = check(&module("export function a() { look(self()); }"));
+    assert!(matches!(one.as_slice(), [w] if w.starts_with("`self()` is a `pid<void>` here") && w.contains("after the return type of `a`")), "{one:?}");
+    for quiet in [
+        "export function a() { const me: pid<void> = self(); look(me); }",
+        "export function a() receives int { spawn worker(self()); }",
+        "export function a() { spawn { const me = self(); look(me); }; }",
+    ] {
+        assert_eq!(check(&module(quiet)), Vec::<String>::new(), "{quiet}");
+    }
+    // In a server: its handlers know what it takes, an exported function
+    // runs in the caller.
+    let server = check("server S(n: int) { function look(p: pid<void>) {} export cast go(state: S): S { look(self()); return state; } export function out() { look(self()); } }");
+    assert!(matches!(server.as_slice(), [w] if !w.contains("receives")), "{server:?}");
+    let err = compile_error(&[("M.potion", &module("export function a() { spawn worker(self()); }"))], &potion::Options::default());
+    assert!(err.contains("found `pid<void>` (`self()` is one in a function without `receives`: write `receives T` after the return type of `a`)"), "{err}");
 }
 
 #[test]
@@ -16121,7 +16146,7 @@ fn file_and_path() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     let root = format!("lists:all(fun(X) -> X end, 'Potion.C':all(<<\"{}\">>))", dir2.join("root").display());
     assert_erlang(&dir2, &[&root, "lists:all(fun(X) -> X end, 'Potion.C':paths())"]);
-    // `Folder` and `Process.self`, also in a lambda.
+    // `Folder`, and `self()` without `receives`.
     let folders = r#"module D {
         export function all(): list<bool> {
             const Ok(one) = Folder.temporary() else {
@@ -16136,11 +16161,11 @@ fn file_and_path() {
             const read = File.read_bytes(p);
             const file = Folder.delete(p);
             const inner = File.make_dir(Path.join(one, "x/y"));
-            const me = () -> Process.self();
+            const me: pid<void> = self();
             return [one != two, File.list(two) == Ok([]), first == Ok(), second == Ok(), read == Ok(bytes[1, 0xff]),
                 file == Error(#not_directory), inner == Ok(), Folder.delete(one) == Ok(), !File.exists(one),
                 Folder.delete(one) == Error(#not_found), Folder.delete(two) == Ok(),
-                Process.pid(Process.self()) == Ok(me())];
+                Process.pid(me) != #none];
         }
         export function made(): string -> Folder.temporary() ?? "";
     }"#;

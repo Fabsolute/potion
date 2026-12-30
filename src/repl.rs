@@ -510,7 +510,16 @@ impl Session {
                 crate::compile_sources_with(sources, &self.search, &self.options(prompt, Vec::new(), keep_ast))
             }
         };
-        result.map_err(|e| self.error(files, e))
+        let outputs = result.map_err(|e| self.error(files, e))?;
+        // Each input runs in a process of its own, so its `self()` is of no
+        // use to the next one.
+        for o in outputs.iter().filter(|o| files.iter().any(|g| g.path == o.path)) {
+            if let Some(w) = o.warnings.iter().find(|w| w.message.starts_with("`self()` is a `pid<void>` here") && w.message.contains("after the return type of `run`")) {
+                let error = crate::CompileError::new(w.message.clone(), w.span);
+                return Err(self.error(files, FileError { error, path: o.path.clone(), source: o.source.clone() }));
+            }
+        }
+        Ok(outputs)
     }
 
     /// An error, in the text the person wrote when it is there.

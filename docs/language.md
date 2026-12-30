@@ -1979,8 +1979,12 @@ module Ping {
 ```
 
 - `receives T` after the return type says which messages the function's
-  process takes. `receive` and `self()` are allowed only in such functions;
-  `self()` is a `pid<T>`. `T` must be a concrete type (not a type parameter).
+  process takes. `receive` is allowed only in such functions, and `self()`
+  is a `pid<T>` there. `T` must be a concrete type (not a type parameter).
+- In a function without `receives`, `self()` is a `pid<void>`: a process that
+  can be watched and compared, but nothing can be sent to it. The compiler
+  warns, since a `receives` may have been forgotten; a type says that it is
+  meant: `const me: pid<void> = self();`.
 - `spawn f(args)` evaluates the arguments, starts `f` in a new process and
   gives its `pid<T>`. `f` is a Potion function of this module or an exported
   one of another (`spawn Shop.worker(3)`), not an extern function. A
@@ -5132,7 +5136,7 @@ module LibTour {
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
-| `Process` | `self()`: `pid<unknown>`, the process that runs this, in any function; `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
+| `Process` | `pid(server)`: `Option<pid<unknown>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info` |
 | `URI` | `encode(text)`, `decode(text)`: `Option<string>` (`%20`), `encode_query(pairs)`, `decode_query(query)`: `Option<list<(string, string)>>` (`q=tea&page=2`) |
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |

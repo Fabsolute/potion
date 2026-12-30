@@ -2230,22 +2230,35 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         };
         // The body shares the parameters' scope: `let n` cannot redeclare one.
         LETS.with(|l| l.borrow_mut().clear());
+        SELVES.with(|l| l.borrow_mut().clear());
         DB_READS.with(|r| r.borrow_mut().clear());
         let returns = ctx.stmts(&mut f.body, &mut scopes).map_err(|e| match copied.iter().find(|(n, _, _)| *n == f.name) {
             // A default body copied in.
             Some((n, iface, span)) => default_body_error(&module.name, &module.fields, iface, n, &e, *span),
             None => e,
         });
+        let selves = SELVES.with(|l| std::mem::take(&mut *l.borrow_mut()));
         // A test is told by its name.
-        let returns = returns.map_err(|mut e| {
-            if let Some(t) = tests.blocks.iter().find(|t| t.function == f.name) {
-                e.message = e
-                    .message
+        let test = tests.blocks.iter().find(|t| t.function == f.name);
+        let by_test = |message: String| match test {
+            Some(t) => message
                     .replace(&format!("after the return type of `{}`", f.name), &format!("after the test's name: `test \"{}\" receives T {{ ... }}`", t.name))
-                    .replace(&format!("`{}`", f.name), &format!("test \"{}\"", t.name));
+                    .replace(&format!("`{}`", f.name), &format!("test \"{}\"", t.name)),
+            None => message,
+        };
+        let returns = returns.map_err(|mut e| {
+            if !selves.is_empty() && e.message.ends_with("found `pid<void>`") {
+                e.message += &format!(" (`self()` is one in a function without `receives`: write `receives T` after the return type of `{}`)", f.name);
             }
+            e.message = by_test(e.message);
             e
         })?;
+        // (A server's exported function runs in the caller, and has no `receives`.)
+        let takes = if server_self.is_some() { String::new() } else { format!("write `receives T` after the return type of `{}` for the messages it takes, or, ", f.name) };
+        for span in selves {
+            let message = format!("`self()` is a `pid<void>` here, which nothing can be sent to: {takes}to use the process only, write `const me: pid<void> = self();`");
+            lints.push(Warning::new(by_test(message), span));
+        }
         let lets = LETS.with(|l| std::mem::take(&mut *l.borrow_mut()));
         let reads = DB_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
         if !f.name.starts_with(EXTERN_BODY_PREFIX) {
@@ -4954,7 +4967,12 @@ impl FnCtx<'_> {
             Stmt::Let { name, ty, value, constant, span } => {
                 let let_span = *span;
                 let keys = scopes.known_keys(value);
+                let own_pid = matches!(&value.kind, ExprKind::Call(f, args) if f == "self" && args.is_empty());
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
+                // `const me: pid<void> = self();` says that it is meant.
+                if own_pid && *ty == Some(Type::Pid(Box::new(Type::Void))) {
+                    SELVES.with(|l| l.borrow_mut().retain(|s| *s != value.span));
+                }
                 if vt == Type::Void || *ty == Some(Type::Void) {
                     return Err(CompileError::new(
                         format!("`{name}` cannot hold a `void` value"),
@@ -5785,12 +5803,10 @@ impl FnCtx<'_> {
                     if !args.is_empty() {
                         return Err(CompileError::new("`self()` takes no arguments", span));
                     }
-                    let Some(t) = self.receives.clone().or_else(|| self.server_self.clone()).or_else(|| self.spawned.then_some(Type::Void)) else {
-                        return Err(CompileError::new(
-                            format!("`self()` is a `pid<T>` of the messages the process takes: write `receives T` after the return type of `{}`", self.name),
-                            span,
-                        ));
-                    };
+                    let t = self.receives.clone().or_else(|| self.server_self.clone()).unwrap_or(Type::Void);
+                    if t == Type::Void && self.server_self.is_none() && !self.spawned {
+                        note_self(span);
+                    }
                     e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
                     Type::Pid(Box::new(t))
                 } else if name == "monitor" {
@@ -11574,7 +11590,21 @@ fn note_let(ids: Vec<u32>, names: Vec<String>, span: Span) {
     LETS.with(|l| l.borrow_mut().push((ids, names, span)));
 }
 
+/// A `self()` in a function without `receives`, to warn about. (An
+/// expression can be checked more than once.)
+fn note_self(span: Span) {
+    SELVES.with(|l| {
+        let mut l = l.borrow_mut();
+        if !l.contains(&span) {
+            l.push(span);
+        }
+    });
+}
+
 thread_local! {
+    /// The `self()`s of the function being checked that are a `pid<void>`
+    /// without the program saying so.
+    static SELVES: std::cell::RefCell<Vec<Span>> = Default::default();
     /// The `let`s of the function being checked: their bindings' ids, names
     /// and where they are.
     static LETS: std::cell::RefCell<Vec<(Vec<u32>, Vec<String>, Span)>> = Default::default();
