@@ -525,6 +525,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
             let ms: Vec<String> = ms.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},union,[{}]}}", ms.join(","))
         }
+        Type::Var(n) if crate::ast::keyed(n).is_some() => format!("{{type,{l},term,[]}}"),
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),

@@ -10448,7 +10448,7 @@ module T {
             "'Potion.Tasks':patient() =:= {none, 300}",
             "'Potion.Tasks':divided(4) =:= {ok, 25} andalso 'Potion.Tasks':divided(0) =:= {error, {error, <<\"badarith\">>}}",
             "'Potion.Tasks':prices([<<\"a\">>, <<\"bb\">>, <<\"ccc\">>]) =:= {[100, 200, 300], [100, 200, 300]}",
-            "'Potion.Tasks':stopped() =:= {ok, {error, {exit, <<\"noproc\">>}}}",
+            "'Potion.Tasks':stopped() =:= {true, {error, {exit, <<\"noproc\">>}}}",
             "begin R2 = 'Potion.T':failing(self()), timer:sleep(300), {R2, [receive X2 -> X2 after 0 -> none end || _ <- [1, 2, 3]]} end =:= {{error, {error, <<\"three\">>}}, [1, 2, none]}",
             "begin {Us3, V3} = timer:tc(fun() -> 'Potion.T':limited() end), {V3, Us3 >= 110000, Us3 < 230000} end =:= {[60, 60, 60, 60], true, true}",
             "'Potion.T':bad_limit() =:= {error, {error, <<\"badarg\">>}}",
@@ -10472,7 +10472,7 @@ module T {
         ("extern module m { function g(s: task<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `task` in an `extern` declaration yet"),
         ("module U { export pure function f(a: task<int>): int64 { return 1; } }", "`task<int>` can never be used in a pure function"),
         ("module U { export function f(): string { return Json.encode(Task.start(() -> 1)); } }", "has no JSON form"),
-        ("module U { export function f(): string { const t = Task.start(() -> {}); return Task.await_within(t, 1); } }", "found `Option<void>`"),
+        ("module U { export function f(): string { const t = Task.start(() -> {}); return Task.await_within(t, 1); } }", "`Task.await_within` gives `Option<T>`, and `T` is `void` here: there is no value to give"),
         ("extern module \"Potion.task@\" as R { function start(): int; }\nmodule U { export function f(): int { return 1; } }", "an extern module is named by its name, not a string"),
     ];
     for (src, expected) in cases {
@@ -18236,10 +18236,10 @@ fn keyword_lists() {
         ("    export function a(): Opts { return [#inet, ...[port: true]]; }", "found `(#port, bool)`"),
         ("    export function a(o: Opts): int { return match (o) { [port: int] -> 1, _ -> 0 }; }", "in a list pattern `x: int` is a keyword entry: to check the type of an element write `(x: int)`"),
         ("    export function a(): list<int> { return []; }\n    type Bad = [];", "a keyword list type names its entries"),
-        ("    export function a(o: Opts): int { return Keyword.get(o, #prot) |> Option.unwrap_or(1); }", "a `list<(#port, int) | (#startup_log, bool) | #inet>` has no key `#prot`: it has `#port`, `#startup_log`"),
-        ("    export function a(o: Opts): bool { return Keyword.has(o, #x); }", "holds neither `#x` nor `(#x, ...)`: it has `#port`, `#startup_log`, `#inet`"),
-        ("    export function a(o: Opts): int { const k = #port; return Keyword.get(o, k) |> Option.unwrap_or(1); }", "the key of `Keyword.get` is written as an atom"),
-        ("    export function a(o: Opts): bool { return Keyword.get(o, #inet) == #none; }", "`#inet` is there as an atom: `Keyword.has(options, #inet)` tells if it is"),
+        ("    export function a(o: Opts): int { return Keyword.get(o, #prot) |> Option.unwrap_or(1); }", "a `(#port, int) | (#startup_log, bool) | #inet` has no key `#prot`: it has `#port`, `#startup_log`"),
+        ("    export function a(o: Opts): bool { return Keyword.get(o, \"port\") == #none; }", "`Keyword.get` needs `K` to be an atom, and here it is `string`"),
+        ("    export function a(xs: list<int>): bool { return Keyword.get(xs, #a) == #none; }", "an `int` has no key `#a`: it has no keys"),
+        ("    export function a(o: Opts): bool { return Keyword.get(o, #inet) == #none; }", "(`#inet` is there as an atom, without a value)"),
         ("    export function a(o: Opts): string { return Keyword.get(o, #port) |> Option.unwrap_or(\"x\"); }", "mismatch"),
     ] {
         let e = compile_error(&[("K.potion", &module(body))], &options);
@@ -18282,6 +18282,67 @@ fn keyword_lists() {
         let e = compile_error(&[("K.potion", &module(body))], &options);
         assert!(e.contains("int | string"), "{body}: {e}");
     }
+}
+
+/// `E[K]`, the type beside key `K` in an `E`, and the constraint `K: atom`.
+#[test]
+fn types_by_key() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let options = potion::Options::default();
+    let dir = out_dir("types-by-key");
+    let probe = r#"
+module T {
+    export type Opts = [port: int, name: string, "x": string, #inet];
+
+    inline function first<E, K: atom>(xs: list<E>, key: K): Option<E[K]> -> Keyword.get(xs, key);
+    // `E` is not known, the key is.
+    export function has_port<E>(xs: list<E>): bool -> Keyword.get(xs, #port) != #none;
+    export function second<E, K: atom>(pair: E, key: K, other: E[K]): E[K] {
+        return match (pair) { (==key, v) -> v, _ -> other };
+    }
+    // `E` is known, the key is not.
+    export function text<K: atom>(o: Opts, key: K): (string, Option<int | string>) -> ("${key}", Keyword.get(o, key));
+    export function later(o: Opts, key: atom): Option<int | string> -> Keyword.get(o, key);
+    export function named(o: Opts): (Option<string>, Option<int>) {
+        const k = #port;
+        return (first(o, #name), Keyword.get(o, k));
+    }
+    export function pair(p: (#a, int) | (#b, string)): (int, string) -> (second(p, #a, 2), second(p, #b, "none"));
+    export function has(o: Opts): (bool, bool, bool) -> (Keyword.has(o, #inet), Keyword.has(o, #port), Keyword.has(o, #x));
+}
+"#;
+    build_files(&[("KeyTypes.potion", &read_example("KeyTypes.potion")), ("T.potion", probe)], &options, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.KeyTypes':demo() =:= {4000, <<\"tea\">>, 80, [1, 3]}",
+            "'Potion.T':named([inet, {port, 1}, {name, <<\"n\">>}, {port, 2}]) =:= {{ok, <<\"n\">>}, {ok, 1}}",
+            "'Potion.T':has_port([{port, 1}]) andalso not 'Potion.T':has_port([{name, <<>>}, inet])",
+            "'Potion.T':text([{port, 1}], port) =:= {<<\"port\">>, {ok, 1}}",
+            "'Potion.T':later([{name, <<\"n\">>}], name) =:= {ok, <<\"n\">>}",
+            "'Potion.T':pair({a, 1}) =:= {1, <<\"none\">>} andalso 'Potion.T':pair({b, <<\"x\">>}) =:= {2, <<\"x\">>}",
+            "'Potion.T':has([inet, {port, 1}]) =:= {true, true, false}",
+        ],
+    );
+    for (body, error) in [
+        ("export function a<E, K>(o: list<E>, key: K): list<E[K]> { return []; }", "the key in `E[K]` is an atom: a function says so with `<E, K: atom>`"),
+        ("export function a<E>(o: list<E>, key: atom): list<E[K]> { return []; }", "both type parameters of a function (`<E, K: atom>`), and `K` is none"),
+        ("type X<E, K> = E[K];", "both type parameters of a function"),
+        ("export function a<K: atom & json>(k: K): K { return k; }", "`atom` stands alone in a constraint"),
+        ("export function a<E, K: atom>(o: list<E>, key: K): list<E[K]> { return [(k, v) in o -> v]; }", "can never match"),
+        ("export function a<E, K: atom>(o: list<E>, key: K, z: atom): list<E[K]> { return [(==z, v) in o -> v]; }", "can never match"),
+        ("function f<E, K: atom>(o: list<E>, key: K, v: E[K]): int { return 1; }\n    export function a(o: [port: int]): int { return f(o, #port, \"x\"); }", "expected `int`, found `string`"),
+        ("function f<K: atom>(k: K): K { return k; }\n    export function a(): int { return f(1); }", "`f` needs `K` to be an atom, and here it is `int`"),
+        ("export function a(): Option<int> { return Keyword.get([(#a, 1), (#a, [1])], #a); }", "found `Option<int | list<int>>`"),
+    ] {
+        let e = compile_error(&[("B.potion", &format!("module B {{\n    {body}\n}}\n"))], &options);
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let e = compile_error(&[("S.potion", "struct S<E, K>(x: E[K]);\n")], &options);
+    assert!(e.contains("the key in `E[K]` is an atom"), "{e}");
 }
 
 #[test]

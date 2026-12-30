@@ -19,7 +19,7 @@
 %% The compiler embeds this module as abstract format (task.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.task@').
--export([start/1, await/1, await_within/2, await_within_void/2, stop/1, map/2, map_limit/3]).
+-export([start/1, await/1, await_within/2, done_within/2, stop/1, map/2, map_limit/3]).
 
 start(Work) ->
     Owner = erlang:self(),
@@ -84,11 +84,11 @@ await(Task) ->
 
 await_within(Task, Ms) -> ask(Task, Ms).
 
-%% `await_within` of a task<void>: `ok` or `none`.
-await_within_void(Task, Ms) ->
+%% Whether a task<void> is done in time.
+done_within(Task, Ms) ->
     case ask(Task, Ms) of
-        {ok, _} -> ok;
-        none -> none
+        {ok, _} -> true;
+        none -> false
     end.
 
 ask(Task, Ms) when is_integer(Ms), Ms < 0 -> ask(Task, 0);

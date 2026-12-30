@@ -886,6 +886,12 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         if tparams.iter().any(|p| p.strip_prefix("...") == Some(name)) {
             return Err(format!("`{name}` stands for any number of types: write `...{name}`, among the parameters of a function type"));
         }
+        if let Some((e, k)) = crate::ast::keyed(name) {
+            if let Some(p) = [e, k].into_iter().find(|n| !tparams.iter().any(|p| p == n)) {
+                return Err(format!("`{name}` is the type beside key `{k}` in an `{e}`, both type parameters of a function (`<{e}, {k}: atom>`), and `{p}` is none"));
+            }
+            return Ok(Type::Var(name.to_string()));
+        }
         if tparams.iter().any(|p| p == name) {
             if !args.is_empty() {
                 return Err(format!("type parameter `{name}` takes no type arguments"));
@@ -3811,11 +3817,14 @@ impl Parser {
                 if !self.allow_bounds {
                     return Err(CompileError::new("only a function's type parameters have constraints (`function f<T: number>(...)`)", span));
                 }
-                let mut bound = Bound { param: n, number: false, json: false, direct: Vec::new(), interfaces: Vec::new(), span };
+                let mut bound = Bound { param: n, number: false, atom: false, json: false, direct: Vec::new(), interfaces: Vec::new(), span };
                 loop {
                     if self.word("number") {
                         self.advance();
                         bound.number = true;
+                    } else if self.word("atom") {
+                        self.advance();
+                        bound.atom = true;
                     } else if self.word("json") {
                         if bound.json {
                             return Err(CompileError::new(format!("`json` is listed twice in the constraints of `{}`", bound.param), self.span()));
@@ -3832,6 +3841,9 @@ impl Parser {
                     if !self.eat(&Tok::Amp) {
                         break;
                     }
+                }
+                if bound.atom && (bound.number || bound.json || !bound.interfaces.is_empty()) {
+                    return Err(CompileError::new("`atom` stands alone in a constraint: an atom is no number and implements no interfaces", span));
                 }
                 if bound.number && bound.json {
                     return Err(CompileError::new(
@@ -4206,6 +4218,14 @@ impl Parser {
                         }
                     }
                     self.expect(Tok::Gt)?;
+                } else if *self.peek() == Tok::LBracket && self.tok_at(2) == Some(&Tok::RBracket) {
+                    // `E[K]`: what stands beside key `K` in an `E`.
+                    if let Some(Tok::Ident(k)) = self.tok_at(1).cloned() {
+                        self.advance();
+                        self.advance();
+                        self.advance();
+                        return Ok(Type::Named(format!("{name}[{k}]"), args));
+                    }
                 }
                 Ok(Type::Named(name, args))
             }

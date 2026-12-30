@@ -120,7 +120,7 @@ repository that they were last tested with.
 | [examples/PureText.potion](examples/PureText.potion) | Strings and bytes in pure functions: `String.split`, `Float.parse`, string patterns, `raise` with a computed text, building `bytes[...]`, `"${...}"` with the text kept when the BEAM copy goes on past 64 bits |
 | [examples/PureJson.potion](examples/PureJson.potion) | JSON in pure functions: `Json.decode<list<Order>>` with defaults, `Option` and `null`, error texts with the place, `Json.encode`, a recursive type, a number past 64 bits left to the BEAM copy |
 | [examples/Links.potion](examples/Links.potion) | links: `spawn_link`, a linked block, `link` and `unlink`; a crash ends both processes, a normal end neither |
-| [examples/Tasks.potion](examples/Tasks.potion) | tasks: `Task.start`, `await`, `await_within`, `stop`, `map`, `map_limit`; an error in the work is raised where it is awaited |
+| [examples/Tasks.potion](examples/Tasks.potion) | tasks: `Task.start`, `await`, `await_within`, `done_within`, `stop`, `map`, `map_limit`; an error in the work is raised where it is awaited |
 | [examples/Provide.potion](examples/Provide.potion) | values the program provides: a `provide { }` block, `= provided` fields and parameters, `once`, names, `scoped` with `provide { }` in a function, `provide struct` |
 | [examples/Streams.potion](examples/Streams.potion) | lazy streams: `Stream.iterate`, `unfold`, `range`, `zip`, `chunk`, `filter`, `take`, `reduce`, `first`; a `for` over a stream stops asking at `break` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
@@ -212,6 +212,7 @@ repository that they were last tested with.
 | [examples/upgrade](examples/upgrade) | `migrate 0.1 to 0.2 { upgrade ...; downgrade ... }`: how a running server's state becomes the new version's, and back (the blocks in a part of their own, `cart.migrate.potion`); `potion start --watch` loads each saved change into the running application, `bin/upgrade update` a new release |
 | [examples/geo_tools](examples/geo_tools) | a package (`[package]`, `namespace GeoTools;`) with `///` documentation; `potion doc` writes HTML pages with search, `potion package` its Hex package, `potion publish --dry-run` the tarball |
 | [examples/KeywordLists.potion](examples/KeywordLists.potion) | keyword lists: `[port: 4000, #inet]` values and `[port: int, #inet]` types, string and computed keys, spreads, `[port: p, ...rest]` patterns, passed to Erlang's `proplists` |
+| [examples/KeyTypes.potion](examples/KeyTypes.potion) | `E[K]`, the type a key has in a list's type, and `K: atom` |
 | [examples/repl/session.txt](examples/repl/session.txt) | inputs for the prompt, `potion repl`: values with their types, a declaration, a `let` declared again that reads the old value, `/type` |
 | [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern`, and provides another `Unit` than the package does; a file in `priv/`, read with `Application.priv` |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
