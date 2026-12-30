@@ -29,6 +29,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Command.potion", include_str!("../lib/Command.potion")),
     ("Command/Done.potion", include_str!("../lib/Command/Done.potion")),
     ("Command/Program.potion", include_str!("../lib/Command/Program.potion")),
+    ("Folder.potion", include_str!("../lib/Folder.potion")),
     ("Duration.potion", include_str!("../lib/Duration.potion")),
     ("Decimal.potion", include_str!("../lib/Decimal.potion")),
     ("Application.potion", include_str!("../lib/Application.potion")),

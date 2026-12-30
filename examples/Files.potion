@@ -43,6 +43,17 @@ module Files {
         };
     }
 
+    // Works in a folder of its own, which is gone afterwards.
+    export function put_together(parts: list<bytes>): Result<bytes, FileError> {
+        const folder = Folder.temporary()?;
+        defer Folder.delete(folder);
+        const path = Path.join(folder, "whole");
+        for (const part in parts) {
+            File.append_bytes(path, part)?;
+        }
+        return File.read_bytes(path);
+    }
+
     export function demo(): Result<(int, string, list<string>, string, bool), FileError> {
         const dir = Path.join("_build", "files demo");
         File.make_dir(dir)?;

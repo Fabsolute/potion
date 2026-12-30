@@ -1979,8 +1979,12 @@ module Ping {
 ```
 
 - `receives T` after the return type says which messages the function's
-  process takes. `receive` and `self()` are allowed only in such functions;
-  `self()` is a `pid<T>`. `T` must be a concrete type (not a type parameter).
+  process takes. `receive` is allowed only in such functions, and `self()`
+  is a `pid<T>` there. `T` must be a concrete type (not a type parameter).
+- In a function without `receives`, `self()` is a `pid<void>`: a process that
+  can be watched and compared, but nothing can be sent to it. The compiler
+  warns, since a `receives` may have been forgotten; a type says that it is
+  meant: `const me: pid<void> = self();`.
 - `spawn f(args)` evaluates the arguments, starts `f` in a new process and
   gives its `pid<T>`. `f` is a Potion function of this module or an exported
   one of another (`spawn Shop.worker(3)`), not an extern function. A
@@ -5126,7 +5130,8 @@ module LibTour {
 | `Decimal` | exact decimal numbers: `Decimal.of("19.90")`, `Decimal.of(20)`; `Decimal.parse(text)`: `Option<Decimal>`; `Decimal.sum(xs)`; `a.add(b)`, `a.subtract(b)`, `a.multiply(b)`, `a.divide(b, digits)`, `a.round(digits = 0)`, `a.negate()`, `a.compare(b)`, `a.to_string()`, `a.format(digits)` (see [decimal numbers](#decimal-numbers)) |
 | `Application` | `get<T>(app, key)`: `Option<T>`, a setting of an OTP application (see [settings](projects.md#settings-of-applications)); `priv(app, path)`, the path of a file in its `priv` folder (see [files](projects.md#files-that-go-with-the-program)) |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>`; `lines(path)`: `Result<stream<string>, FileError>`, `chunks(path, size)`: `Result<stream<bytes>, FileError>`, `write_lines(path, lines)`, `write_chunks(path, parts)`: `Result<void, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `append_bytes(path, data)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `Result<void, FileError>`; `exists(path)`, `is_directory(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>`; `lines(path)`: `Result<stream<string>, FileError>`, `chunks(path, size)`: `Result<stream<bytes>, FileError>`, `write_lines(path, lines)`, `write_chunks(path, parts)`: `Result<void, FileError>` (see [files](#files-and-paths)) |
+| `Folder` | `temporary()`: `Result<string, FileError>`, a new folder of the program's own; `delete(path)`: `Result<void, FileError>`, with everything in it (see [files](#files-and-paths)) |
 | `Command` | `run(program, args = [], input: "", dir: ".", env: {}, timeout: 60_000, max_output: 10_000_000)`: `Result<Command.Done, CommandError>`, another program, run to its end (see [other programs](#other-programs)) |
 | `Tcp` | `connect(host, port, timeout: 5000)`: `Result<Tcp.Socket, SocketError>`; `listen(port, host: "0.0.0.0")`: `Result<Tcp.Listener, SocketError>`; the server `Tcp.Server(listen, handle, max_connections: 10_000)`; `error_of(reason)`: `SocketError` (see [sockets](#sockets)) |
 | `Inet` | `parse(text)`: `Option<IpAddress>`, `to_string(address)`, `family(address)`: `#inet \| #inet6`; `port(handle)`: `Option<int>`, `set_options(handle, options)`: `Result<void, SocketError>` (see [sockets](#sockets)) |
@@ -5244,11 +5249,15 @@ module Notes {
   UTF-8), `#is_directory`, `#not_directory`, `#no_space`, or `(#other,
   reason)` with Erlang's reason (`"eloop"`).
 - `write` and `write_bytes` replace the whole file and make no missing
-  folders; `append` adds at the end and makes a missing file. `make_dir`
+  folders; `append` and `append_bytes` add at the end and make a missing file. `make_dir`
   makes the folders above too, and is `Ok()` when the folder is there
   already (`#exists` when a file is). `delete` deletes files only
-  (`#is_directory` for a folder); there is no recursive delete. `copy`
+  (`#is_directory` for a folder), `Folder.delete` a folder with everything
+  in it. `copy`
   replaces `to`; `rename` moves files and folders.
+- `Folder.temporary()` makes a new empty folder in `TMPDIR` or `/tmp` that
+  only the program's own user can open. It stays until it is deleted:
+  `defer Folder.delete(folder);`.
 - `exists` is true for files and folders, `is_directory` for folders. `list` gives the names in a
   folder (not their paths), sorted.
 - File names may have any letters and spaces: they are UTF-8 strings,
