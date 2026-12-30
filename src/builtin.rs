@@ -26,6 +26,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
     ("Bytes.potion", include_str!("../lib/Bytes.potion")),
+    ("Clock.potion", include_str!("../lib/Clock.potion")),
     ("Command.potion", include_str!("../lib/Command.potion")),
     ("Command/Done.potion", include_str!("../lib/Command/Done.potion")),
     ("Command/Program.potion", include_str!("../lib/Command/Program.potion")),

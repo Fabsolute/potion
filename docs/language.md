@@ -5145,6 +5145,7 @@ module LibTour {
 | `MIME` | `from_path(path)`: the type of a file by its name (`"image/png"`) |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
+| `Clock` | `now_ms()`: `int`, milliseconds on a clock that never goes back, to measure how long something takes (`Clock.now_ms() - start`) |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; `Json.decode_texts<T>(fields)`: a struct from texts by name, as a form sends them; the type `Json` (see [JSON](#json)) |
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |

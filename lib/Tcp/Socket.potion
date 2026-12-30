@@ -5,9 +5,6 @@ extern module gen_tcp {
     unchecked function recv(socket: unknown, size: int, timeout: int | #infinity): Result<bytes, atom>;
     unchecked function close(socket: unknown): void;
 }
-extern module erlang {
-    unchecked function monotonic_time(unit: #millisecond): int;
-}
 
 /// An open connection, from `Tcp.connect`, `Unix.connect` or a listener.
 /// Any process may write to it; one at a time reads. Reading waits until
@@ -45,7 +42,7 @@ struct Socket(handle: unknown) {
     export function read_line(s: Socket, timeout: int | #infinity = #infinity, max: int = 65_536): Result<string, SocketError> {
         const end = match (timeout) {
             #infinity -> #infinity,
-            ms: int -> erlang.monotonic_time(#millisecond) + ms,
+            ms: int -> Clock.now_ms() + ms,
         };
         Inet.set_options(s.handle, [packet: #line]);
         defer Inet.set_options(s.handle, [packet: #raw]);
@@ -56,7 +53,7 @@ struct Socket(handle: unknown) {
     function line(s: Socket, end: int | #infinity, max: int, before: bytes): Result<string, SocketError> {
         const left = match (end) {
             #infinity -> #infinity,
-            at: int -> Int.max(at - erlang.monotonic_time(#millisecond), 0),
+            at: int -> Int.max(at - Clock.now_ms(), 0),
         };
         const all = bytes[...before, ...take(s, 0, left)?];
         const size = Bytes.size(all);

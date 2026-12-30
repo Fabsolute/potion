@@ -1,0 +1,16 @@
+extern module erlang {
+    unchecked function monotonic_time(unit: #millisecond): int;
+}
+
+/// A clock to measure with. For the date and the time of day there is
+/// `DateTime`. Not for pure functions.
+module Clock {
+    /// Milliseconds on a clock that never goes back, also when the
+    /// computer's time is set anew. The number alone means nothing (it may be
+    /// negative); two of them tell how long something took:
+    ///
+    ///     const start = Clock.now_ms();
+    ///     work();
+    ///     const ms = Clock.now_ms() - start;
+    export function now_ms(): int -> erlang.monotonic_time(#millisecond);
+}

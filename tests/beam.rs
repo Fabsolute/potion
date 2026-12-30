@@ -5591,6 +5591,7 @@ module Nets {
         return Ok((Inet.to_string(a), Inet.family(a)));
     }
     export function options(s: Tcp.Socket, options: list<unknown>): Result<void, SocketError> -> Inet.set_options(s.handle, options);
+    export function slept(ms: int): int { const start = Clock.now_ms(); sleep(ms); return Clock.now_ms() - start; }
     export function udp_error(): Result<Udp.Packet, SocketError> -> Udp.open()?.receive(timeout: 20);
     export function udp_host(): Result<Udp.Socket, SocketError> -> Udp.open(host: "not an address");
 }
@@ -5669,6 +5670,7 @@ extern module erlang as Names { unchecked function register as keep(name: atom, 
             &t("read(F)", "{error, closed}"),
             &t(r#"line(F, 10, 10)"#, "{error, closed}"),
             &t(r#"write(F, <<"x">>)"#, "{error, closed}"),
+            "(fun(Ms) -> Ms >= 29 andalso Ms < 2000 end)('Potion.Nets':slept(30))",
             // Nobody there.
             &t(r#"connect_to(<<"127.0.0.1">>)"#, "{error, refused}"),
             &t(r#"connect_to(<<"no-such-host.invalid">>)"#, "{error, unknown_host}"),
