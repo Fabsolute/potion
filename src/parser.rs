@@ -81,7 +81,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 20] = [
+pub const NATIVE_TYPES: [(&str, usize); 16] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -95,10 +95,6 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("pid", 1),
     ("server", 1),
     (crate::ast::TAGGED, 2),
-    ("Topic", 2),
-    ("Sql", 0),
-    ("Html", 0),
-    ("regex", 0),
     ("unknown", 0),
     ("stream", 1),
     ("task", 1),
@@ -858,8 +854,8 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     header_params(module);
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
-        // (Core has `atom<T>` beside `atom`.)
-        if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native && (module.name != "Core" || d.params.is_empty()) {
+        // (Core has `atom<T>` beside `atom`, and `regex`.)
+        if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native && module.name != "Core" {
             return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
         }
         // Several of one name are told apart by their numbers of type
@@ -909,7 +905,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             }
             return Err(unknown_type(name));
         };
-        if d.native {
+        if d.native || (me != "Core" && crate::ast::later_tagged(name) && crate::builtin::prelude().iter().any(|p| p.name == name && p.ty == d.ty)) {
             // `Topic`, unless a struct of that name is found (another file
             // may declare one): `resolve::qualified_types` decides.
             return Ok(Type::Named(name.to_string(), args));
@@ -1035,26 +1031,6 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     check_params(&module.type_params, module.span)?;
     let mut fix_all = |t: &mut Type, span: Span, tparams: &[String]| fix(t, span, tparams);
     each_type(module, &mut fix_all)?;
-    // The module's own capitalised native types (`Topic` in Core): no
-    // struct can take their name there, so they are known at once.
-    let natives: Vec<(String, usize)> =
-        module.types.iter().filter(|d| d.native && d.name.starts_with(|c: char| c.is_ascii_uppercase())).map(|d| (d.name.clone(), d.params.len())).collect();
-    if !natives.is_empty() {
-        let own = |t: &mut Type, span: Span| -> Result<()> {
-            *t = t
-                .resolve(&|n, a| match natives.iter().find(|(m, _)| m == n) {
-                    Some((_, k)) if *k != a.len() => Err(format!("`{n}` takes {k} type argument(s), found {}", a.len())),
-                    Some(_) => Ok(Type::Native(n.into(), a)),
-                    None => Ok(Type::Named(n.to_string(), a)),
-                })
-                .map_err(|m| CompileError::new(m, span))?;
-            Ok(())
-        };
-        each_type(module, &mut |t: &mut Type, span: Span, _: &[String]| own(t, span))?;
-        for d in module.types.iter_mut().filter(|d| !d.native) {
-            own(&mut d.ty, d.span)?;
-        }
-    }
     for s in module.structs.iter_mut() {
         resolve_types(s, prelude)?;
     }
@@ -4110,7 +4086,6 @@ impl Parser {
             "atom" if *self.peek() != Tok::Lt => Ok(Type::Atom),
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
-            "regex" => Ok(Type::Native("regex".into(), Vec::new())),
             "unknown" => Ok(Type::unknown()),
             "list" => {
                 if !self.eat(&Tok::Lt) {
@@ -6756,7 +6731,7 @@ mod tests {
     #[test]
     fn native_sigils() {
         let lib = |src: &str| parse_lib(lex(src).unwrap(), true).map_err(|e| e.message);
-        let m = lib("module Core {\n    /// Regexes.\n    export native sigil r: regex;\n    export native type regex;\n}").unwrap();
+        let m = lib("module Core {\n    /// Regexes.\n    export native sigil r: regex;\n    export type regex = tagged<#regex>;\n}").unwrap();
         assert_eq!((m.sigils[0].name.as_str(), m.sigils[0].ty.to_string(), m.sigils[0].export), ("r", "regex".to_string(), true));
         assert_eq!(m.doc(m.sigils[0].span).as_deref(), Some("Regexes."));
         // Only built-in sigils exist: declared in Core, nowhere else.

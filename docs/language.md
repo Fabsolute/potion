@@ -597,8 +597,10 @@ export type atom<T> = tagged<#atom, T>;
 export type ref<T> = tagged<#ref, T>;
 ```
 
-`Kind` is what the value is at run time: `#atom`, `#port` or `#ref`. The tag
-`T` is only known to the compiler. A program gives a handle of Erlang's its own
+`Kind` is what the value is at run time: `#atom`, `#port` or `#ref`. (`regex`,
+`Sql`, `Html` and `Topic<K, M>` are made the same way, with kinds of their own:
+`export type regex = tagged<#regex>;`.) The tag `T` is only known to the
+compiler. A program gives a handle of Erlang's its own
 type the same way:
 
 ```potion

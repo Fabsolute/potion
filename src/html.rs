@@ -59,7 +59,7 @@ impl Place {
 }
 
 pub fn html_type() -> Type {
-    Type::Native("Html".into(), Vec::new())
+    Type::untagged("html")
 }
 
 /// Elements without an end tag.

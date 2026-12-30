@@ -9721,6 +9721,26 @@ module V {
             "try 'Potion.V':wrong() of _ -> false catch error:_ -> true end",
         ],
     );
+    // The kinds of Potion's own values, checked in full without a tag.
+    let own = r#"extern module lists {
+    function last as pattern(xs: list<unknown>): regex;
+    function last as page(xs: list<unknown>): tagged<#html>;
+}
+module W {
+    export function regexes(): list<bool> -> [regex(r"a"), regex(html"<b>a</b>"), regex(#a), regex((1, 2))];
+    function regex(x: unknown): bool -> match (Unknown.to<regex>(x)) { Ok(_) -> true, Error(_) -> false };
+    export function back(): (bool, string) -> (Regex.matches("ab", lists.pattern([r"^a"])), Html.to_string(lists.page([html"<b>a</b>"])));
+    export function wrong(): regex -> lists.pattern([html"<b>a</b>"]);
+}"#;
+    build_files(&[("W.potion", own)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "[true, false, false, false] =:= 'Potion.W':regexes()",
+            "{true, <<\"<b>a</b>\">>} =:= 'Potion.W':back()",
+            "try 'Potion.W':wrong() of _ -> false catch error:_ -> true end",
+        ],
+    );
     let cases: &[(&str, &str)] = &[
         ("module U { type Cat = tagged<#port, #cat>; export function f(p: tagged<#port>): Cat -> p; }", "expected `Cat`, found `tagged<#port>`"),
         ("module U { type Cat = tagged<#port, #cat>; export function f(p: tagged<#port, #dog>): Cat -> p; }", "expected `Cat`, found `tagged<#port, #dog>`"),
@@ -9728,10 +9748,16 @@ module V {
         ("module U { export function f(r: ref<#a>): tagged<#port> -> r; }", "expected `tagged<#port>`, found `ref<#a>`"),
         ("module U { export function f(): Result<Tcp.Socket, string> -> Ok(Tcp.Socket(\"hello\")); }", "expected `tagged<#port, #tcp>`, found `string`"),
         ("module U { export function f(s: Udp.Socket): Tcp.Socket -> Tcp.Socket(s.handle); }", "expected `tagged<#port, #tcp>`, found `tagged<#port, #udp>`"),
-        ("module U { export function f(x: tagged<#string, #id>) {} }", "`tagged<...>` starts with what the value is at run time: `#atom`, `#port`, `#ref`, as in `tagged<#port, #tcp>`"),
+        ("module U { export function f(x: tagged<#string, #id>) {} }", "`tagged<...>` starts with what the value is at run time: `#atom`, `#html`, `#port`, `#ref`, `#regex`, `#sql`, `#topic`, as in `tagged<#port, #tcp>`"),
         ("module U { export function f(x: tagged<string, #id>) {} }", "`tagged<...>` starts with what the value is"),
         ("module U { export function f(x: tagged<#port, void>) {} }", "it cannot be `void`"),
         ("extern module erlang { function f(): tagged<#port, #a>; } module U {}", "at run time only \"is a port\" can be checked, not what made it"),
+        ("module U { export function f(): regex -> html\"a\"; }", "expected `regex`, found `Html`"),
+        ("module U { export function f(x: Topic<int>) {} }", "`Topic` takes 2 type argument(s)"),
+        ("module U { export function f(x: Topic<int, string>): int -> x; }", "expected `int`, found `Topic<int, string>`"),
+        ("module U { export function f(v: unknown): Result<Topic<int, int>, string> -> Unknown.to<Topic<int, int>>(v); }", "what a `Topic` is about cannot be checked"),
+        ("extern module erlang { function f(): Topic<int, int>; } module U {}", "`f` gives a `Topic<int, int>`: at run time only \"is an atom\" can be checked, not the topic's types"),
+        ("module U { export pure function f(x: regex): int -> 1; }", "cannot use `regex` in a pure function yet"),
         ("module U { export function f(x: ref<#a, #b>) {} }", "`ref` does not take 2 type arguments: there is `ref`, `ref<T>`"),
         ("module U { type atom<T> = (T, T); }", "`atom` is a built-in type and cannot be redefined"),
         ("module U { export function f() receives #t { let t = send_after(self(), #t, 10); demonitor(t); } }", "expected `ref<#monitor>`, found `ref<#timer>`"),

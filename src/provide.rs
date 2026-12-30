@@ -239,7 +239,7 @@ fn key(ty: &Type, name: Option<&str>) -> String {
 fn can_be_key(ty: &Type) -> bool {
     match ty {
         Type::Struct(..) | Type::Interface(..) | Type::Server(_) => true,
-        Type::Native(n, _) => n == "Topic",
+        t if t.is_kind("topic") => true,
         Type::List(t) => can_be_key(t),
         _ => false,
     }
