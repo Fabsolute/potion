@@ -42,7 +42,7 @@ const LATER: &str = "\u{0}later";
 pub fn has_pattern(t: &Type) -> bool {
     match t {
         Type::Pattern(..) => true,
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => has_pattern(e),
+        Type::List(e) | Type::Server(e) => has_pattern(e),
         Type::Map(k, v) => has_pattern(k) || has_pattern(v),
         Type::Fn(ps, r) => ps.iter().any(has_pattern) || has_pattern(r),
         Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) => {
@@ -1016,7 +1016,6 @@ fn map_patterns(t: &Type, f: &mut dyn FnMut(&str, Vec<Type>) -> Result<Type, Str
             f(n, args)?
         }
         Type::List(e) => Type::List(Box::new(map_patterns(e, f)?)),
-        Type::Pid(e) => Type::Pid(Box::new(map_patterns(e, f)?)),
         Type::Server(e) => Type::Server(Box::new(map_patterns(e, f)?)),
         Type::Fn(ps, r) => Type::Fn(all(ps, f)?, Box::new(map_patterns(r, f)?)),
         Type::Map(k, v) => Type::Map(Box::new(map_patterns(k, f)?), Box::new(map_patterns(v, f)?)),

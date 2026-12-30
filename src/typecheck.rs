@@ -973,7 +973,7 @@ fn start_result(t: &Type) -> bool {
     match t {
         Type::Union(ms) => {
             ms.len() == 2
-                && ms.iter().any(|m| tagged(m, "ok") && matches!(m, Type::Tuple(ts) if matches!(ts[1], Type::Pid(_))))
+                && ms.iter().any(|m| tagged(m, "ok") && matches!(m, Type::Tuple(ts) if ts[1].is_kind("pid")))
                 && ms.iter().any(|m| tagged(m, "error"))
         }
         _ => false,
@@ -1297,7 +1297,10 @@ fn converted(t: &Type) -> Option<Type> {
     let decl = core.types.iter().find(|d| d.native && d.name == name)?;
     let to = decl.converts_to.as_ref()?;
     let param = |n: &str| decl.params.iter().position(|p| p == n).map(|i| args[i].clone());
-    to.resolve(&|n, _| {
+    to.resolve(&|n, mut args| {
+        if n == "pid" && args.len() == 1 {
+            return Ok(Type::pid(args.remove(0)));
+        }
         if let Some(p) = n.strip_suffix(".receive") {
             return match param(p) {
                 Some(Type::Struct(s, xs)) => Ok(receive_of(&s, &xs)),
@@ -1971,10 +1974,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     Type::Var(_) => None,
                     other => Some(other.clone()),
                 },
-                Type::List(e) | Type::Pid(e) => find(e, ok),
+                Type::List(e) => find(e, ok),
                 Type::Map(k, v) => find(k, ok).or_else(|| find(v, ok)),
                 Type::Fn(ps, r) => ps.iter().find_map(|p| find(p, ok)).or_else(|| find(r, ok)),
-                Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| find(t, ok)),
+                Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Native(_, ts) => ts.iter().find_map(|t| find(t, ok)),
                 _ => None,
             }
         }
@@ -2424,7 +2427,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
             args.iter().for_each(|t| struct_names(t, out));
         }
         Type::Interface(_, args) => args.iter().for_each(|t| struct_names(t, out)),
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => struct_names(e, out),
+        Type::List(e) | Type::Server(e) => struct_names(e, out),
         Type::Map(k, v) => {
             struct_names(k, out);
             struct_names(v, out);
@@ -2433,7 +2436,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
             ps.iter().for_each(|t| struct_names(t, out));
             struct_names(r, out);
         }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| struct_names(t, out)),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Native(_, ts) => ts.iter().for_each(|t| struct_names(t, out)),
         _ => {}
     }
 }
@@ -2442,7 +2445,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
 fn named_in(t: &Type, out: &mut Vec<String>) {
     match t {
         Type::Named(n, _) => out.push(n.clone()),
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => named_in(e, out),
+        Type::List(e) | Type::Server(e) => named_in(e, out),
         Type::Map(k, v) => {
             named_in(k, out);
             named_in(v, out);
@@ -2451,7 +2454,7 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
             ps.iter().for_each(|t| named_in(t, out));
             named_in(r, out);
         }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
         _ => {}
     }
 }
@@ -3144,7 +3147,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                         *span,
                     ));
                 }
-                if matches!(&expr.ty, Some(Type::Native(n, _)) if n == "task") {
+                if expr.ty.as_ref().is_some_and(|t| t.is_kind("task")) {
                     out.push(Warning::new(
                         "the result of this task is never asked for: to run work without waiting for it, use `spawn { ... }`",
                         *span,
@@ -3715,14 +3718,19 @@ fn widens_through(t: &Type, p: &str, free: bool, known: &HashMap<String, Vec<boo
         Type::List(e) => widens_through(e, p, free, known),
         Type::Map(k, v) => widens_through(k, p, free, known) && widens_through(v, p, free, known),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(|t| widens_through(t, p, free, known)),
-        Type::Native(n, ts) if n == "stream" || n == "task" => ts.iter().all(|t| widens_through(t, p, free, known)),
+        Type::Native(n, ts) if n == "stream" || gives(t) => ts.iter().all(|t| widens_through(t, p, free, known)),
         Type::Struct(s, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(s, i), known)),
         Type::Rec(r, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(&rec_key(r, args.len()), i), known)),
         Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).all(|t| widens_through(t, p, false, known)),
-        Type::Pid(t) | Type::Server(t) => widens_through(t, p, false, known),
+        Type::Server(t) => widens_through(t, p, false, known),
         Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) | Type::Pattern(_, ts) => ts.iter().all(|t| widens_through(t, p, false, known)),
         _ => true,
     }
+}
+
+/// Whether `t` only gives values of its type argument, a `task<T>`.
+fn gives(t: &Type) -> bool {
+    t.tagged_parts().is_some_and(|(k, _)| k.tag == crate::ast::Tag::Gives)
 }
 
 /// Whether type argument `i` of struct `s` may widen (see [`widening`]).
@@ -3989,7 +3997,7 @@ fn buildable(module: &Module) -> Result<()> {
 fn holds_recursive(t: &Type) -> bool {
     match t {
         Type::Rec(..) => true,
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => holds_recursive(e),
+        Type::List(e) | Type::Server(e) => holds_recursive(e),
         Type::Map(k, v) => holds_recursive(k) || holds_recursive(v),
         Type::Fn(ps, r) => ps.iter().any(holds_recursive) || holds_recursive(r),
         Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) => ts.iter().any(holds_recursive),
@@ -5097,7 +5105,7 @@ impl FnCtx<'_> {
                 let own_pid = matches!(&value.kind, ExprKind::Call(f, args) if f == "self" && args.is_empty());
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 // `const me: pid<void> = self();` says that it is meant.
-                if own_pid && *ty == Some(Type::Pid(Box::new(Type::Void))) {
+                if own_pid && *ty == Some(Type::pid(Type::Void)) {
                     SELVES.with(|l| l.borrow_mut().retain(|s| *s != value.span));
                 }
                 if vt == Type::Void || *ty == Some(Type::Void) {
@@ -5928,7 +5936,7 @@ impl FnCtx<'_> {
                         call.span,
                     ));
                 }
-                Type::Pid(Box::new(sig.receives.clone().unwrap_or(Type::Void)))
+                Type::pid(sig.receives.clone().unwrap_or(Type::Void))
             }
             // The built-in functions (`native function` in lib/Core.potion), unless
             // the module has its own function of that name.
@@ -5951,7 +5959,7 @@ impl FnCtx<'_> {
                         note_self(span);
                     }
                     e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
-                    Type::Pid(Box::new(t))
+                    Type::pid(t)
                 } else if name == "monitor" {
                     if args.len() != 2 {
                         return Err(CompileError::new("`monitor` takes a process and a key: `monitor(client, name)`", span));
@@ -5963,7 +5971,7 @@ impl FnCtx<'_> {
                     // the run time watches the process there now, or sends
                     // `#noproc` at once.
                     let pt = self.expr(&mut args[0], scopes)?;
-                    if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
+                    if !(pt.is_kind("pid") || matches!(pt, Type::Server(_))) {
                         return Err(CompileError::new(format!("`monitor` watches a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
                     }
                     if let Some(s) = extern_server_of(&pt) {
@@ -6018,7 +6026,7 @@ impl FnCtx<'_> {
                         return Err(CompileError::new(format!("`{name}` takes a process: `{name}(worker)`"), span));
                     }
                     let pt = self.expr(&mut args[0], scopes)?;
-                    if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
+                    if !(pt.is_kind("pid") || matches!(pt, Type::Server(_))) {
                         return Err(CompileError::new(format!("`{name}` takes a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
                     }
                     if let Some(s) = extern_server_of(&pt) {
@@ -6136,22 +6144,22 @@ impl FnCtx<'_> {
                     if let Some(to) = converted(&pt) {
                         pt = to;
                     }
-                    let Type::Pid(m) = &pt else {
+                    let Some(m) = pt.about("pid") else {
                         return Err(CompileError::new(format!("`{name}` needs a `pid<T>` or a server, found `{pt}`"), args[0].span));
                     };
-                    if **m == Type::Void && self.spawned && matches!(&args[0].kind, ExprKind::ExternCall(c) if c.module == "erlang" && c.function == "self") {
+                    if *m == Type::Void && self.spawned && matches!(&args[0].kind, ExprKind::ExternCall(c) if c.module == "erlang" && c.function == "self") {
                         return Err(CompileError::new(
                             "`self()` in a `spawn` block is the new process, which takes no messages: to send to the process that runs the `spawn`, take its pid before it, as in `const me = self();`",
                             args[0].span,
                         ));
                     }
-                    if **m == Type::Void {
+                    if *m == Type::Void {
                         return Err(CompileError::new(
                             "this process takes no messages (`pid<void>`: its function has no `receives`, or its server no `receive`)",
                             args[0].span,
                         ));
                     }
-                    let m = (**m).clone();
+                    let m = m.clone();
                     let mt = self.expr(&mut args[1], scopes)?;
                     coerce(&m, &mut args[1], &mt)
                         .map_err(|e| CompileError::new(format!("this process takes `{m}` messages: {}", e.message), e.span))?;
@@ -8007,7 +8015,7 @@ impl FnCtx<'_> {
                     }
                     None => pt,
                 };
-                let Type::Pid(takes) = &pt else {
+                let Some(takes) = pt.about("pid") else {
                     return Err(CompileError::new(format!("`{f}` takes a process, a `pid<T>` or a server; found `{pt}`"), args[1].span));
                 };
                 if f == "join" {
@@ -8027,7 +8035,7 @@ impl FnCtx<'_> {
                 coerce(m, &mut args[1], &mt).map_err(|err| CompileError::new(format!("the topic sends `{m}` messages: {}", err.message), err.span))?;
                 Type::Void
             }
-            _ => Type::list(Type::Pid(Box::new(m.clone()))),
+            _ => Type::list(Type::pid(m.clone())),
         };
         let args: Vec<Expr> = std::iter::once(recv).chain(args).collect();
         e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
@@ -9181,7 +9189,7 @@ impl FnCtx<'_> {
                 let mut matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).collect();
                 // `e: Euro` on a `Money`: picks the values of that struct.
                 for m in matched.iter_mut() {
-                    if let (Type::Interface(..), Type::Server(_) | Type::Pid(_)) = (&*m, &*want) {
+                    if matches!(m, Type::Interface(..)) && (matches!(want, Type::Server(_)) || want.is_kind("pid")) {
                         return Err(CompileError::new(format!("a `match` cannot tell servers apart: a `{m}` that is a server has no struct to look at"), *s));
                     }
                     if let (Type::Interface(i, iargs), Type::Struct(n, wargs)) = (&*m, &*want) {
@@ -10941,7 +10949,7 @@ impl FnCtx<'_> {
             explicit: Default::default(),
         };
         c.stmts(&mut lam.body, &mut inner)?;
-        let t = Type::Pid(Box::new(receives.clone().unwrap_or(Type::Void)));
+        let t = Type::pid(receives.clone().unwrap_or(Type::Void));
         e.ty = Some(t.clone());
         Ok(t)
     }
@@ -11599,17 +11607,17 @@ fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool)
         (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
         (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
-        // `Ch(p)` of `struct Ch<T>(p: pid<T>)`: the pid's message type.
-        (Type::Pid(pe), Type::Pid(ae)) | (Type::Server(pe), Type::Server(ae)) => collect_exact(pe, ae, vars, out),
+        (Type::Server(pe), Type::Server(ae)) => collect_exact(pe, ae, vars, out),
         // A `task<void>` is a real one: its `T` is `void`.
-        (Type::Native(pn, ps), Type::Native(an, az)) if pn == "task" && an == "task" && matches!(&ps[0], Type::Var(n) if vars.contains(n)) && az[0] == Type::Void => {
-            let Type::Var(n) = &ps[0] else { unreachable!() };
+        (p, a) if matches!(p.about("task"), Some(Type::Var(n)) if vars.contains(n)) && a.about("task") == Some(&Type::Void) => {
+            let Some(Type::Var(n)) = p.about("task") else { unreachable!() };
             out.entry(n.clone()).or_default().types.push(Type::Void);
         }
-        // A stream or a task only gives its values; `ref<T>` and others
-        // take exactly their type arguments.
+        // A stream or a task only gives its values; `pid<T>` (`Ch(p)` of
+        // `struct Ch<T>(p: pid<T>)`), `ref<T>` and others take exactly their
+        // type arguments.
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == an && ps.len() == az.len() => {
-            let given = pn == "stream" || pn == "task";
+            let given = pn == "stream" || gives(p);
             ps.iter().zip(az).for_each(|(p, a)| collect_at(p, a, vars, out, exact || !given));
         }
         (Type::Map(pk, pv), Type::Map(ak, av)) => {
@@ -11748,11 +11756,10 @@ fn untestable_results(module: &Module) -> Result<()> {
         for f in ext.functions.iter().filter(|f| !f.unchecked) {
             let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
             let why = match &r {
-                r if r.is_kind("topic") => "only \"is an atom\" can be checked, not the topic's types".to_string(),
-                r if r.tagged_parts().is_some() => {
-                    let what = r.tagged_parts().map_or("", |(k, _)| k.erlang);
-                    format!("only \"is {} {what}\" can be checked, not what made it", article(what))
-                }
+                r if r.tagged_parts().is_some() => r.tagged_parts().map_or(String::new(), |(k, _)| {
+                    let what = if k.erlang == "pid" { "process" } else { k.erlang };
+                    format!("only \"is {} {what}\" can be checked, not {}", article(what), k.about)
+                }),
                 Type::Struct(n, _) => format!("only \"is a `{n}`\" can be checked for that one, as it sits inside a `{n}` with other type arguments"),
                 _ => "only \"is a process\" can be checked, not the messages it takes".to_string(),
             };
@@ -11826,7 +11833,7 @@ fn untestable_where(t: &Type, path: &mut Vec<Type>) -> Option<(Type, Option<Type
         u if u.is_unknown() => None,
         // Without a tag there is only the kind, which can be checked.
         t if t.tagged_parts().is_some_and(|(_, tag)| tag.is_none()) => None,
-        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
+        Type::Native(..) | Type::Server(_) => Some((t.clone(), None)),
         Type::Struct(n, _) if crate::codegen::extern_struct(n).is_some() => {
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
             look(path, &|path| fields.iter().find_map(|f| untestable_where(&f.ty, path)))
@@ -13475,7 +13482,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         ))
     };
     match t {
-        Type::Pid(_) | Type::Server(_) => never(t),
+        Type::Server(_) => never(t),
         t if t.is_kind("sql") || t.is_kind("html") => Err(CompileError::new(format!("cannot use `{t}` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
         t if t.is_kind("atom") || t.is_kind("regex") => not_yet(t),
@@ -13714,7 +13721,7 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             format!("type mismatch: expected `{expected}`, found `{found}` (a `{found}` converts only to `{to}`)"),
             e.span,
         ))
-    } else if let (Some(s), Type::Pid(_)) = (extern_server_of(found), expected) {
+    } else if let Some(s) = extern_server_of(found).filter(|_| expected.is_kind("pid")) {
         let short = s.rsplit('.').next().unwrap_or(s);
         Err(CompileError::new(
             format!("type mismatch: expected `{expected}`, found `{found}`: an extern server's `server<{short}>` is the name of the library's process, and does not convert to a `pid`"),
@@ -13808,7 +13815,11 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
         // Message, parameter and result types must be the same (up to
         // recursive types of the same shape).
-        (Type::Pid(a), Type::Pid(b)) | (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
+        (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
+        (e, f) if e.about("pid").is_some() && f.about("pid").is_some() => {
+            let (a, b) = (e.about("pid").unwrap_or(e), f.about("pid").unwrap_or(f));
+            fits(a, b) && fits(b, a)
+        }
         // `Fn<..., Request, Reply>`: a function whose parameters before and
         // after the `...` take those types and whose result fits (any
         // result, `void` too, where `unknown` is expected). One with a
@@ -13834,7 +13845,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Map(..), Type::Map(bk, _)) if **bk == Type::Void => true,
         (Type::List(a), Type::List(b)) => fits(a, b),
         // A stream only gives its elements.
-        (Type::Native(a, xs), Type::Native(b, ys)) if a == b && (a == "stream" || a == "task") => fits(&xs[0], &ys[0]),
+        (Type::Native(a, xs), Type::Native(b, ys)) if a == b && a == "stream" => fits(&xs[0], &ys[0]),
+        (e, f) if e.about("task").is_some() && f.about("task").is_some() => fits(e.about("task").unwrap_or(e), f.about("task").unwrap_or(f)),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
         // A type argument used where values go in (a function's parameter)
@@ -13869,9 +13881,10 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
     let mut inner = |t: &Type| not_checkable(t, seen);
     match t {
         Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
-        Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
+        Type::Server(_) => Some("what a process takes cannot be checked".into()),
+        t if t.about("pid").is_some() => Some("what a process takes cannot be checked".into()),
         t if t.tagged_parts().is_some() => t.tagged_parts().and_then(|(k, tag)| tag.map(|_| format!("what {} `{}` is about cannot be checked", article(&k.shown()), k.shown()))),
-        Type::Native(n, _) if n == "task" || n == "stream" => Some(format!("what {} `{n}` is about cannot be checked", article(n))),
+        Type::Native(n, _) if n == "stream" => Some("what a `stream` is about cannot be checked".into()),
         Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is, or check a `{v}` itself in a function with `<{v}: json>`")),
         Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
         Type::List(e) => inner(e),
@@ -13898,11 +13911,11 @@ fn unchecked_whole(t: &Type) -> Option<String> {
         Type::Union(ms) => ms.iter().find_map(unchecked_whole),
         Type::List(e) if e.is_unknown() => None,
         Type::Map(k, v) if k.is_unknown() && v.is_unknown() => None,
-        Type::Pid(m) if **m == Type::Void => None,
+        t if t.about("pid") == Some(&Type::Void) => None,
         Type::Struct(n, args) if args.is_empty() && crate::codegen::extern_struct(n).is_none() => None,
         Type::Struct(..) => Some("its fields are not checked".into()),
         Type::List(_) | Type::Map(..) | Type::Tuple(_) | Type::Rec(..) => Some("what it holds is not checked".into()),
-        Type::Pid(_) => Some("the messages a process takes cannot be checked".into()),
+        t if t.is_kind("pid") => Some("the messages a process takes cannot be checked".into()),
         t if t.is_unknown() => Some("it is `unknown` already: bind a name".into()),
         _ => Some("its values cannot be told from others".into()),
     }
@@ -13961,7 +13974,7 @@ fn has_tag(t: &Type, tag: &str) -> bool {
     match t {
         Type::Tuple(ts) => matches!(ts.first(), Some(Type::AtomLit(a)) if a == tag) || ts.iter().any(|t| has_tag(t, tag)),
         Type::Union(ts) | Type::Struct(_, ts) | Type::Native(_, ts) => ts.iter().any(|t| has_tag(t, tag)),
-        Type::List(e) | Type::Pid(e) => has_tag(e, tag),
+        Type::List(e) => has_tag(e, tag),
         Type::Map(k, v) => has_tag(k, tag) || has_tag(v, tag),
         _ => false,
     }

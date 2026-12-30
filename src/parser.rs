@@ -81,7 +81,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 17] = [
+pub const NATIVE_TYPES: [(&str, usize); 15] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -92,13 +92,11 @@ pub const NATIVE_TYPES: [(&str, usize); 17] = [
     ("bytes", 0),
     ("list", 1),
     ("map", 2),
-    ("pid", 1),
     ("server", 1),
     (crate::ast::TAGGED, 2),
     (crate::ast::TAGGED, 1),
     ("unknown", 0),
     ("stream", 1),
-    ("task", 1),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -211,11 +209,11 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 pub fn held_lib_type(t: &Type) -> Option<&'static str> {
     match t {
         Type::Native(n, _) if n == "stream" => Some("stream"),
-        Type::Native(n, _) if n == "task" => Some("task"),
+        t if t.is_kind("task") => Some("task"),
         // It may be a stream.
         Type::Interface(n, _) | Type::Named(n, _) if n == ITERABLE || n == "Iterable" => Some("Iterable"),
         Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().find_map(held_lib_type),
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => held_lib_type(e),
+        Type::List(e) | Type::Server(e) => held_lib_type(e),
         Type::Map(k, v) => held_lib_type(k).or_else(|| held_lib_type(v)),
         Type::Fn(ps, r) => ps.iter().find_map(held_lib_type).or_else(|| held_lib_type(r)),
         _ => None,
@@ -540,7 +538,7 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
                 ts.iter().for_each(|t| names(t, out));
             }
             Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| names(t, out)),
-            Type::List(e) | Type::Pid(e) | Type::Server(e) => names(e, out),
+            Type::List(e) | Type::Server(e) => names(e, out),
             Type::Map(k, v) => {
                 names(k, out);
                 names(v, out);
@@ -855,7 +853,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     header_params(module);
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
-        // (Core has `atom<T>` beside `atom`, and `regex`.)
+        // (Core has `atom<T>` beside `atom`, and `pid<T>`, `task<T>`, `regex`.)
         if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native && module.name != "Core" {
             return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
         }
@@ -2513,7 +2511,6 @@ impl Parser {
                         "string" => Type::String,
                         "bytes" => Type::Bytes,
                         "list" => Type::list(var(0)),
-                        "pid" => Type::Pid(Box::new(var(0))),
                         "server" => Type::Server(Box::new(var(0))),
                         "map" => Type::map(var(0), var(1)),
                         other => Type::Native(other.into(), (0..params.len()).map(var).collect()),
@@ -4132,22 +4129,7 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::Native("stream".into(), vec![elem]))
             }
-            // `task<int>`, `task<void>`: `task` is a type only before `<`.
-            "task" if *self.peek() == Tok::Lt => {
-                self.advance();
-                let result = self.ty()?;
-                self.expect(Tok::Gt)?;
-                Ok(Type::Native("task".into(), vec![result]))
-            }
-            "pid" => {
-                if !self.eat(&Tok::Lt) {
-                    return Err(CompileError::new("`pid` needs the type of its messages: `pid<int>`", self.span()));
-                }
-                // `pid<void>`: a process that takes no messages.
-                let msg = self.ty()?;
-                self.expect(Tok::Gt)?;
-                Ok(Type::Pid(Box::new(msg)))
-            }
+            "pid" if *self.peek() != Tok::Lt => Err(CompileError::new("`pid` needs the type of its messages: `pid<int>`", self.span())),
             "map" => {
                 if !self.eat(&Tok::Lt) {
                     return Err(CompileError::new("`map` needs key and value types: `map<string, int>`", self.span()));

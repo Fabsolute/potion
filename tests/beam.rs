@@ -9705,6 +9705,8 @@ module V {
     function keep(r: ref): ref -> r;
     export function timer(): ref receives #t -> keep(send_after(self(), #t, 1000));
     export function wrong(): ref -> erlang.wrong(#nobody_here);
+    export function process(p: pid<int>, t: task<int64>): (tagged<#pid>, task<int>) -> (p, t);
+    export function whose(x: tagged<#pid> | atom): string -> match (x) { _: tagged<#pid> -> "process", _: atom -> "atom" };
     export function kind(x: ref | tagged<#port> | atom): string -> match (x) { _: ref -> "ref", _: tagged<#port> -> "port", _: atom -> "atom" };
     export function cat(): (string, bool, string) {
         const p = Program(erlang.open_port((#spawn, String.to_charlist("cat")), [#binary]));
@@ -9718,6 +9720,8 @@ module V {
             "'Potion.V':same()",
             "is_reference('Potion.V':timer())",
             "{<<\"port\">>, true, <<\"ref\">>} =:= 'Potion.V':cat()",
+            "{self(), self()} =:= 'Potion.V':process(self(), self())",
+            "{<<\"process\">>, <<\"atom\">>} =:= {'Potion.V':whose(self()), 'Potion.V':whose(a)}",
             "try 'Potion.V':wrong() of _ -> false catch error:_ -> true end",
         ],
     );
@@ -9748,10 +9752,21 @@ module W {
         ("module U { export function f(r: ref<#a>): tagged<#port> -> r; }", "expected `tagged<#port>`, found `ref<#a>`"),
         ("module U { export function f(): Result<Tcp.Socket, string> -> Ok(Tcp.Socket(\"hello\")); }", "expected `tagged<#port, #tcp>`, found `string`"),
         ("module U { export function f(s: Udp.Socket): Tcp.Socket -> Tcp.Socket(s.handle); }", "expected `tagged<#port, #tcp>`, found `tagged<#port, #udp>`"),
-        ("module U { export function f(x: tagged<#string, #id>) {} }", "`tagged<...>` starts with what the value is at run time: `#atom`, `#html`, `#port`, `#ref`, `#regex`, `#sql`, `#topic`, as in `tagged<#port, #tcp>`"),
+        ("module U { export function f(x: tagged<#string, #id>) {} }", "`tagged<...>` starts with what the value is at run time: `#atom`, `#html`, `#pid`, `#port`, `#ref`, `#regex`, `#sql`, `#task`, `#topic`, as in `tagged<#port, #tcp>`"),
         ("module U { export function f(x: tagged<string, #id>) {} }", "`tagged<...>` starts with what the value is"),
         ("module U { export function f(x: tagged<#port, void>) {} }", "it cannot be `void`"),
         ("extern module erlang { function f(): tagged<#port, #a>; } module U {}", "at run time only \"is a port\" can be checked, not what made it"),
+        // `pid<T>` and `task<T>` are tagged too.
+        ("extern module erlang { function f(): tagged<#pid, int>; } module U {}", "at run time only \"is a process\" can be checked, not the messages it takes"),
+        ("extern module erlang { function f(): task<int>; } module U {}", "cannot use a `task` in an `extern` declaration yet (`f`)"),
+        ("module U { export function f(p: tagged<#pid>) { send(p, 3); } }", "`send` needs a `pid<T>` or a server, found `tagged<#pid>`"),
+        ("module U { export function f(p: tagged<#pid>): pid<int> -> p; }", "expected `pid<int>`, found `tagged<#pid>`"),
+        ("module U { export function f(p: pid<int64>): pid<int> -> p; }", "expected `pid<int>`, found `pid<int64>`"),
+        ("module U { export function f(t: task<int>): task<int64> -> t; }", "expected `task<int64>`, found `task<int>`"),
+        ("module U { export function f(t: task<int>): pid<int> -> t; }", "expected `pid<int>`, found `task<int>`"),
+        ("module U { export function f(t: task<int> | tagged<#pid, int>) {} }", "`task<int>` and `pid<int>` cannot be told apart at run time"),
+        ("module U { type P = pid<int>; export function f(p: P): string -> p; }", "expected `string`, found `pid<int>`"),
+        ("module U { export function f(p: pid) {} }", "`pid` needs the type of its messages: `pid<int>`"),
         ("module U { export function f(): regex -> html\"a\"; }", "expected `regex`, found `Html`"),
         ("module U { export function f(x: Topic<int>) {} }", "`Topic` takes 2 type argument(s)"),
         ("module U { export function f(x: Topic<int, string>): int -> x; }", "expected `int`, found `Topic<int, string>`"),

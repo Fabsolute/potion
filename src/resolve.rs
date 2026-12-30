@@ -561,7 +561,7 @@ pub fn type_structs(module: &Module) -> Vec<String> {
                 }
                 args.iter().for_each(|a| walk(a, out));
             }
-            Type::List(e) | Type::Pid(e) | Type::Server(e) => walk(e, out),
+            Type::List(e) | Type::Server(e) => walk(e, out),
             Type::Map(k, v) => {
                 walk(k, out);
                 walk(v, out);
@@ -642,7 +642,7 @@ pub(crate) fn qualified_names(t: &Type, out: &mut Vec<String>) {
             args.iter().for_each(|a| qualified_names(a, out));
         }
         Type::Struct(_, args) | Type::Interface(_, args) | Type::Native(_, args) | Type::Rec(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => qualified_names(e, out),
+        Type::List(e) | Type::Server(e) => qualified_names(e, out),
         Type::Fn(ps, r) => {
             ps.iter().for_each(|t| qualified_names(t, out));
             qualified_names(r, out);

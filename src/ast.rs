@@ -37,8 +37,6 @@ pub enum Type {
     /// A type parameter of a generic function (`T` in `function first<T>`).
     /// Its values can be stored, passed, returned and compared with `==`.
     Var(String),
-    /// `pid<T>`: a process that takes messages of type `T`.
-    Pid(Box<Type>),
     /// `server<Cache>`: a running `server`, by the type of its state (a
     /// `Type::Struct`). On the BEAM a pid, or the name a supervisor
     /// registered it under (an atom).
@@ -138,8 +136,8 @@ impl std::fmt::Display for NativeName {
 pub const TAGGED: &str = "tagged";
 
 /// What a tagged value is at run time. What differs from one kind to another
-/// is here, but for what only one of them can do (`"${...}"` with an atom, a
-/// topic's `publish`).
+/// is here, but for what only one of them can do (`"${...}"` with an atom,
+/// `send` to a pid, a topic's `publish`).
 pub struct Kind {
     /// As it is written, `#ref`.
     pub name: &'static str,
@@ -150,19 +148,37 @@ pub struct Kind {
     pub erlang: &'static str,
     /// For a tuple of Potion's own: its first element and its size.
     pub record: Option<(&'static str, usize)>,
+    pub tag: Tag,
+    /// What a run-time check cannot see: "the messages it takes".
+    pub about: &'static str,
     /// See [`tag`].
     shape: u8,
 }
 
-pub const KINDS: [Kind; 7] = [
-    Kind { name: "atom", lib: Some("atom"), erlang: "atom", record: None, shape: 2 },
-    Kind { name: "html", lib: Some("Html"), erlang: "tuple", record: Some((crate::codegen::HTML_TAG, 3)), shape: 11 },
-    Kind { name: "port", lib: None, erlang: "port", record: None, shape: 12 },
-    Kind { name: "ref", lib: Some("ref"), erlang: "reference", record: None, shape: 11 },
-    Kind { name: "regex", lib: Some("regex"), erlang: "tuple", record: Some((crate::codegen::REGEX_TAG, 4)), shape: 11 },
-    Kind { name: "sql", lib: Some("Sql"), erlang: "tuple", record: Some((crate::codegen::SQL_TAG, 2)), shape: 11 },
+/// What a tag says, and so where a tagged type with another one goes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tag {
+    /// What made the value: only the same tag will do.
+    Mark,
+    /// The messages a process takes: what goes in, so a tag that converts
+    /// both ways (recursive types of one shape).
+    Takes,
+    /// What the value gives later: a `task<int64>` is a `task<int>`.
+    Gives,
+}
+
+pub const KINDS: [Kind; 9] = [
+    Kind { name: "atom", lib: Some("atom"), erlang: "atom", record: None, tag: Tag::Mark, about: "what made it", shape: 2 },
+    Kind { name: "html", lib: Some("Html"), erlang: "tuple", record: Some((crate::codegen::HTML_TAG, 3)), tag: Tag::Mark, about: "what made it", shape: 11 },
+    Kind { name: "pid", lib: Some("pid"), erlang: "pid", record: None, tag: Tag::Takes, about: "the messages it takes", shape: 9 },
+    Kind { name: "port", lib: None, erlang: "port", record: None, tag: Tag::Mark, about: "what made it", shape: 12 },
+    Kind { name: "ref", lib: Some("ref"), erlang: "reference", record: None, tag: Tag::Mark, about: "what made it", shape: 11 },
+    Kind { name: "regex", lib: Some("regex"), erlang: "tuple", record: Some((crate::codegen::REGEX_TAG, 4)), tag: Tag::Mark, about: "what made it", shape: 11 },
+    Kind { name: "sql", lib: Some("Sql"), erlang: "tuple", record: Some((crate::codegen::SQL_TAG, 2)), tag: Tag::Mark, about: "what made it", shape: 11 },
+    // The pid of the process that holds the result.
+    Kind { name: "task", lib: Some("task"), erlang: "pid", record: None, tag: Tag::Gives, about: "its result", shape: 9 },
     // The name it is registered under.
-    Kind { name: "topic", lib: Some("Topic"), erlang: "atom", record: None, shape: 2 },
+    Kind { name: "topic", lib: Some("Topic"), erlang: "atom", record: None, tag: Tag::Mark, about: "the topic's types", shape: 2 },
 ];
 
 impl Kind {
@@ -203,6 +219,16 @@ impl Type {
     /// `Sql`, `tagged<#sql>`.
     pub fn untagged(kind: &str) -> Type {
         Type::Native(TAGGED.into(), vec![Type::AtomLit(kind.into())])
+    }
+
+    /// `pid<T>`, `tagged<#pid, T>`: a process that takes `T`s.
+    pub fn pid(takes: Type) -> Type {
+        Type::Native(TAGGED.into(), vec![Type::AtomLit("pid".into()), takes])
+    }
+
+    /// `T` of a `tagged<#kind, T>`: of a `pid<T>`, a `task<T>`.
+    pub fn about(&self, kind: &str) -> Option<&Type> {
+        self.tagged_parts().filter(|(k, _)| k.name == kind).and_then(|(_, tag)| tag)
     }
 
     /// `K` and `M` of a `Topic<K, M>`, `tagged<#topic, (K, M)>`.
@@ -254,9 +280,9 @@ thread_local! {
 }
 
 /// Whether `t` is `atom<#table>`, `ref`, `ref<#timer>` or the like (not
-/// `atom<T>`).
+/// `atom<T>`, nor a `pid<int>`: that says more than a name for it).
 fn is_tagged(t: &Type) -> bool {
-    t.tagged_parts().is_some_and(|(_, tag)| !matches!(tag, Some(Type::Var(_))))
+    t.tagged_parts().is_some_and(|(k, tag)| k.tag == Tag::Mark && !matches!(tag, Some(Type::Var(_))))
 }
 
 /// Whether messages show `t` by the name of a `type`: a tagged type, a union,
@@ -334,7 +360,7 @@ fn tag_name(t: &Type) -> Option<String> {
                         found.map(|i| left.remove(i)).is_some()
                     })
             }
-            (Type::List(x), Type::List(y)) | (Type::Pid(x), Type::Pid(y)) | (Type::Server(x), Type::Server(y)) => fits(x, y, params, args),
+            (Type::List(x), Type::List(y)) | (Type::Server(x), Type::Server(y)) => fits(x, y, params, args),
             (Type::Map(k, v), Type::Map(l, w)) => fits(k, l, params, args) && fits(v, w, params, args),
             (Type::Fn(xs, r), Type::Fn(ys, s)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)) && fits(r, s, params, args),
             (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y, params, args)),
@@ -485,9 +511,6 @@ fn tag(t: &Type) -> u8 {
         Type::Map(..) | Type::Struct(..) | Type::Interface(..) => 6,
         Type::Union(_) | Type::Named(..) | Type::Pattern(..) => 7,
         Type::Var(_) => 8,
-        Type::Pid(_) => 9,
-        // A task is its holder process's pid.
-        Type::Native(n, _) if n == "task" => 9,
         // A stream is a fun at run time.
         Type::Fn(..) => 10,
         // (Only among a function type's parameters.)
@@ -516,7 +539,7 @@ impl Type {
     pub fn has_unknown(&self) -> bool {
         match self {
             t if t.is_unknown() => true,
-            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.has_unknown(),
+            Type::List(e) | Type::Server(e) => e.has_unknown(),
             Type::Map(k, v) => k.has_unknown() || v.has_unknown(),
             Type::Tuple(ts) | Type::Union(ts) | Type::Native(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().any(Type::has_unknown),
             Type::Fn(ps, r) => ps.iter().any(Type::has_unknown) || r.has_unknown(),
@@ -562,13 +585,14 @@ impl Type {
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
             // Any struct may implement an interface.
             // (A server may implement one too.)
-            (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_))
-            | (Type::Struct(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_), Type::Interface(..)) => false,
+            (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..) | Type::Server(_))
+            | (Type::Struct(..) | Type::Map(..) | Type::Server(_), Type::Interface(..)) => false,
+            (Type::Interface(..), t) | (t, Type::Interface(..)) if t.is_kind("pid") => false,
             // An `Iterable` may also be a list or a stream (a fun).
             (Type::Interface(i, _), Type::List(_) | Type::Fn(..)) | (Type::List(_) | Type::Fn(..), Type::Interface(i, _)) if i == ITERABLE => false,
             (Type::Interface(i, _), Type::Native(n, _)) | (Type::Native(n, _), Type::Interface(i, _)) if i == ITERABLE && n == "stream" => false,
             // A server may be a pid.
-            (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
+            (Type::Server(_), t) | (t, Type::Server(_)) if t.is_kind("pid") => false,
             // A server opened per key is `{via, Module, {Pool, Key, Node}}`, a
             // supervisor's child `{Name, Node}`, two atoms.
             (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => match ts.len() {
@@ -678,7 +702,6 @@ impl Type {
         match self {
             Type::AtomLit(_) => Type::Atom,
             Type::List(e) => Type::list(e.widen()),
-            Type::Pid(m) => Type::Pid(Box::new(m.widen())),
             Type::Server(m) => Type::Server(Box::new(m.widen())),
             Type::Fn(ps, r) => Type::Fn(ps.iter().map(Type::widen).collect(), Box::new(r.widen())),
             Type::Map(k, v) => Type::map(k.widen(), v.widen()),
@@ -687,7 +710,10 @@ impl Type {
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(Type::widen).collect()),
             // A tag stays: `atom<#node>` is no `atom<#table>`.
-            Type::Native(n, _) if n == TAGGED => self.clone(),
+            Type::Native(n, args) if n == TAGGED => match self.tagged_parts() {
+                Some((k, Some(tag))) if k.tag != Tag::Mark => Type::Native(n.clone(), vec![args[0].clone(), tag.widen()]),
+                _ => self.clone(),
+            },
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
@@ -700,7 +726,6 @@ impl Type {
         Ok(match self {
             Type::Named(n, args) => lookup(n, args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::List(e) => Type::list(e.resolve(lookup)?),
-            Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
             Type::Server(m) => Type::Server(Box::new(m.resolve(lookup)?)),
             Type::Fn(ps, r) => Type::Fn(
                 splice(ps, ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
@@ -713,7 +738,7 @@ impl Type {
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => {
                 let t = Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?);
-                if let Some((k, Some(Type::Void))) = t.tagged_parts() {
+                if let Some((k, Some(Type::Void))) = t.tagged_parts().filter(|(k, _)| k.tag == Tag::Mark) {
                     return Err(format!("the tag of a `{}` says what made it, as in `{TAGGED}<#{}, #mine>`: it cannot be `void`", k.name, k.name));
                 }
                 t
@@ -740,7 +765,6 @@ impl Type {
                 None => f(n).unwrap_or_else(|| self.clone()),
             },
             Type::List(e) => Type::list(e.subst(f)?),
-            Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
             Type::Server(m) => Type::Server(Box::new(m.subst(f)?)),
             Type::Fn(ps, r) => Type::Fn(splice(ps, ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?), Box::new(r.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
@@ -773,7 +797,7 @@ impl Type {
     pub fn each_var(&self, f: &mut dyn FnMut(&str)) {
         match self {
             Type::Var(n) => f(n),
-            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.each_var(f),
+            Type::List(e) | Type::Server(e) => e.each_var(f),
             Type::Fn(ps, r) => {
                 ps.iter().for_each(|t| t.each_var(f));
                 r.each_var(f);
@@ -807,8 +831,8 @@ impl std::fmt::Display for Type {
             return write!(f, "Topic<{k}, {m}>");
         }
         match self.tagged_parts() {
-            Some((k, Some(tag))) if k.name == "atom" || k.name == "ref" => return write!(f, "{}<{tag}>", k.name),
-            Some((Kind { lib: Some(name), .. }, None)) if *name != "atom" => return f.write_str(name),
+            Some((k, Some(tag))) if ["atom", "pid", "ref", "task"].contains(&k.name) => return write!(f, "{}<{tag}>", k.name),
+            Some((Kind { lib: Some(name), .. }, None)) if !["atom", "pid", "task", "Topic"].contains(name) => return f.write_str(name),
             _ => {}
         }
         let s = match self {
@@ -823,7 +847,6 @@ impl std::fmt::Display for Type {
             // The element type of an empty list literal is only known from context.
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
-            Type::Pid(m) => return write!(f, "pid<{m}>"),
             Type::Server(m) => return write!(f, "server<{m}>"),
             Type::Fn(ps, r) => {
                 let items: Vec<String> = ps.iter().chain([&**r]).map(|t| t.to_string()).collect();

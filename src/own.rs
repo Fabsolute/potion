@@ -240,7 +240,6 @@ impl Type {
             Type::Native(n, a) => Type::Native(n.clone(), all(a)),
             Type::Pattern(n, a) => Type::Pattern(n.clone(), all(a)),
             Type::List(t) => Type::List(one(t)),
-            Type::Pid(t) => Type::Pid(one(t)),
             Type::Server(t) => Type::Server(one(t)),
             Type::Fn(ps, r) => Type::Fn(all(ps), one(r)),
             Type::Map(k, v) => Type::Map(one(k), one(v)),

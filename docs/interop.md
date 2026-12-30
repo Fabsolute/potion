@@ -64,12 +64,13 @@ module Interop {
 - `unchecked function` passes the result through without the check. It is
   faster, but a wrong declaration then fails later and somewhere else.
 - A result with a part that a check cannot see into must be declared
-  `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
-  not the messages it takes), `tagged<Kind, T>` with a tag, so `ref<T>` (only "a reference", not what made
-  it) and `atom<T>` (only "an atom"), and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
-  recursive type, a field a generic struct's type arguments choose: with
-  `struct Inbox<T>(to: pid<T>)`, an `Inbox<int>` holds a `pid<int>`). So
-  must a generic struct that holds itself with other type arguments: with
+  `unchecked`: `server<T>` and `tagged<Kind, T>` with a tag, so `pid<T>` (only
+  "a process" can be checked, not the messages it takes), `ref<T>` (only "a
+  reference", not what made it), `atom<T>` (only "an atom") and `Topic<K, M>`,
+  anywhere in the type (a union, tuple, list, map, a recursive type, a field a
+  generic struct's type arguments choose: with `struct Inbox<T>(to: pid<T>)`,
+  an `Inbox<int>` holds a `pid<int>`). So must a generic struct that holds
+  itself with other type arguments: with
   `struct Nest<T>(value: T, inner: Option<Nest<list<T>>>)`, a `Nest<int>`
   is checked, but the `Nest<list<int>>` inside it only for being a `Nest`.
   Otherwise the declaration does not compile.

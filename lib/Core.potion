@@ -25,9 +25,9 @@ module Core {
     export native type atom;
 
     /// A value that only names something, tagged with what made it. `Kind`
-    /// is what it is at run time: `#atom`, `#port`, `#ref`, or one of
-    /// Potion's own, `#html`, `#regex`, `#sql`, `#topic`. The tag `T` is only
-    /// known to the compiler: `type Handle = tagged<#port, #tcp>;`.
+    /// is what it is at run time: `#atom`, `#pid`, `#port`, `#ref`, or
+    /// one of Potion's own, `#html`, `#regex`, `#sql`, `#task`, `#topic`. The
+    /// tag `T` is only known to the compiler: `type Handle = tagged<#port, #tcp>;`.
     ///
     /// Only a function that is `unchecked` can give one, and one of another
     /// tag does not go in its place.
@@ -64,7 +64,7 @@ module Core {
     /// A process that takes messages of type `T`: what `spawn f(...)` and
     /// `self()` give, and what `send(pid, message)` sends to. `pid<void>`
     /// takes no messages.
-    export native type pid<T>;
+    export type pid<T> = tagged<#pid, T>;
 
     /// A running `server` whose state is `T` (a `server` declaration): what
     /// `Cache.start()` gives and what `App.Cache` is. Its `call`s and `cast`s
@@ -238,7 +238,7 @@ module Core {
     /// for later (see lib/Task.potion): `Task.start(() -> ...)`. Like a
     /// `pid<T>`, two task types cannot form a union, and a task is not
     /// usable in pure functions.
-    export native type task<T>;
+    export type task<T> = tagged<#task, T>;
 
     /// Sends `message` to the process `to` after `ms` milliseconds (as
     /// `erlang:send_after`). Checked like `send`. Gives the timer, for

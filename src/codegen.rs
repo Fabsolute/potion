@@ -495,7 +495,6 @@ fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
-        Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
         Type::Native(..) => match ty.tagged_parts().expect("a tagged type").0 {
             k if k.record.is_some() => format!("{{type,{l},tuple,any}}"),
             k => format!("{{type,{l},{},[]}}", k.erlang),
@@ -528,7 +527,6 @@ fn type_spec(l: usize, ty: &Type) -> String {
         }
         Type::Var(n) if crate::ast::keyed(n).is_some() => format!("{{type,{l},term,[]}}"),
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
-        Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
         // `Fn<..., Request, Reply>`: any number of parameters.
         Type::Fn(ps, ret) if any_number(ps) => format!("{{type,{l},'fun',[{{type,{l},any}},{}]}}", type_spec(l, ret)),
@@ -960,9 +958,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::String | Type::Bytes => bif("is_binary"),
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
-        Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
-        Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => kind_test(l, ty.tagged_parts().expect("a tagged type").0, &var_v),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
@@ -1039,9 +1035,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::String | Type::Bytes => bif("is_binary"),
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
-        Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
-        Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => kind_test(l, ty.tagged_parts().expect("a tagged type").0, v),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),

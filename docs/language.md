@@ -589,19 +589,21 @@ module Prices {
 
 ### Tagged types
 
-`atom<T>` and `ref<T>` are ordinary types of lib/Core.potion, made from one
-built-in type, `tagged<Kind, T>`, or `tagged<Kind>` without a tag:
+`atom<T>`, `ref<T>`, `pid<T>` and `task<T>` are ordinary types of
+lib/Core.potion, made from one built-in type, `tagged<Kind, T>`, or
+`tagged<Kind>` without a tag:
 
 ```potion skip
 export type atom<T> = tagged<#atom, T>;
 export type ref<T> = tagged<#ref, T>;
+export type pid<T> = tagged<#pid, T>;
+export type task<T> = tagged<#task, T>;
 ```
 
-`Kind` is what the value is at run time: `#atom`, `#port` or `#ref`. (`regex`,
-`Sql`, `Html` and `Topic<K, M>` are made the same way, with kinds of their own:
-`export type regex = tagged<#regex>;`.) The tag `T` is only known to the
-compiler. A program gives a handle of Erlang's its own
-type the same way:
+`Kind` is what the value is at run time: `#atom`, `#pid`, `#port` or `#ref`.
+(`regex`, `Sql`, `Html` and `Topic<K, M>` are made the same way, with kinds of
+their own: `export type regex = tagged<#regex>;`.) The tag `T` is only known to the
+compiler. A program gives a handle of Erlang's its own type the same way:
 
 ```potion
 extern module gen_tcp {
@@ -620,10 +622,14 @@ struct Listener(handle: Handle) { // Listener("hello") does not compile
 
 - The rules are those of tagged atoms: a value of one tag does not go where
   another is taken, and only an `unchecked` extern function gives one.
-- Without a tag, `tagged<#port>` is any port and `ref` (`tagged<#ref>`) any
-  reference. `ref<#timer>` goes where a `ref` is taken, not the other way
+- The tag of a `pid<T>` is the type of the messages it takes, and that of a
+  `task<T>` its result. A task only gives its result, so a `task<int64>` goes
+  where a `task<int>` is taken; the messages of two `pid`s must be the same.
+- Without a tag, `tagged<#port>` is any port, `tagged<#pid>` any process (which
+  can be sent nothing: its messages are not known) and `ref` (`tagged<#ref>`)
+  any reference. `ref<#timer>` goes where a `ref` is taken, not the other way
   round. An extern function that gives one needs no `unchecked`: that the
-  value is a port or a reference is checked when the program runs.
+  value is a port, a process or a reference is checked when the program runs.
 
 ## `unknown`
 

@@ -155,7 +155,7 @@ fn structs_in(ty: &Type, out: &mut Vec<String>) {
             }
             args.iter().for_each(|t| structs_in(t, out));
         }
-        Type::List(t) | Type::Pid(t) | Type::Server(t) => structs_in(t, out),
+        Type::List(t) | Type::Server(t) => structs_in(t, out),
         Type::Map(k, v) => {
             structs_in(k, out);
             structs_in(v, out);
@@ -365,7 +365,7 @@ fn shape(ty: &Type, known: &HashMap<String, Vec<(String, Type)>>, structs: &mut 
         Type::AtomLit(a) => format!("{{lit, {}}}", crate::codegen::atom(a)),
         Type::Union(ts) => format!("{{union, [{}]}}", ts.iter().map(|t| shape(t, known, structs)).collect::<Vec<_>>().join(", ")),
         Type::Fn(..) => "function".into(),
-        Type::Pid(_) => "pid".into(),
+        t if t.is_kind("pid") => "pid".into(),
         Type::Server(_) => "server".into(),
         Type::Struct(name, _) => {
             let atom = crate::codegen::atom(&crate::codegen::struct_atom(name));

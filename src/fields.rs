@@ -340,7 +340,6 @@ fn type_value(t: &Type, span: Span) -> Result<Expr> {
     match t {
         Type::Var(n) => Err(CompileError::new(format!("`{n}` is a type parameter of the struct: which type it is, is not known where the struct is declared, so `f.type` has no value"), span)),
         Type::List(x) => one("list", x),
-        Type::Pid(x) => one("pid", x),
         Type::Server(x) => one("server", x),
         Type::Map(k, v) => Ok(with("map", vec![type_value(k, span)?, type_value(v, span)?])),
         Type::AtomLit(a) => Ok(with("atom", vec![atom(a)])),
