@@ -69,6 +69,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
     ("Json/Tagged.potion", include_str!("../lib/Json/Tagged.potion")),
+    ("Operator.potion", include_str!("../lib/Operator.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),
     ("Tcp.potion", include_str!("../lib/Tcp.potion")),
     ("Tcp/Listener.potion", include_str!("../lib/Tcp/Listener.potion")),
@@ -337,7 +338,7 @@ mod tests {
             assert_eq!(m.name.replace('.', "/") + ".potion", *file);
         }
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["number", "Fn", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
+        assert_eq!(names, ["number", "Fn", "Ordering", "Sql", "Html", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

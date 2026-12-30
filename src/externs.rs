@@ -130,13 +130,16 @@ pub(crate) fn walk_ext(dir: &Path, ext: &str, seen: &mut HashSet<PathBuf>, out: 
 impl ExternIndex {
     /// Reads every `.potion` file under `roots`. Only files that contain the
     /// word `extern` are parsed, so a scan costs little more than reading the files.
-    pub fn scan(roots: &[PathBuf]) -> ExternIndex {
+    /// Without the files `known`, which [`ExternIndex::with_file`] adds.
+    pub fn scan(roots: &[PathBuf], known: &[&Path]) -> ExternIndex {
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
         for root in roots {
             walk(root, &mut seen, &mut paths);
         }
         paths.sort();
+        let known: HashSet<_> = known.iter().filter_map(|p| crate::disk::real(p)).collect();
+        paths.retain(|p| crate::disk::real(p).is_none_or(|r| !known.contains(&r)));
         Self::read(paths, false)
     }
 
@@ -362,6 +365,7 @@ impl Shared {
                         bounds: Vec::new(),
                         annotation: None,
                         deprecated: None,
+                        operators: Vec::new(),
                         unique: false,
                         json_keys: Vec::new(),
                         json_rules: Vec::new(),

@@ -14,6 +14,8 @@ struct Seen {
     keeping: usize,
     real: HashMap<PathBuf, Option<Rc<PathBuf>>>,
     declared: HashMap<PathBuf, Option<Rc<Vec<String>>>>,
+    /// What the files being compiled declare, by where they really are.
+    given: HashMap<PathBuf, Rc<Vec<String>>>,
 }
 
 thread_local! {
@@ -71,9 +73,24 @@ pub fn declared(path: &Path) -> Option<Rc<Vec<String>>> {
         if !exact_file(p) {
             return None;
         }
+        if let Some(known) = real(p).and_then(|r| SEEN.with(|s| s.borrow().given.get(&*r).cloned())) {
+            return Some(known);
+        }
         let module = crate::lexer::lex(&std::fs::read_to_string(p).ok()?).and_then(crate::parser::parse).ok()?;
         Some(Rc::new(std::iter::once(module.name).chain(module.structs.into_iter().map(|s| s.name)).collect()))
     })
+}
+
+/// The file at `path`, which was parsed, declares `names`; if `text` is what
+/// the disk has (an editor's text may not be saved yet).
+pub fn declares(path: &Path, text: &str, names: Vec<String>) {
+    let Some(at) = real(path).filter(|_| std::fs::read_to_string(path).is_ok_and(|t| t == text)) else { return };
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.keeping > 0 {
+            s.given.insert(at.to_path_buf(), Rc::new(names));
+        }
+    });
 }
 
 /// `path` is a file whose name has exactly this spelling.

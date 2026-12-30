@@ -44,7 +44,7 @@ pub fn index(path: &Path) -> Result<ExternIndex, String> {
         Some(Ok(p)) => (vec![p.root.clone()], Box::new(move || ExternIndex::scan_project(&p))),
         None => {
             let roots = plain_roots(path);
-            (roots.clone(), Box::new(move || ExternIndex::scan(&roots)))
+            (roots.clone(), Box::new(move || ExternIndex::scan(&roots, &[])))
         }
     };
     if let Some(i) = INDEXES.with(|c| c.borrow().get(&key).cloned()) {

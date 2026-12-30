@@ -245,13 +245,19 @@ pub fn copy_files(from: &std::path::Path, to: &std::path::Path) -> Result<(), St
 /// Elixir's standard library `ebin` directories, if Elixir is installed.
 /// (`eex` too: Plug needs it.)
 pub fn elixir_paths() -> Vec<PathBuf> {
+    let ebins = |root: &std::path::Path| -> Vec<PathBuf> { ["elixir", "logger", "eex"].iter().map(|a| root.join(a).join("ebin")).filter(|p| p.is_dir()).collect() };
+    // `<elixir>/bin/elixir` has them in `<elixir>/lib`.
+    let near = crate::kept::program("ELIXIR", "elixir").and_then(|e| Some(e.parent()?.parent()?.join("lib")));
+    if let Some(root) = near.filter(|r| r.join("elixir/ebin/elixir.app").is_file()) {
+        return ebins(&root);
+    }
+    // A script that finds the real one (asdf, mise): Elixir says it.
     let elixir = std::env::var("ELIXIR").unwrap_or_else(|_| "elixir".to_string());
     let Ok(out) = Command::new(elixir).args(["-e", "IO.puts(:code.lib_dir(:elixir))"]).output() else {
         return Vec::new();
     };
     let lib = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let Some(root) = lib.parent() else { return Vec::new() };
-    ["elixir", "logger", "eex"].iter().map(|a| root.join(a).join("ebin")).filter(|p| p.is_dir()).collect()
+    lib.parent().map(ebins).unwrap_or_default()
 }
 
 #[cfg(test)]

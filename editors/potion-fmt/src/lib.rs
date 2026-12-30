@@ -714,6 +714,26 @@ fn after_cast(tokens: &[Token], idx: usize) -> bool {
     )
 }
 
+/// Does the token right before `idx`, a `(`, close a cast to a named type:
+/// `(Decimal) (-5)`, `(Shop.Money) (a + b)`, `(Box<int>) (x)`, `(string) (x)`?
+/// `f(Limit)(x)` calls what `f` gives.
+fn after_named_cast(tokens: &[Token], idx: usize) -> bool {
+    if idx < 3 || tokens[idx - 1].text != ")" {
+        return false;
+    }
+    let mut k = idx - 2;
+    while k > 0 && (tokens[k].kind == Kind::Word || matches!(tokens[k].text.as_str(), "." | "<" | ">" | ">>" | ",")) {
+        k -= 1;
+    }
+    let first = &tokens[k + 1].text;
+    let named = first == "string" || first.starts_with(|c: char| c.is_ascii_uppercase());
+    let called = k > 0
+        && !after_cast(tokens, k)
+        && !after_named_cast(tokens, k)
+        && (matches!(tokens[k - 1].text.as_str(), ")" | "]" | ">") || tokens[k - 1].kind == Kind::Word && !is_keyword(tokens, k - 1));
+    tokens[k].text == "(" && named && !called
+}
+
 /// Is the `-` (or pattern `==`) at `idx` a prefix operator?
 /// The conditionals `c ? a : b`: the tokens of their `?` (a `?` token, or
 /// a name ending in `?`, `user?1:2`) and of their `:` (`None` when it is in
@@ -1230,7 +1250,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 } else if matches!(t, "(" | "[") {
                     // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
                     !(matches!(prev_kind, Some(Kind::Word)) && !is_keyword(&tokens, idx - 1))
-                        && (p != ")" || after_cast(&tokens, idx))
+                        && (p != ")" || after_cast(&tokens, idx) || after_named_cast(&tokens, idx))
                 } else {
                     true
                 };
@@ -1445,6 +1465,11 @@ module M {
         assert!(out.contains("let b = (int) -x;"), "{out}");
         assert!(out.contains("let c = (float) (a + 1);"), "{out}");
         assert!(out.contains("return (a) - b;"), "{out}");
+        let named = format("module M{function f(x:int):Decimal{let a=(Decimal)x*2;let b=[(Decimal)(-5),(string)(Shop.Money)(x),(LIMIT)-5];let c=f(X)(x);return (Box<int>)(x);}}").unwrap();
+        assert!(named.contains("let a = (Decimal) x * 2;"), "{named}");
+        assert!(named.contains("let b = [(Decimal) (-5), (string) (Shop.Money) (x), (LIMIT) - 5];"), "{named}");
+        assert!(named.contains("let c = f(X)(x);"), "{named}");
+        assert!(named.contains("return (Box<int>) (x);"), "{named}");
         let big = format("module M{function g(n:int):int64{return (int64)-n;}}").unwrap();
         assert!(big.contains("return (int64) -n;"), "{big}");
         assert_eq!(format(&out).unwrap(), out);

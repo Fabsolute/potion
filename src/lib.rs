@@ -18,6 +18,7 @@ pub mod fields;
 pub mod foreign;
 pub mod html;
 pub mod inline;
+pub mod kept;
 pub mod lexer;
 pub mod lock;
 pub mod parser;
@@ -913,6 +914,16 @@ fn compile_units(
         }
     }
     let given = units.len();
+    // Outside a project, the modules they call are looked for in files, first
+    // in these.
+    if project.is_none() {
+        for (k, u) in units.iter().enumerate().filter(|(_, u)| u.parts.is_empty()) {
+            if !units[..k].iter().any(|p| p.path == u.path) {
+                let names = units.iter().filter(|v| v.path == u.path).flat_map(|v| std::iter::once(&v.module.name).chain(v.module.structs.iter().map(|s| &s.name))).cloned().collect();
+                disk::declares(&u.path, &u.source, names);
+            }
+        }
+    }
     // A package's declarations are in its namespace.
     for u in units.iter().filter(|u| !u.module.tests.dir && !u.path.starts_with(repl::PROMPT_DIR)) {
         let package = match u.package {
@@ -940,10 +951,10 @@ fn compile_units(
         let mut index = match project {
             // Every project file is a unit already: their own text is all there is.
             Some(_) => externs::ExternIndex::empty_project(),
-            None => externs::ExternIndex::scan(&externs::project_roots(
-                &units.iter().map(|u| u.path.as_path()).collect::<Vec<_>>(),
-                search,
-            )),
+            None => {
+                let given: Vec<&Path> = units.iter().map(|u| u.path.as_path()).collect();
+                externs::ExternIndex::scan(&externs::project_roots(&given, search), &given)
+            }
         };
         for (k, u) in units.iter().enumerate() {
             if u.package != package || units[..k].iter().any(|p| p.path == u.path) {
@@ -2086,7 +2097,7 @@ pub fn index_for(path: &Path, search: &[PathBuf]) -> Result<externs::ExternIndex
     match project::Project::find(path) {
         Some(Err(e)) => Err(CompileError::new(e, Default::default())),
         Some(Ok(p)) if p.contains(path) || p.in_test_dir(path) || !path.exists() => Ok(externs::ExternIndex::scan_project(&p)),
-        _ => Ok(externs::ExternIndex::scan(&externs::project_roots(&[path], search))),
+        _ => Ok(externs::ExternIndex::scan(&externs::project_roots(&[path], search), &[])),
     }
 }
 
@@ -2931,6 +2942,9 @@ pub fn otp_version_ok() -> Result<(), String> {
     CHECKED
         .get_or_init(|| {
             let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+            if kept::erlang_files().is_some_and(|e| e.release >= MIN_OTP) {
+                return Ok(());
+            }
             let Ok(out) = Command::new(&erl).args(["-noshell", "-eval", "io:put_chars(erlang:system_info(otp_release)), halt()."]).output() else {
                 return Ok(());
             };

@@ -2556,6 +2556,47 @@ fn elixir_extern_calls() {
 }
 
 /// Writes `files` (paths under `root`) and a `potion.toml` naming the project.
+/// What did not change since the last build is not compiled again.
+#[test]
+fn builds_only_what_changed() {
+    let root = std::env::temp_dir().join(format!("potion-test-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let one = |n: u32| format!("module One {{ export function n(): int -> {n}; }}\n");
+    write_project(&root, &[
+        ("src/One.potion", &one(1)),
+        ("src/Two.potion", "module Two { export function n(): int -> One.n() + 1; }\n"),
+        ("src/Gone.potion", "module Gone { }\n"),
+    ]);
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let build = |args: &[&str], unchanged: u32| {
+        let (ok, out, err) = potion(args);
+        assert!(ok, "{err}");
+        let line = out.lines().find(|l| l.starts_with("unchanged: ")).unwrap_or("unchanged: 0").to_string();
+        assert_eq!(line.split(' ').nth(1), Some(unchanged.to_string().as_str()), "{out}");
+    };
+    let beam = |m: &str| root.join("_build").join(format!("Potion.{m}.beam"));
+    build(&["build"], 0);
+    let first = std::fs::metadata(beam("Two")).unwrap().modified().unwrap();
+    build(&["build"], 3);
+    assert_eq!(std::fs::metadata(beam("Two")).unwrap().modified().unwrap(), first);
+    std::fs::write(root.join("src/One.potion"), one(2)).unwrap();
+    build(&["build"], 2);
+    assert!(potion(&["run", "Two", "n"]).1.ends_with("3\n"));
+    // A file that something else wrote is not one of ours.
+    std::fs::write(beam("Two"), "").unwrap();
+    build(&["build"], 2);
+    assert!(potion(&["run", "Two", "n"]).1.ends_with("3\n"));
+    std::fs::remove_file(root.join("src/Gone.potion")).unwrap();
+    build(&["build", "--clean"], 0);
+    assert!(beam("Two").exists() && !beam("Gone").exists());
+    let (ok, _, err) = potion(&["check", "--clean"]);
+    assert!(!ok && err.contains("--clean"), "{err}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn write_project(root: &Path, files: &[(&str, &str)]) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -2927,7 +2968,7 @@ fn erlang_and_elixir_files_in_projects() {
         potion::erlc(&forms, &project.output).unwrap();
     }
     let src = potion::foreign::sources(&project);
-    potion::foreign::write_bridges(&project, &outs).unwrap();
+    potion::foreign::write_bridges(&project, &outs, &mut potion::kept::Kept::read(&project.output)).unwrap();
     assert_eq!(project.output.join("Elixir.Potion.Shop.beam").is_file(), with_elixir);
     let built = potion::foreign::compile(&project, &src, &[]).unwrap();
     assert_eq!(built.len(), if with_elixir { 2 } else { 1 });
@@ -10531,6 +10572,10 @@ fn potion_test() {
         raise "boom";
     }
 
+    test "struct order" {
+        assert 5 + Decimal.of(1) < Decimal.of("1.5");
+    }
+
     test "struct values" {
         assert Point(x: 1, y: 2).moved(1) == Point(x: 1, y: 2);
     }
@@ -10555,15 +10600,16 @@ extern module io {
     assert!(stdout.contains("FAIL  Counter: assert in a linked process\n  --> src/counter.test.potion:40:13\n") && stdout.contains("  left:  2\n  right: 3\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: assert in a task\n  --> src/counter.test.potion:59:9\n") && stdout.contains("  left:  4\n  right: 5\n"), "{stdout}");
     assert!(stdout.contains("no line break\n\nFAIL  Counter: printé sans fin de ligne ✓\n  --> src/counter.test.potion:55:9\n") && stdout.contains("  left:  \"çay ☕\"\n  right: \"tea\"\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: struct order\n") && stdout.contains("  left:  Decimal(units: 6, digits: 0)\n  right: Decimal(units: 15, digits: 1)\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: struct values\n") && stdout.contains("  left:  Point(x: 2, y: 2)\n  right: Point(x: 1, y: 2)\n"), "{stdout}");
-    assert!(stdout.ends_with("\n10 tests, 8 failed\n"), "{stdout}");
+    assert!(stdout.ends_with("\n11 tests, 9 failed\n"), "{stdout}");
     // The VM's late "Error in process" report of the linked crash is not
     // shown: it could land inside a later test's output.
     assert!(!stdout.contains("Error in process"), "{stdout}");
     // The same with a terminal that is not UTF-8: the runner writes ASCII.
     let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["test", "src/counter.potion"]).env("LC_ALL", "C").env("LANG", "C").current_dir(&root).output().unwrap();
     let c_stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(c_stdout.contains("  left:  \"çay ☕\"\n") && c_stdout.ends_with("\n10 tests, 8 failed\n"), "{c_stdout}");
+    assert!(c_stdout.contains("  left:  \"çay ☕\"\n") && c_stdout.ends_with("\n11 tests, 9 failed\n"), "{c_stdout}");
     // A test file that does not compile fails `potion test` and `check`, not `build`.
     std::fs::write(root.join("src/bank.test.potion"), "partial module Bank { test \"x\" { assert fee(1) == ; } }").unwrap();
     assert_eq!(potion(&["build"]).0, Some(0));
@@ -13143,6 +13189,275 @@ fn defer_cleanup() {
         w,
         [("this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after".to_string(), 3)]
     );
+}
+
+/// Operators of structs, `@Operator.add` and the others.
+#[test]
+fn operators_of_structs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("operators");
+    let src = r##"use Operator.shift_left as up;
+extern module erlang { unchecked function put(key: atom, value: list<int>): unknown; unchecked function get(key: atom): list<int>; }
+struct Flags(bits: int) {
+    @Operator.bit_or(commutative: true) export function either(a: Flags, b: Flags | int): Flags -> Flags(a.bits | bits(b));
+    @Operator.bit_and export function both(a: Flags, b: Flags): Flags -> Flags(a.bits & b.bits);
+    @Operator.bit_xor export function one(a: Flags, b: Flags): Flags -> Flags(a.bits ^ b.bits);
+    @Operator.bit_not export function none(a: Flags): Flags -> Flags(~a.bits);
+    @up export function raised(a: Flags, n: int): Flags -> Flags(a.bits << n);
+    @Operator.shift_right export inline function lowered(a: Flags, n: int): Flags -> Flags(a.bits >> n);
+    @Operator.remainder export function rest(a: Flags, n: int): int -> a.bits % n;
+    @Operator.divide export function part(a: Flags, n: int): float -> (float) a.bits / n;
+    function bits(x: Flags | int): int -> match (x) { n: int -> n, f: Flags -> f.bits };
+}
+struct Box<A>(xs: list<A>) {
+    @Operator.add export function join<A>(a: Box<A>, b: Box<A>): Box<A> -> Box([...a.xs, ...b.xs]);
+}
+struct Metres(n: int) {
+    @Operator.multiply(true) export function times(m: Metres, n: int): Metres -> Metres(m.n * n);
+    @Operator.multiply export function area(a: Metres, b: Metres): int -> a.n * b.n;
+    @Operator.compare export function against(a: Metres, b: Metres | int): Ordering -> match (b) {
+        n: int -> a.n < n ? #less : a.n == n ? #equal : #greater,
+        m: Metres -> against(a, m.n),
+    };
+}
+module M {
+    function d(text: string): Decimal -> Decimal.of(text);
+    function seen<T>(x: T, n: int): T { erlang.put(#seen, [n, ...erlang.get(#seen)]); return x; }
+    function maybe(ok: bool): Result<Decimal, string> -> ok ? Ok(d("5")) : Error("no");
+    export function bits(): list<Flags> {
+        const (a, b) = (Flags(6), Flags(3));
+        let c = a;
+        c |= b;
+        c <<= 2;
+        return [a | b, 8 | a, a & b, a ^ b, ~a, a << 1, a >> 1, c];
+    }
+    export function numbers(): (int, float) -> (Flags(6) % 4, Flags(3) / 2);
+    export function box(): list<int> -> (Box([1]) + Box([2, 3])).xs;
+    export function metres(): (Metres, Metres, int) -> (Metres(2) * 3, 3 * Metres(2), Metres(2) * Metres(5));
+    export function decimals(): list<string> {
+        let total = d("0");
+        total += d("1.5");
+        total -= 1;
+        return [x in [3 * d("19.90") + d("4.5"), 100 - d("0.01"), d("2") - 5, -d("1.5"), d("7.5") % 2, 7 % 2 + d("0"), 1 + d("1") * 2, total] -> x.to_string()];
+    }
+    export function compared(): list<bool> {
+        const p = d("9.9");
+        return [p < 10, 10 > p, 10 < p, 9 <= p, p >= p, p <= p, p > p, p < p, Metres(1) < Metres(2), 1 >= Metres(1), 2 < Metres(1)];
+    }
+    // The left side first, also where the function takes it second.
+    export function order(): (string, bool, list<int>) {
+        erlang.put(#seen, []);
+        const product = seen(2, 1) * seen(d("1.5"), 2);
+        const less = seen(2, 3) < seen(d("1.5"), 4);
+        return (product.to_string(), less, erlang.get(#seen));
+    }
+    export function tries(ok: bool): Result<Decimal, string> -> Ok(1 + maybe(ok)? * 2);
+    export function each(): list<string> -> List.map([d("1"), d("2")], x -> (2 * x).to_string());
+    export function times(): (bool, bool, bool, bool) {
+        const t = DateTime(0);
+        const later = t + Duration(hours: 1);
+        return (later.unix_ms == 3600000, later - Duration(hours: 1) == t, t < later, Date(2026, 12, 31) >= Date(2027, 1, 1));
+    }
+}
+"##;
+    let outs = build_bodies(&[("Operators.potion", &read_example("Operators.potion")), ("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let vector = |x: &str, y: &str| format!("#'Potion.Vector':'Vector'{{x = {x}, y = {y}}}");
+    let flags = [7, 14, 2, 5, -7, 12, 3, 28].map(|n| format!("#'Potion.Flags':'Flags'{{bits = {n}}}")).join(", ");
+    assert_erlang(
+        &dir,
+        &[
+            &format!(
+                "'Potion.Operators':demo() =:= {{{}, {}, 5.0, #'Potion.Version':'Version'{{major = 1, minor = 10}}, true}}",
+                vector("3.5", "7.0"),
+                vector("-1.0", "-2.0")
+            ),
+            &format!("'Potion.M':bits() =:= [{flags}]"),
+            "'Potion.M':numbers() =:= {2, 1.5}",
+            "'Potion.M':box() =:= [1, 2, 3]",
+            "'Potion.M':metres() =:= {#'Potion.Metres':'Metres'{n = 6}, #'Potion.Metres':'Metres'{n = 6}, 10}",
+            "'Potion.M':decimals() =:= [<<\"64.2\">>, <<\"99.99\">>, <<\"-3\">>, <<\"-1.5\">>, <<\"1.5\">>, <<\"1\">>, <<\"3\">>, <<\"0.5\">>]",
+            "'Potion.M':compared() =:= [true, true, false, true, true, true, false, false, true, true, false]",
+            "'Potion.M':order() =:= {<<\"3\">>, false, [4, 3, 2, 1]}",
+            "'Potion.M':tries(true) =:= {ok, 'Potion.Decimal':'of'(11)}",
+            "'Potion.M':tries(false) =:= {error, <<\"no\">>}",
+            "'Potion.M':each() =:= [<<\"2\">>, <<\"4\">>]",
+            "'Potion.M':times() =:= {true, true, true, false}",
+        ],
+    );
+}
+
+/// What operators of structs refuse.
+#[test]
+fn operator_errors() {
+    let err = |src: &str| match potion::compile_to_forms(src) {
+        Ok(_) => panic!("compiled: {src}"),
+        Err(e) => e.message,
+    };
+    let on = |annotation: &str, function: &str| format!("struct A(x: int) {{ {annotation} export function f{function} }}");
+    let uses = |body: &str| format!("struct A(x: int) {{ @Operator.multiply export function f(a: A, b: int): A -> a; }} module M {{ {body} }}");
+    for (src, want) in [
+        (on("@Operator.subtract(commutative: true)", "(a: A, b: int): A -> a;"), "takes no named arguments"),
+        (on("@Operator.power", "(a: A, b: int): A -> a;"), "module `Operator` has no function `power`"),
+        (on("@Operator.add", "(a: A): A -> a;"), "`@Operator.add` goes on a struct's function with two parameters, one of them the struct"),
+        (on("@Operator.add", "(a: int, b: int): int -> a;"), "with two parameters, one of them the struct"),
+        (on("@Operator.negate", "(a: A, b: A): A -> a;"), "with one parameter, the struct"),
+        (on("@Operator.compare", "(a: A, b: A): bool -> a.x < b.x;"), "goes on a function that gives an `Ordering`, and `f` gives a `bool`"),
+        ("module M { @Operator.add export function f(a: int, b: int): int -> a; }".into(), "goes on a struct's function"),
+        ("struct A(x: int) { @Operator.add function f(a: A, b: A): A -> a; }".into(), "a function with annotations is exported"),
+        (uses("export function g(a: A): A -> 2 * a;"), "operator `*` cannot be applied to `int` and `A` (there is `A * int`)"),
+        (uses("export function g(a: A): A -> a + a;"), "operator `+` cannot be applied to `A` and `A`"),
+        (uses("export function g(a: A): A -> -a;"), "cannot negate a `A`"),
+        (uses("export function g(a: A): bool -> a && a;"), "operator `&&` cannot be applied to `A` and `A`"),
+        (uses("export pure function g(a: A): A -> a * 2;"), "pure"),
+        (uses("export function g(p: Decimal): Decimal -> 1.5 * p;"), "(there is `Decimal * Decimal`)"),
+        (uses("export function g(p: Decimal): Decimal -> p / 2;"), "operator `/` cannot be applied to `Decimal` and `int`"),
+        (uses("export function g(p: Decimal): int -> match (p) { x if (x > 3) -> 1, _ -> 2 };"), "a guard can only call"),
+        (
+            "struct A(x: int) { @Operator.add export function f(a: A, b: B): A -> a; } struct B(x: int) { @Operator.add export function g(a: A, b: B): B -> b; } \
+             module M { export function h(a: A, b: B): A -> a + b; }"
+                .into(),
+            "`A + B` may be `A.f` or `B.g`: call the one you mean",
+        ),
+    ] {
+        let got = err(&src);
+        assert!(got.contains(want), "{src}\n{got}");
+    }
+}
+
+/// Casts of structs, `@Operator.cast`, written and implicit.
+#[test]
+fn struct_casts() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("struct_casts");
+    let src = r##"use Operator.cast as conversion;
+extern module erlang { unchecked function put(key: atom, value: int): unknown; unchecked function get(key: atom): int; }
+struct Mark(text: string) {
+    @conversion(implicit: true) export function show(t: Mark): string -> "#${t.text}";
+    @Operator.cast(implicit: true) export function of(text: string): Mark -> Mark(text);
+    export function own(): string -> Mark("o").join();
+    export function join(a: Mark, b: Mark = "z"): string -> "${a}${b}";
+}
+struct Metres(n: float) {
+    @Operator.cast(implicit: true) export function of(n: float): Metres -> Metres(n);
+    @Operator.cast(implicit: true) export function feet(m: Metres): Feet -> Feet(m.n * 3.0);
+    @Operator.subtract export function minus(a: Metres, b: Metres): float -> a.n - b.n;
+}
+struct Feet(n: float);
+struct Box<A>(value: A) {
+    @Operator.cast export function wrap<A>(value: A): Box<A> -> Box(value);
+    @Operator.cast export function filled(b: Box<A>): bool -> true;
+}
+struct Entry(tag: Mark = "none", price: Decimal = 3);
+module M {
+    type Marks = list<Mark>;
+    const LIMIT = 10;
+    const FEE: Decimal = 5;
+    function seen(n: int): int { erlang.put(#seen, n); return n; }
+    function show(d: Decimal): string -> "Decimal";
+    function show(s: string): string -> "string";
+    function label(n: int): string -> "int";
+    function label(s: string): string -> "string";
+    export function with(price: Decimal = 5, tag: Mark = "d"): string -> "${price}${tag}";
+    function count(xs: Marks): int -> List.length(xs);
+    function wide(n: int64): Decimal { return n; }
+    function maybe(n: int): Option<Decimal> { return Ok(n); }
+    export function written(): list<string> {
+        const n = 4;
+        const p = (Decimal) "19.90";
+        return ["${(LIMIT) - 5}", (string) p, (string) (Decimal) n, (string) (Decimal) (-5), "${(float) p * 2.0}",
+            "${(Decimal) 19.9} ${(Decimal) (0.1 + 0.2)} ${(Decimal) 1.0e22}", "${((Box<int>) n).value} ${(bool) Box(1)}", "${(Decimal) p}"];
+    }
+    export function once(): (string, int) {
+        const text = (string) (Decimal) seen(4);
+        return (text, erlang.get(#seen));
+    }
+    export function places(): list<string> {
+        const p = Entry();
+        const n = 3;
+        const t: Mark = n > 2 ? "x" : "y";
+        let d: Decimal = LIMIT;
+        d = 7;
+        d += 1;
+        const m: map<string, Decimal> = {"a": 1};
+        const all: list<Decimal> = [1, n, (Decimal) "2.5"];
+        return ["${p.tag} ${p.price}", with(), with(6, "q"), with(tag: "w"), Mark("a").join(), Mark("a").join("b"), Mark.own(), "${count(["a", "b"])}",
+            "${wide(4)}", "${t} ${d} ${m["a"]} ${FEE}", "${Decimal.sum(all)}", "${maybe(3) ?? 0}", Html.to_string(html"<p title=${t}>${d} ${t}</p>"), p.price];
+    }
+    export function sides(): (float, float, float, Feet) {
+        const m: Metres = 5;
+        return (m - 1.5, 1.5 - m, 2 - m, m);
+    }
+    export function decoded(): Result<Entry, string> -> Json.decode<Entry>("{\"tag\": {\"text\": \"q\"}}");
+    export function picked(d: Decimal): list<string> -> [show(d), show("a"), show(5), label(5), label(d)];
+}
+"##;
+    let outs = build_bodies(&[("Casts.potion", &read_example("Casts.potion")), ("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Casts':demo() =:= {{71.06, 22}, <<\"Green tea, 5: #tea #hot\">>, <<\"20.9\">>, 19.9}",
+            "'Potion.M':written() =:= [<<\"5\">>, <<\"19.9\">>, <<\"4\">>, <<\"-5\">>, <<\"39.8\">>, <<\"19.9 0.30000000000000004 10000000000000000000000\">>, <<\"4 true\">>, <<\"19.9\">>]",
+            "'Potion.M':once() =:= {<<\"4\">>, 4}",
+            "'Potion.M':places() =:= [<<\"#none 3\">>, <<\"5#d\">>, <<\"6#q\">>, <<\"5#w\">>, <<\"#a#z\">>, <<\"#a#b\">>, <<\"#o#z\">>, <<\"2\">>, <<\"4\">>, <<\"#x 8 1 5\">>, <<\"6.5\">>, <<\"3\">>, \
+             <<\"<p title=\\\"#x\\\">8 #x</p>\">>, <<\"3\">>]",
+            "'Potion.M':decoded() =:= {ok, #'Potion.Entry':'Entry'{tag = #'Potion.Mark':'Mark'{text = <<\"q\">>}, price = 'Potion.Decimal':'of'(3)}}",
+            "{'Potion.M':with(), 'Potion.M':with('Potion.Decimal':'of'(6))} =:= {<<\"5#d\">>, <<\"6#d\">>}",
+            "'Potion.M':sides() =:= {3.5, -3.5, -3.0, #'Potion.Feet':'Feet'{n = 15.0}}",
+            "'Potion.M':picked('Potion.Decimal':'of'(5)) =:= [<<\"Decimal\">>, <<\"string\">>, <<\"Decimal\">>, <<\"int\">>, <<\"string\">>]",
+        ],
+    );
+}
+
+/// What casts of structs refuse.
+#[test]
+fn struct_cast_errors() {
+    let err = |src: &str| match potion::compile_to_forms(src) {
+        Ok(_) => panic!("compiled: {src}"),
+        Err(e) => e.message,
+    };
+    let m = |body: &str| format!("module M {{ {body} }}");
+    for (src, want) in [
+        ("struct A(x: int) { @Operator.cast export function f(s: string): Option<A> -> #none; }".to_string(), "a cast gives the type itself, not a `Option<A>`"),
+        ("struct A(x: int) { @Operator.cast export function f(s: string): Result<A, string> -> Error(s); }".into(), "leave `@Operator.cast` out and call `f`"),
+        ("struct A(x: int) { @Operator.cast export function f(a: A): A -> a; }".into(), "one parameter that takes the struct or gives it"),
+        ("struct A(x: int) { @Operator.cast export function f(a: A, n: int): int -> n; }".into(), "one parameter that takes the struct or gives it"),
+        ("struct A(x: int) { @Operator.cast function f(a: A): int -> a.x; }".into(), "a function with annotations is exported"),
+        (m("@Operator.cast export function f(n: int): int -> n;"), "goes on a struct's function"),
+        ("struct A<T>(x: T) { @Operator.cast(implicit: true) export function f<T>(x: T): A<T> -> A(x); }".into(), "is not cast implicitly"),
+        ("struct A(x: int) { @Operator.cast(implicit: true) export inline function f(a: A): int -> a.x; }".into(), "an implicit cast cannot be `inline`"),
+        (
+            "struct A(x: int) { @Operator.cast(implicit: true) export function f(n: int): A -> A(n); @Operator.cast(implicit: true) export function g(n: int): A -> A(n); \
+             export function h(): A -> 5; }"
+                .into(),
+            "a `int` becomes a `A` through `A.f` or `A.g`: call the one you mean",
+        ),
+        (
+            "struct A(x: int) { @Operator.cast export function f(n: int): A -> A(n); @Operator.cast export function g(n: int): A -> A(n); export function h(n: int): A -> (A) n; }".into(),
+            "`(A)` of a `int` may be `A.f` or `A.g`: call the one you mean",
+        ),
+        // Written only, without `implicit`; one at most; not in a list that is there.
+        (m("export function f(x: float): Decimal -> x;"), "expected `Decimal`, found `float`"),
+        (m("export function f(s: string): Decimal -> s;"), "expected `Decimal`, found `string`"),
+        (m("export function f(d: Decimal): float -> d;"), "expected `float`, found `Decimal`"),
+        (m("export function f(xs: list<int>): list<Decimal> -> xs;"), "expected `list<Decimal>`, found `list<int>`"),
+        (m("export function f(d: Decimal): bool -> d == 5;"), "operator `==` cannot be applied to `Decimal` and `int`"),
+        (m("export function f(n: int): string -> (string) n;"), "cannot cast `int` to `string`: write `\"${x}\"`"),
+        (m("export function f(d: Decimal): int -> (int) d;"), "cannot cast `Decimal` to `int` (there are casts of"),
+        (m("const X = (Decimal) \"5\"; export function f(): Decimal -> X;"), "a constant's value"),
+        (m("export function f(n: int): int -> match (n) { x if ((Decimal) x > 5) -> 1, _ -> 2 };"), "a guard can only call"),
+        (m("export function f(d: Date): string -> \"${d}\";"), "cannot put a `Date` into a string"),
+    ] {
+        let got = err(&src);
+        assert!(got.contains(want), "{src}\n{got}");
+    }
 }
 
 /// `Decimal`, and `JsonValue`, which gives a struct its own JSON.

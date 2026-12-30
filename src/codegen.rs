@@ -2625,6 +2625,8 @@ fn const_code(l: usize, e: &Expr) -> String {
         ),
         ExprKind::StructLit(name, fields) => remote(l, &beam_module(name), NEW_STRUCT, &fields.iter().map(|(_, x)| const_code(l, x)).collect::<Vec<_>>()),
         ExprKind::RemoteCall(m, f, _) if crate::provide::is_call(e) => remote(l, &beam_module(m), crate::provide::written(f), &[]),
+        // An implicit cast, as of the 5 in `price: Decimal = 5`.
+        ExprKind::RemoteCall(m, f, args) => remote(l, &beam_module(m), f, &args.iter().map(|x| const_code(l, x)).collect::<Vec<_>>()),
         // Left out from Erlang or Elixir: nothing provides it.
         ExprKind::Provided(p) => remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},not_provided}},{}]}}", binary_lit(l, &p.ty.to_string()))]),
         _ => unreachable!("the type checker allows only constants as defaults"),
@@ -3775,11 +3777,25 @@ impl FnGen {
                 ));
                 out
             }
-            Stmt::Assert { pattern: None, value, span, .. } => {
+            Stmt::Assert { pattern: None, value, sides, span, .. } => {
                 // A comparison: `L = A, R = B, case L == R of true -> ok; false -> error(...) end`,
                 // so the failure shows both sides, each computed once.
                 let mut out = Vec::new();
                 let (test, detail) = match &value.kind {
+                    // Of structs: `value` calls their function on the two sides.
+                    _ if sides.is_some() => {
+                        let (op, a, b) = &**sides.as_ref().unwrap();
+                        let mut inner = env.clone();
+                        let mut held = Vec::new();
+                        for (name, side) in [(crate::ast::ASSERT_LEFT, a), (crate::ast::ASSERT_RIGHT, b)] {
+                            let v = self.fresh_var(name);
+                            out.push(format!("{{match,{line},{},{}}}", var(line, &v), self.expr(side, &env)));
+                            shadow(&mut inner, name, &v);
+                            held.push(var(line, &v));
+                        }
+                        let detail = format!("{{tuple,{line},[{{atom,{line},compare}},{},{},{}]}}", binary_lit(line, &op.to_string()), held[0], held[1]);
+                        (self.expr(value, &inner), detail)
+                    }
                     ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a_expr, b_expr) => {
                         let (a, b) = (self.expr(a_expr, &env), self.expr(b_expr, &env));
                         let (l, r) = (var(line, &self.fresh_var("assert@left")), var(line, &self.fresh_var("assert@right")));

@@ -57,6 +57,10 @@ pub struct Sig {
     pub unique: bool,
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
+    /// `@Operator.multiply(commutative: true)`: the operators that a struct's
+    /// function is, each with whether it also takes its sides the other way
+    /// around (see `struct_operator`).
+    pub operators: Vec<(String, bool)>,
     /// On a struct's [`STRUCT`] entry: the fields that an annotation, as
     /// `@Json.name("...")`, gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
@@ -311,6 +315,21 @@ fn check_json_keys(module: &Module) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The operators function `name` is marked as (`@Operator.multiply`), and
+/// whether each also takes its sides the other way around.
+fn operators_of(module: &Module, name: &str) -> Vec<(String, bool)> {
+    let on = |a: &&Annotation| a.target == AnnotationTarget::Function(name.to_string());
+    module.annotations.iter().filter(on).filter_map(|a| {
+        let f = match a.name.strip_prefix("Operator.") {
+            Some(f) => f,
+            None => module.uses.iter().find_map(|u| u.function.as_ref().filter(|(_, n)| u.path == "Operator" && *n == a.name)).map(|(f, _)| f.as_str())?,
+        };
+        let x = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x });
+        let x = x.map(|x| if let ExprKind::Typed(v, _) = &x.kind { v } else { x });
+        Some((f.to_string(), f == "compare" || matches!(x.map(|x| &x.kind), Some(ExprKind::Bool(true)))))
+    }).collect()
 }
 
 /// The `unique` of an `@annotation<Where>(...)`: false when it is left out,
@@ -585,6 +604,7 @@ pub fn interface(module: &Module) -> Interface {
             iface: None,
             bounds: f.bounds.clone(),
             annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
+            operators: operators_of(module, &f.name),
             deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
                 Some(ExprKind::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -618,6 +638,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operators: Vec::new(),
             unique: false,
             json_keys: json_keys(module),
             json_rules: json_rules(module),
@@ -669,6 +690,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -719,6 +741,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -773,6 +796,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
+        operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -852,6 +876,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            operators: Vec::new(),
             unique: false,
             json_keys: Vec::new(),
             json_rules: Vec::new(),
@@ -2023,6 +2048,17 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    let mut implicit = Vec::new();
+    let own = interface(module);
+    for (m, iface) in others.iter().map(|(m, i)| (m.to_string(), i)).filter(|(m, _)| *m != module.name).chain([(module.name.clone(), &own)]) {
+        for (f, sig) in iface.iter() {
+            if sig.params.len() == 1 && sig.operators.iter().any(|o| o.0 == "cast" && o.1) {
+                implicit.push(ImplicitCast { takes: sig.params[0].clone(), gives: sig.ret.clone(), module: m.clone(), function: f.to_string() });
+            }
+        }
+    }
+    implicit.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
+    IMPLICIT.with(|c| *c.borrow_mut() = implicit);
     WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
     IMPLEMENTS.with(|s| {
         let mut s = s.borrow_mut();
@@ -2119,7 +2155,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 if let Some(o) = &mut p.otherwise {
                     let t = ctx.expr(o, &Scopes::new())?;
                     coerce(&ty, o, &t)?;
-                    if !constant(o) {
+                    if !constant(&without_casts(o)) {
                         return Err(CompileError::new(format!("what comes after `provided ??` is a constant ({CONSTANT_KINDS})"), o.span));
                     }
                 }
@@ -2130,7 +2166,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
             // (`N(1)` may be a function whose name is in capitals.)
-            if !constant(d) || matches!(d.kind, ExprKind::Call(..)) {
+            if !constant(&without_casts(d)) || matches!(d.kind, ExprKind::Call(..)) {
                 return Err(CompileError::new(format!("a default is a constant ({CONSTANT_KINDS})"), d.span));
             }
         }
@@ -2395,6 +2431,24 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
     }
 }
 
+/// A checked default without the implicit casts that made it a value of its
+/// type (`price: Decimal = 5`).
+fn without_casts(e: &Expr) -> Expr {
+    fn strip(e: &mut Expr) {
+        if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+            if IMPLICIT.with(|c| c.borrow().iter().any(|c| c.module == *m && c.function == *f)) {
+                if let Some(x) = args.pop() {
+                    *e = x;
+                }
+            }
+        }
+        e.children_mut().into_iter().for_each(strip);
+    }
+    let mut e = e.clone();
+    strip(&mut e);
+    e
+}
+
 /// A constant: a literal, or a list, tuple, map or struct of constants.
 pub(crate) fn constant(e: &Expr) -> bool {
     match &e.kind {
@@ -2450,6 +2504,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
+                operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -2550,6 +2605,8 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             ));
         };
         let core = m == "Core";
+        // (The compiler reads these itself, see `struct_operator`.)
+        let operator = m == "Operator";
         if core && f == "annotation" {
             if a.type_args.len() != 1 || is_unique(a).is_none() {
                 return Err(CompileError::new("`@annotation` takes what it goes on, `@annotation<Field>` or a function type such as `@annotation<Fn<..., Request, Reply>>`, and whether it goes there only once: `@annotation<Field>(unique: true)`", a.span));
@@ -2649,6 +2706,42 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
                 let name = crate::arity::plain(name);
+                if operator && f == "cast" {
+                    let own = |t: &Type| matches!(t, Type::Struct(n, _) if *n == module.name);
+                    let fails = matches!(&func.ret, Type::Struct(n, _) if n == "Option" || n == "Result") || func.ret.to_string().starts_with("Option<") || func.ret.to_string().starts_with("Result<");
+                    if fails {
+                        return Err(CompileError::new(format!("a cast gives the type itself, not a `{}`: leave `@{shown}` out and call `{name}`", func.ret), a.span));
+                    }
+                    let implicit = operators_of(module, &func.name).iter().any(|o| o.0 == "cast" && o.1);
+                    if implicit && func.inline {
+                        return Err(CompileError::new(format!("an implicit cast cannot be `inline`: defaults such as `price: Decimal = 5` call `{name}` when the program runs"), a.span));
+                    }
+                    if implicit && !func.type_params.is_empty() {
+                        return Err(CompileError::new(format!("a function with type parameters is not cast implicitly: write `@{shown}`, and `(T) x` where it is used"), a.span));
+                    }
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != 1 || own(&func.params[0].ty) == own(&func.ret) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with one parameter that takes the struct or gives it"), a.span));
+                    }
+                    if func.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                    }
+                    continue;
+                }
+                if operator {
+                    let own = |p: &crate::ast::Param| matches!(&p.ty, Type::Struct(n, _) if *n == module.name);
+                    let one = matches!(f.as_str(), "negate" | "bit_not");
+                    if module.fields.is_none() || func.handler.is_some() || func.params.len() != if one { 1 } else { 2 } || !func.params.iter().any(own) {
+                        let takes = if one { "one parameter, the struct" } else { "two parameters, one of them the struct" };
+                        return Err(CompileError::new(format!("`@{shown}` goes on a struct's function with {takes}"), a.span));
+                    }
+                    if func.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                    }
+                    if f == "compare" && !list_widens(&Type::union(["less", "equal", "greater"].map(|x| Type::AtomLit(x.into())).into()).expect("atoms"), &func.ret) {
+                        return Err(CompileError::new(format!("`@{shown}` goes on a function that gives an `Ordering`, and `{name}` gives a `{}`", func.ret), a.span));
+                    }
+                    continue;
+                }
                 if !core && (func.handler.is_some() || func.inline || !func.type_params.is_empty() || func.native) {
                     let what = if func.handler.is_some() {
                         "a server's `call`, `cast` or `receive`"
@@ -5036,7 +5129,7 @@ impl FnCtx<'_> {
                 })
             }
             Stmt::LetPattern { pattern, value, else_body, constant, span } => self.let_pattern(pattern, value, else_body.as_mut(), *constant, *span, false, scopes),
-            Stmt::Assert { pattern, value, constant, span } => {
+            Stmt::Assert { pattern, value, constant, sides, span } => {
                 if self.pure {
                     return Err(CompileError::new("`assert` can never be used in a pure function: it has side effects", *span));
                 }
@@ -5050,6 +5143,16 @@ impl FnCtx<'_> {
                     Some(pattern) => self.let_pattern(pattern, value, None, *constant, *span, true, scopes),
                     None => {
                         let test = compares_atom(value).then(|| value.clone());
+                        if let Some((op, l, r)) = self.compared_structs(value, scopes)? {
+                            let (left, right) = (crate::ast::ASSERT_LEFT, crate::ast::ASSERT_RIGHT);
+                            let mut inner = scopes.clone();
+                            inner.push([(left, &l), (right, &r)].map(|(n, e)| (n.to_string(), e.ty.clone().expect("checked"))).into());
+                            let var = |n: &str, at| Box::new(Expr::new(ExprKind::Var(n.into()), at));
+                            value.kind = ExprKind::Binary(op, var(left, l.span), var(right, r.span));
+                            self.expr(value, &inner)?;
+                            *sides = Some(Box::new((op, l, r)));
+                            return Ok(false);
+                        }
                         let t = self.expr(value, scopes)?;
                         if t != Type::Bool {
                             return Err(CompileError::new(
@@ -5592,7 +5695,10 @@ impl FnCtx<'_> {
             ExprKind::Template(pieces) => {
                 for piece in pieces.iter_mut() {
                     if let TemplatePiece::Value(v) = piece {
-                        let t = self.expr(v, scopes)?;
+                        let mut t = self.expr(v, scopes)?;
+                        if matches!(t, Type::Struct(..)) && implicit_cast(&Type::String, v, &t)? {
+                            t = Type::String;
+                        }
                         printable(&t, v.span)?;
                         // Native code knows an atom's text only from its type.
                         if self.pure && t.members().contains(&Type::Atom) {
@@ -5651,6 +5757,9 @@ impl FnCtx<'_> {
                         let mut t = self.expr(value, scopes)?;
                         if *place == crate::html::Place::Text && has_renderable(&t) {
                             t = self.render(value, &t, scopes)?;
+                        }
+                        if matches!(t, Type::Struct(..)) && implicit_cast(&Type::String, value, &t)? {
+                            t = Type::String;
                         }
                         crate::html::writable(&t, place, value.span)?;
                         let content = |m: &Type| *m == crate::html::html_type() || matches!(m, Type::List(_)) || *m == Type::AtomLit("none".into());
@@ -6048,8 +6157,20 @@ impl FnCtx<'_> {
             }
             ExprKind::Cast(target, inner) => {
                 let from = self.expr(inner, scopes)?;
+                if matches!(from, Type::Struct(..)) || matches!(target, Type::Struct(..)) {
+                    let target = target.clone();
+                    if from != target {
+                        e.kind = self.struct_cast(inner, &from, &target, span, scopes)?;
+                    }
+                    e.ty = Some(target.clone());
+                    return Ok(target);
+                }
                 if !numeric(target) || !(numeric(&from) || number_union(&from)) {
-                    return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`"), span));
+                    let hint = match target {
+                        Type::String if printable(&from, span).is_ok() => ": write `\"${x}\"`",
+                        _ => "",
+                    };
+                    return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`{hint}"), span));
                 }
                 let target = target.clone();
                 // A cast from or to a `T` of `<T: number>`: what `T` is decides.
@@ -6464,6 +6585,11 @@ impl FnCtx<'_> {
             }
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner, scopes)?;
+                if let Some(t) = self.struct_unary(*op, inner, &t, span, scopes)? {
+                    e.kind = std::mem::replace(&mut inner.kind, ExprKind::Bool(false));
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 if let (UnOp::Neg, Some(v)) = (*op, number_var(&t)) {
                     let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
                     e.kind = ExprKind::ExternCall(num_call("neg", &v, vec![inner], span));
@@ -6491,6 +6617,11 @@ impl FnCtx<'_> {
                 } else {
                     (self.expr(l, scopes)?, self.expr(r, scopes)?)
                 };
+                if let Some(t) = self.struct_operator(op, l, r, &lt, &rt, span, scopes)? {
+                    e.kind = std::mem::replace(&mut l.kind, ExprKind::Bool(false));
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
                 let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or) && !op.bitwise();
@@ -7138,6 +7269,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
                 json_rules: Vec::new(),
@@ -7901,6 +8033,231 @@ impl FnCtx<'_> {
         e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
         e.ty = Some(ret.clone());
         Ok(ret)
+    }
+
+    /// `-a` of a struct with a function marked `@Operator.negate`, `~a` with
+    /// `@Operator.bit_not`: its call, left in `x`, which is checked already.
+    fn struct_unary(&self, op: UnOp, x: &mut Expr, t: &Type, span: Span, scopes: &Scopes) -> Result<Option<Type>> {
+        let sign = match op {
+            UnOp::Neg => "negate",
+            UnOp::BitNot => "bit_not",
+            UnOp::Not => return Ok(None),
+        };
+        let Type::Struct(s, _) = t else { return Ok(None) };
+        let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(s.as_str()) };
+        let mut named: Vec<&String> = iface.into_iter().flatten().filter(|(_, sig)| sig.operators.iter().any(|o| o.0 == sign)).map(|(f, _)| f).collect();
+        named.sort();
+        if let [f, g, ..] = named.as_slice() {
+            return Err(CompileError::new(format!("`{}{t}` may be `{s}.{f}` or `{s}.{g}`: call the one you mean", if op == UnOp::Neg { "-" } else { "~" }), span));
+        }
+        let Some(f) = named.pop().cloned() else { return Ok(None) };
+        // The checked value stands in as a variable while the call is checked.
+        let name = fresh("operand");
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(name.clone(), t.clone())]));
+        let mut args = vec![Expr::new(ExprKind::Var(name), x.span)];
+        let sig = self.method_sig(s, &f, span)?;
+        let ty = self.call(&format!("{s}.{f}"), &sig, &mut args, &inner, span)?;
+        args[0] = std::mem::replace(x, Expr::new(ExprKind::Bool(false), span));
+        *x = Expr::new(if *s == self.module { ExprKind::Call(f, args) } else { ExprKind::RemoteCall(s.clone(), f, args) }, span);
+        Ok(Some(ty))
+    }
+
+    /// `a < b` where a side is a struct: the operator and the sides, checked.
+    fn compared_structs(&self, e: &Expr, scopes: &Scopes) -> Result<Option<(BinOp, Expr, Expr)>> {
+        let ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), l, r) = &e.kind else { return Ok(None) };
+        let (mut l, mut r) = ((**l).clone(), (**r).clone());
+        let sides = [self.expr(&mut l, scopes)?, self.expr(&mut r, scopes)?];
+        Ok(sides.iter().any(|t| matches!(t, Type::Struct(..))).then_some((*op, l, r)))
+    }
+
+    /// `a + b` where a side is a struct with a function marked
+    /// `@Operator.add` that takes both: its call, left in `l`. Both sides are
+    /// checked already.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_operator(&self, op: BinOp, l: &mut Expr, r: &mut Expr, lt: &Type, rt: &Type, span: Span, scopes: &Scopes) -> Result<Option<Type>> {
+        let compares = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        let sign = match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "subtract",
+            BinOp::Mul => "multiply",
+            BinOp::Div => "divide",
+            BinOp::Rem => "remainder",
+            BinOp::BitAnd => "bit_and",
+            BinOp::BitOr => "bit_or",
+            BinOp::BitXor => "bit_xor",
+            BinOp::Shl => "shift_left",
+            BinOp::Shr => "shift_right",
+            _ if compares => "compare",
+            _ => return Ok(None),
+        };
+        let mut structs: Vec<&str> = Vec::new();
+        for t in [lt, rt] {
+            if let Type::Struct(s, _) = t {
+                if !structs.contains(&s.as_str()) {
+                    structs.push(s);
+                }
+            }
+        }
+        // The checked sides stand in as variables while the calls are checked.
+        let (a, b) = (fresh("left"), fresh("right"));
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(a.clone(), lt.clone()), (b.clone(), rt.clone())]));
+        let var = |n: &str, at: Span| Expr::new(ExprKind::Var(n.into()), at);
+        let mut fits: Vec<(bool, String, Expr, Type, Expr)> = Vec::new();
+        let mut takes = Vec::new();
+        let mut swapped = false;
+        let mut wrong = None;
+        // As written first, then the other way around.
+        for swap in [false, true] {
+            if !fits.is_empty() {
+                break;
+            }
+            swapped = swap;
+            for s in &structs {
+                let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
+                let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operators.iter().any(|o| o.0 == sign && (o.1 || !swap)) && sig.params.len() == 2).collect();
+                named.sort_by_key(|(n, _)| n.to_string());
+                for (f, sig) in named {
+                    let mut args = vec![var(&a, l.span), var(&b, r.span)];
+                    let mut types = [lt, rt];
+                    if swap {
+                        args.reverse();
+                        types.reverse();
+                    } else {
+                        let side = |t: &Type| if t.members().len() > 1 { format!("({t})") } else { t.to_string() };
+                        takes.push(format!("`{} {op} {}`", side(&sig.params[0]), side(&sig.params[1])));
+                    }
+                    let made = |args: Vec<Expr>| Expr::new(if *s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.to_string(), f.clone(), args) }, span);
+                    let written = made(args.clone());
+                    match self.call(&format!("{s}.{f}"), sig, &mut args, &inner, span).map(|t| (made(args), t)) {
+                        Ok((call, t)) => fits.push((sig.params[0] == *types[0] && sig.params[1] == *types[1], format!("{s}.{f}"), call, t, written)),
+                        // The sides fit, so it is something else: a function
+                        // that is not `pure` in one that is.
+                        Err(e) if sig.type_params.is_empty() && sig.params.iter().zip(types).all(|(p, t)| fits_type(p, t, true)) => wrong = Some(e),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        if fits.len() > 1 && fits.iter().any(|f| f.0) {
+            fits.retain(|f| f.0);
+        }
+        if fits.len() > 1 {
+            return Err(CompileError::new(format!("`{lt} {op} {rt}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
+        }
+        let Some((_, _, mut call, mut t, written)) = fits.pop() else {
+            if let Some(e) = wrong {
+                return Err(e);
+            }
+            if takes.is_empty() {
+                return Ok(None);
+            }
+            return Err(CompileError::new(format!("operator `{op}` cannot be applied to `{lt}` and `{rt}` (there is {})", takes.join(", ")), span));
+        };
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        // The left side is evaluated first, also as the second argument.
+        let plain = |e: &Expr| matches!(e.kind, ExprKind::Var(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_));
+        if swapped && !plain(l) && !plain(r) {
+            let mut both = Expr::new(
+                ExprKind::Lambda(Box::new(Lambda {
+                    params: vec![(a.clone(), Some(lt.clone()), l.span), (b.clone(), Some(rt.clone()), r.span)],
+                    ret: Some(t.clone()),
+                    body: vec![Stmt::Return { value: Some(written), span }],
+                    expr_body: true,
+                })),
+                span,
+            );
+            self.lambda(&mut both, None, scopes)?;
+            let sides = [&mut *l, &mut *r].map(|x| std::mem::replace(x, Expr::new(ExprKind::Bool(false), span)));
+            call = Expr::new(ExprKind::Apply(Box::new(both), sides.into()), span);
+        }
+        for (name, side) in [(&a, &mut *l), (&b, &mut *r)] {
+            let mut value = Some(std::mem::replace(side, Expr::new(ExprKind::Bool(false), span)));
+            put(&mut call, name, &mut value);
+        }
+        if compares {
+            let op = match op {
+                BinOp::Lt if swapped => BinOp::Gt,
+                BinOp::Gt if swapped => BinOp::Lt,
+                BinOp::Le if swapped => BinOp::Ge,
+                BinOp::Ge if swapped => BinOp::Le,
+                op => op,
+            };
+            let (eq, atom) = match op {
+                BinOp::Lt => (BinOp::Eq, "less"),
+                BinOp::Gt => (BinOp::Eq, "greater"),
+                BinOp::Le => (BinOp::Ne, "greater"),
+                _ => (BinOp::Ne, "less"),
+            };
+            let atom = Expr { ty: Some(Type::AtomLit(atom.into())), ..Expr::new(ExprKind::Atom(atom.into()), span) };
+            call = Expr::new(ExprKind::Binary(eq, Box::new(call), Box::new(atom)), span);
+            t = Type::Bool;
+        }
+        call.ty = Some(t.clone());
+        *l = call;
+        Ok(Some(t))
+    }
+
+    /// `(Decimal) x`, `(float) price`: the call of the `@Operator.cast`
+    /// function, of the struct on either side, that takes one and gives the other.
+    fn struct_cast(&self, x: &mut Expr, from: &Type, target: &Type, span: Span, scopes: &Scopes) -> Result<ExprKind> {
+        let mut structs: Vec<&str> = Vec::new();
+        for t in [from, target] {
+            if let Type::Struct(s, _) = t {
+                if !structs.contains(&s.as_str()) {
+                    structs.push(s);
+                }
+            }
+        }
+        let name = fresh("operand");
+        let mut inner = scopes.clone();
+        inner.push(HashMap::from([(name.clone(), from.clone())]));
+        let mut fits: Vec<(bool, String, Expr)> = Vec::new();
+        let mut casts = Vec::new();
+        for s in &structs {
+            let iface = if *s == self.module { Some(self.sigs) } else { self.others.get(*s) };
+            let mut named: Vec<_> = iface.into_iter().flatten().filter(|(_, sig)| sig.operators.iter().any(|o| o.0 == "cast") && sig.params.len() == 1).collect();
+            named.sort_by_key(|(n, _)| n.to_string());
+            for (f, sig) in named {
+                casts.push(format!("`{}` to `{}`", sig.params[0], sig.ret));
+                let args = vec![Expr::new(ExprKind::Var(name.clone()), x.span)];
+                let mut call = Expr::new(if *s == self.module { ExprKind::Call(f.clone(), args) } else { ExprKind::RemoteCall(s.to_string(), f.clone(), args) }, span);
+                if matches!(self.expr(&mut call, &inner), Ok(t) if t == *target) {
+                    fits.push((sig.params[0] == *from, format!("{s}.{f}"), call));
+                }
+            }
+        }
+        if fits.len() > 1 && fits.iter().any(|f| f.0) {
+            fits.retain(|f| f.0);
+        }
+        if fits.len() > 1 {
+            return Err(CompileError::new(format!("`({target})` of a `{from}` may be `{}` or `{}`: call the one you mean", fits[0].1, fits[1].1), span));
+        }
+        let Some((_, _, mut call)) = fits.pop() else {
+            let there = if casts.is_empty() { String::new() } else { format!(" (there are casts of {})", casts.join(", ")) };
+            return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`{there}"), span));
+        };
+        fn put(e: &mut Expr, name: &str, value: &mut Option<Expr>) {
+            if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                if let Some(v) = value.take() {
+                    *e = v;
+                }
+                return;
+            }
+            e.children_mut().into_iter().for_each(|c| put(c, name, value));
+        }
+        let mut value = Some(std::mem::replace(x, Expr::new(ExprKind::Bool(false), span)));
+        put(&mut call, &name, &mut value);
+        Ok(call.kind)
     }
 
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
@@ -12049,7 +12406,7 @@ fn printable(t: &Type, span: Span) -> Result<()> {
             span,
         )),
         Type::Struct(..) => Err(CompileError::new(
-            format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
+            format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own, which goes in without a call if it is an `@Operator.cast(implicit: true)`)"),
             span,
         )),
         t if *t == crate::html::html_type() => Err(CompileError::new(
@@ -13248,6 +13605,55 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     coerce_value(expected, e, found).map_err(|err| if entry && err.span == span { keyword_error(expected, found, span).unwrap_or(err) } else { err })
 }
 
+/// An `@Operator.cast(implicit: true)` function that the module being
+/// checked can see.
+#[derive(Clone)]
+struct ImplicitCast {
+    takes: Type,
+    gives: Type,
+    module: String,
+    function: String,
+}
+
+thread_local! {
+    /// The implicit casts the module being checked can see.
+    static IMPLICIT: std::cell::RefCell<Vec<ImplicitCast>> = Default::default();
+}
+
+/// Turns `e` into the call of the `@Operator.cast(implicit: true)` function
+/// that makes an `expected` of it, if there is one. One cast at most: what
+/// the function takes has to fit without another.
+///
+/// Its place among the ways of [`coerce`] is the last: what fits without it
+/// is left as it is.
+fn implicit_cast(expected: &Type, e: &mut Expr, found: &Type) -> Result<bool> {
+    if !matches!(expected, Type::Struct(..)) && !matches!(found, Type::Struct(..)) {
+        return Ok(false);
+    }
+    let casts = IMPLICIT.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let mut fits: Vec<(bool, Expr, ImplicitCast)> = Vec::new();
+    for c in casts.iter().filter(|c| c.gives == *expected) {
+        let mut x = e.clone();
+        x.ty = Some(found.clone());
+        if coerce(&c.takes, &mut x, found).is_ok() {
+            fits.push((c.takes == *found, x, c.clone()));
+        }
+    }
+    IMPLICIT.with(|c| *c.borrow_mut() = casts);
+    if fits.iter().any(|f| f.0) {
+        fits.retain(|f| f.0);
+    }
+    if let [(_, _, a), (_, _, b), ..] = fits.as_slice() {
+        return Err(CompileError::new(format!("a `{found}` becomes a `{expected}` through `{}.{}` or `{}.{}`: call the one you mean", a.module, a.function, b.module, b.function), e.span));
+    }
+    let Some((_, x, c)) = fits.pop() else { return Ok(false) };
+    let span = e.span;
+    // (With its module also in the struct's own: a default is copied to others.)
+    *e = Expr::new(ExprKind::RemoteCall(c.module, c.function, vec![x]), span);
+    e.ty = Some(expected.clone());
+    Ok(true)
+}
+
 fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     if expected == found {
         return Ok(());
@@ -13362,6 +13768,8 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             format!("type mismatch: expected `{expected}`, found `{found}`: an extern server's `server<{short}>` is the name of the library's process, and does not convert to a `pid`"),
             e.span,
         ))
+    } else if implicit_cast(expected, e, found)? {
+        Ok(())
     } else {
         expect_type(expected, found, e.span)
     }

@@ -51,6 +51,13 @@ struct Date(year: int, month: int, day: int) {
         return calendar.day_of_the_week(d.year, d.month, d.day);
     }
 
+    /// Whether `d` is earlier than `other`, the same day or later.
+    @Operator.compare
+    export function compare(d: Date, other: Date): Ordering {
+        const (day, that) = (days(d), days(other));
+        return day < that ? #less : day == that ? #equal : #greater;
+    }
+
     export function is_after(d: Date, other: Date): bool {
         return days(d) > days(other);
     }

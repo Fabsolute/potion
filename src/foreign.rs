@@ -108,24 +108,29 @@ pub fn check_bridges(src: &Sources, potion_modules: &[(String, PathBuf)]) -> Res
 /// deletes bridges of removed modules (all of them when `elixir = false`).
 /// A bridge is recognised by the `Elixir.Potion.X.abstr` it was compiled
 /// from, so a project's own `defmodule Potion.Other` is never deleted.
-pub fn write_bridges(project: &Project, outputs: &[crate::CompileOutput]) -> Result<(), String> {
+pub fn write_bridges(project: &Project, outputs: &[crate::CompileOutput], kept: &mut crate::kept::Kept) -> Result<(), String> {
     let out_dir = &project.output;
     let mut keep = Vec::new();
     if project.elixir {
-        let mut forms = Vec::new();
+        let (mut forms, mut new) = (Vec::new(), Vec::new());
         for out in outputs.iter().filter(|o| !o.extern_only && !o.bridge.is_empty()) {
             let name = crate::codegen::bridge_module(&out.module);
+            keep.push(format!("{name}.beam"));
+            if kept.is_built(&name, &out.bridge) {
+                continue;
+            }
             let abstr = out_dir.join(format!("{name}.abstr"));
             std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
             std::fs::write(&abstr, &out.bridge).map_err(|e| e.to_string())?;
             forms.push(abstr);
-            keep.push(format!("{name}.beam"));
+            new.push((name, &out.bridge));
         }
         let result = crate::erlc_all(&forms, out_dir);
         for abstr in &forms {
             let _ = std::fs::remove_file(abstr);
         }
         result?;
+        new.iter().for_each(|(name, bridge)| kept.built(name, bridge));
     }
     // The project's Potion modules themselves: a module removed from the
     // project leaves no `Potion.X.beam` (or `.so`) behind either.

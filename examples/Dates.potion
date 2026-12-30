@@ -13,7 +13,7 @@ module Dates {
     // +03:00.
     export function meeting(text: string): Option<(string, string, string)> {
         const at = DateTime.parse(text)?;
-        const later = at.add(Duration(hours: 1, minutes: 30));
+        const later = at + Duration(hours: 1, minutes: 30);
         return Ok((later.to_string(), later.to_string_at(180), later.date().to_string()));
     }
 
@@ -26,14 +26,14 @@ module Dates {
         const Ok(midnight) = new_year else {
             return (("", 0), #none, #none, #none, 0, false);
         };
-        const eve = midnight.add(Duration(minutes: -1));
+        const eve = midnight - Duration(minutes: 1);
         return (
             ends(day, 30),
             meeting("2026-12-23T09:00:00+01:00"),
             Date.new(2027, 2, 29),                // not a day: `#none`
             Date.new(2028, 2, 29),
             Date(2027, 1, 1).diff_days(day),
-            eve.is_before(midnight),
+            eve < midnight,
         );
     }
 }

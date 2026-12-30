@@ -1,0 +1,61 @@
+// Operators of structs: `@Operator.add` on a struct's function makes it the
+// `+` of the struct. The types of the two sides pick the function.
+// Run: potion run examples/Operators.potion demo
+
+struct Vector(x: float, y: float) {
+    @Operator.add
+    export function add(a: Vector, b: Vector): Vector -> Vector(a.x + b.x, a.y + b.y);
+
+    // `v * 2.0` and `2.0 * v`.
+    @Operator.multiply(commutative: true)
+    export function scale(v: Vector, k: float): Vector -> Vector(v.x * k, v.y * k);
+
+    // `v * w`, a number.
+    @Operator.multiply
+    export function dot(a: Vector, b: Vector): float -> a.x * b.x + a.y * b.y;
+
+    @Operator.negate
+    export function opposite(v: Vector): Vector -> v * -1.0;
+}
+
+// `<`, `<=`, `>` and `>=` come from one function.
+struct Version(major: int, minor: int) {
+    @Operator.compare
+    export function compare(a: Version, b: Version): Ordering {
+        const (x, y) = a.major == b.major ? (a.minor, b.minor) : (a.major, b.major);
+        return x < y ? #less : x == y ? #equal : #greater;
+    }
+}
+
+struct Access(bits: int) {
+    @Operator.bit_or
+    export function either(a: Access, b: Access): Access -> Access(a.bits | b.bits);
+
+    @Operator.bit_and
+    export function both(a: Access, b: Access): Access -> Access(a.bits & b.bits);
+}
+
+module Operators {
+    export function path(start: Vector, steps: list<Vector>): Vector {
+        let at = start;
+        for (const step in steps) {
+            at += step;
+        }
+        return at;
+    }
+
+    export function newest(versions: list<Version>): Version ->
+        List.reduce(versions, Version(0, 0), (a, b) -> a < b ? b : a);
+
+    export function demo(): (Vector, Vector, float, Version, bool) {
+        const v = Vector(1.0, 2.0);
+        const (read, write) = (Access(1), Access(2));
+        return (
+            path(v, [2.0 * v, v * 0.5]),
+            -v,
+            v * v,
+            newest([Version(1, 9), Version(1, 10), Version(0, 99)]),
+            (read | write) & write == write,
+        );
+    }
+}

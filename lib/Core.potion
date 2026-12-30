@@ -147,6 +147,10 @@ module Core {
     @annotation<Fn<..., unknown>>
     export native function deprecated(message: string): void;
 
+    /// How a value stands to another: what `Decimal.compare` and
+    /// other functions marked `@Operator.compare` give.
+    export type Ordering = #less | #equal | #greater;
+
     /// Gives a constant without a value the content of a file, read while
     /// compiling: the program needs the file no more. `path` starts at the
     /// folder of the `.potion` file, and the file is in the project. The

@@ -10,6 +10,7 @@ front end (`src/main.rs`).
 
 | File | Job |
 |---|---|
+| `kept.rs` | what a build keeps for the next one (`_build/.built`): unchanged modules, valid regexes |
 | `lexer.rs` | source text to tokens |
 | `parser.rs` | recursive-descent parser; the grammar is in the file's header comment |
 | `ast.rs` | the syntax tree |

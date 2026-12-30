@@ -1,7 +1,7 @@
 # Command line
 
 ```text
-potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
+potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback] [--clean]
 potion check [<file.potion>...] [-I <dir>]
 potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
 potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
@@ -19,8 +19,11 @@ potion deps  [update]
 - `build` compiles the given files, and the Potion modules they call, to
   `.beam` files (and `.so` files for pure functions). In a project, without
   files, it compiles the whole project, its Erlang and Elixir files, and
-  fetches missing Hex packages.
-- `check` type-checks only, prints warnings, and writes nothing.
+  fetches missing Hex packages. A module whose generated code is the same as
+  in the last build is not compiled again; `--clean` deletes what earlier
+  builds made and compiles everything anew (Hex packages stay; `test` and
+  `release` take it too).
+- `check` type-checks only, prints warnings, and writes no code.
 - `--name shop@10.0.0.5` (`start`, `run`) starts the VM as a node of that
   name, which other nodes reach with `Node.connect` and `App.on(node)`;
   without it the program is no node. See [Nodes](nodes.md).
@@ -211,6 +214,7 @@ keeps no history: `potion repl < session.txt`.
 | `-I <dir>` | extra directory to search for modules and shared externs (repeatable) |
 | `--emit-erl` | also write the generated code as readable Erlang (`Potion.<Module>.erl`) |
 | `--keep-abstr` | keep the Erlang abstract format file that Erlang compiled (`Potion.<Module>.abstr`) |
+| `--clean` | delete what earlier builds made first (`build`, `test`, `release`) |
 | `--no-nif` | build no Rust; pure functions run as BEAM code |
 | `--beam-fallback` | also compile pure functions to BEAM code, used when the native code cannot produce a result |
 
