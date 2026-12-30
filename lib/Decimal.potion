@@ -29,6 +29,12 @@ struct Decimal(units: int, digits: int): SqlValue<string>, JsonValue<number | st
         },
     };
 
+    /// The number `x` is written as: `(Decimal) 19.9` is 19.9. What a
+    /// calculation with floats has lost stays lost: `(Decimal) (0.1 + 0.2)`
+    /// is 0.30000000000000004.
+    @Operator.cast
+    export function from_float(x: float): Decimal -> of(Float.to_string(x));
+
     /// `n`, exactly.
     @Operator.cast(implicit: true)
     export function from_int(n: int): Decimal -> Decimal(n, 0);
