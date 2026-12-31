@@ -367,6 +367,7 @@ impl Shared {
                         deprecated: None,
                         operators: Vec::new(),
                         unique: false,
+                        quiet: false,
                         json_keys: Vec::new(),
                         json_rules: Vec::new(),
                     };

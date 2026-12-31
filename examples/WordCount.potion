@@ -1,0 +1,49 @@
+// Everyday functions of `String`, `List` and `Map`, on a text and on some
+// orders.
+//
+//   potion run examples/WordCount.potion words
+//   potion run examples/WordCount.potion orders
+
+struct Order(item: string, price: Decimal, paid: bool);
+
+module WordCount {
+    const TEXT = "the tea and the cake, the end";
+
+    // How often each word is there, as lines of a table.
+    export function words(): list<string> {
+        const counts = TEXT |> String.replace(",", "") |> String.split(" ") |> List.frequencies();
+        const width = List.max([(word, _) in counts -> String.length(word)]) ?? 0;
+        return [(word, n) in counts -> "${String.pad_end(word, width)} ${String.repeat("*", n)}"];
+    }
+
+    // The words by their length, the longest one, and pairs of words.
+    export function groups(): (map<int, list<string>>, Option<string>, list<list<string>>) {
+        const words = TEXT |> String.replace(",", "") |> String.split(" ") |> List.unique();
+        return (List.group_by(words, String.length), List.max_by(words, String.length), List.chunk(words, 2));
+    }
+
+    // "tea=4.50!" is an order that is paid.
+    function order(line: string): Option<Order> {
+        const (item, rest) = String.split_once(line, "=")?;
+        const price = Decimal.parse(String.replace(rest, "!", ""))?;
+        return Ok(Order(String.capitalize(item), price, String.ends_with(rest, "!")));
+    }
+
+    export function orders(): (list<Decimal>, list<string>, list<string>) {
+        const orders = List.flat_map(["tea=4.50!", "cake=12", "no order", "rum=9.90!"], (line) -> match (order(line)) {
+            Ok(o) -> [o],
+            #none -> [],
+        });
+        const (paid, open) = List.partition(orders, (o) -> o.paid);
+        return (
+        // `Decimal` has an order of its own, which `List.sort` does not know.
+        List.sort_with([o in orders -> o.price], Decimal.compare),
+            [o in paid -> o.item],
+            [o in open -> o.item],
+        );
+    }
+
+    // What two shops have together.
+    export function stock(): map<string, int> ->
+        {"tea": 3, "cake": 1} |> Map.merge_with({"tea": 2, "rum": 4}, (here, there) -> here + there) |> Map.drop(["cake"]);
+}

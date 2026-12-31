@@ -14,6 +14,7 @@
 //! [`check_extern_calls`] look at the file of each call. The declaration's
 //! `type`s, private functions and structs are visible in every part.
 
+use crate::allow::Kind as Lint;
 use std::path::{Path, PathBuf};
 
 use crate::arity;
@@ -256,7 +257,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
         let mut main = per_file[mk][mi].clone();
         let others = at.iter().filter(|&&(k, i)| (k, i) != (mk, mi) && !is_test_file(&files[k].0)).count();
         if main.partial && others == 0 {
-            warnings.push(Warning::new(
+            warnings.push(Warning::new(Lint::LonePartial,
                 format!(
                     "`partial {} {}` has no other part: the other parts go in `{main_name}.<part>.potion` files next to `{main_name}.potion`",
                     main.kind(),
@@ -360,6 +361,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
             main.private_structs.extend(part.private_structs);
             main.uses.extend(part.uses);
             main.annotations.extend(part.annotations);
+            main.allows.extend(part.allows);
             main.consts.extend(part.consts);
             for e in part.externs {
                 if let Some(prev) = main.externs.iter().find(|x| x.name == e.name) {

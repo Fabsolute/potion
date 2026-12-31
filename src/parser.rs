@@ -53,6 +53,7 @@
 //! pipe     := expr "|>" (call "?"? | lambda)   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; `x |> v -> e`; between `+` and comparisons)
 //! ```
 
+use crate::allow::Allow;
 use crate::ast::*;
 use crate::error::{CompileError, Result, Span};
 use crate::lexer::{SqlPart, TemplatePart, Tok, Token};
@@ -233,7 +234,12 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         namespace = Some(path);
     }
     let mut uses = Vec::new();
-    while p.word("use") {
+    loop {
+        p.end_allows(0);
+        p.allow_lines(false)?;
+        if !p.word("use") {
+            break;
+        }
         let span = p.advance().span;
         let (path, _) = p.path()?;
         // `use Json.decode;`: a name in lower case is a function of a module.
@@ -287,9 +293,15 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     if p.word("namespace") {
         return Err(CompileError::new("`namespace` comes first in a file, before any `use`", p.span()));
     }
+    p.allow_names = uses.iter().filter(|u| u.path == crate::allow::MODULE).filter_map(|u| u.function.clone()).map(|(f, alias)| (f, alias, false)).collect();
     let mut externs = Vec::new();
     let mut sql_externs = Vec::new();
-    while *p.peek() == Tok::Extern && !p.at_extern_server() {
+    loop {
+        p.end_allows(0);
+        p.allow_lines(false)?;
+        if *p.peek() != Tok::Extern || p.at_extern_server() {
+            break;
+        }
         if p.at_extern_sql() {
             sql_externs.push(p.extern_sql()?);
         } else {
@@ -305,7 +317,8 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
                 span,
             ));
         }
-        return Ok(extern_file(span, externs, sql_externs));
+        p.no_open_allows(0)?;
+        return Ok(Module { allows: p.allows, ..extern_file(span, externs, sql_externs) });
     }
     if p.word("use") || p.word("namespace") {
         return Err(CompileError::new("`namespace` and `use` go at the top of the file, before extern declarations", p.span()));
@@ -313,6 +326,8 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     // Any number of `struct`s and at most one `module`, in any order.
     let mut decls: Vec<Module> = Vec::new();
     loop {
+        p.end_allows(0);
+        p.allow_lines(false)?;
         // Extern blocks may also come between the declarations.
         if *p.peek() == Tok::Extern && !p.at_extern_server() {
             if p.at_extern_sql() {
@@ -445,16 +460,10 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     if decls.is_empty() {
         return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server` or `provide`"));
     }
-    while *p.peek() == Tok::Extern {
-        if p.at_extern_sql() {
-            sql_externs.push(p.extern_sql()?);
-        } else {
-            externs.push(p.extern_module()?);
-        }
-    }
+    p.no_open_allows(0)?;
     p.expect(Tok::Eof)?;
     check_extern_structs(&externs)?;
-    let stray = attach_docs(&p.tokens, &mut decls);
+    let stray = attach_docs(&p.tokens, &p.allows, &mut decls);
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls
         .iter()
@@ -478,6 +487,12 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         module.externs.extend(provide::externs());
     }
     module.structs = decls;
+    module.allows = p.allows;
+    for (function, _, _) in p.allow_names.iter().filter(|(_, _, used)| *used) {
+        let mark = |u: &mut Use| u.used |= u.path == crate::allow::MODULE && u.function.as_ref().is_some_and(|(f, _)| f == function);
+        module.uses.iter_mut().for_each(mark);
+        module.structs.iter_mut().flat_map(|m| &mut m.uses).for_each(mark);
+    }
     Ok(module)
 }
 
@@ -521,6 +536,8 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         tests: Default::default(),
         docs: Default::default(),
         annotations: Vec::new(),
+        allows: Vec::new(),
+        quiet: Vec::new(),
         consts: Vec::new(),
         lib: false,
         replaced: Vec::new(),
@@ -597,11 +614,15 @@ pub fn is_block(name: &str) -> bool {
 
 /// Gives the `///` lines of `tokens` to the declarations, functions,
 /// `type`s, patterns and sigils that start on the line below them. Returns where the others are.
-fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
+fn attach_docs(tokens: &[Token], allows: &[Allow], decls: &mut [Module]) -> Vec<Span> {
     let mut stray = Vec::new();
     for t in tokens {
         let Some((at, text)) = &t.doc else { continue };
-        let line = t.span.line;
+        let mut line = t.span.line;
+        // (`@Allow` lines may come between them too.)
+        while let Some(a) = allows.iter().find(|a| a.span.line == line && a.next.line > line) {
+            line = a.next.line;
+        }
         let target = decls.iter_mut().find_map(|d| {
             let span = if d.span.line == line {
                 Some(d.span)
@@ -1279,6 +1300,13 @@ struct Parser {
     /// enough for a warning (see [`crate::nesting`]).
     type_depth: usize,
     deep_types: Vec<Span>,
+    /// The `@Allow.<name>` lines read, each with the token after it while what
+    /// it is about is being read (see [`crate::allow`]).
+    allows: Vec<Allow>,
+    open_allows: Vec<(Allow, usize)>,
+    /// `use Allow.unused_use as quiet;`: the function, its name here, and
+    /// whether that is used.
+    allow_names: Vec<(String, String, bool)>,
 }
 
 type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
@@ -1317,6 +1345,14 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Takes out what `is` says, from `mark` on.
+fn extract_if<T>(xs: &mut Vec<T>, mark: usize, is: impl Fn(&T) -> bool) -> Vec<T> {
+    let tail = xs.split_off(mark.min(xs.len()));
+    let (out, kept): (Vec<T>, Vec<T>) = tail.into_iter().partition(|x| is(x));
+    xs.extend(kept);
+    out
+}
+
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
         let mut depth = 0u32;
@@ -1333,7 +1369,7 @@ impl Parser {
                 d
             })
             .collect();
-        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_native: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { depths, no_lambda: None, no_fn_type: None, tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, allow_many: false, field_names: Vec::new(), in_native: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new(), allows: Vec::new(), open_allows: Vec::new(), allow_names: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1640,16 +1676,111 @@ impl Parser {
     fn annotations(&mut self) -> Result<Vec<Annotation>> {
         let mut out = Vec::new();
         while *self.peek() == Tok::At {
+            if self.allow()? {
+                continue;
+            }
             let span = self.advance().span;
             if !matches!(self.peek(), Tok::Ident(_)) {
                 return Err(self.unexpected("the name of an annotation after `@`, as in `@deprecated(\"use f2\")`"));
             }
-            let (name, _) = self.path()?;
+            let (mut name, _) = self.path()?;
+            if self.allowed_name(&name) == Some(crate::allow::Kind::UnusedResult) {
+                name = crate::allow::IN_CALLERS.to_string();
+            }
             let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
             let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
             out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span, on: span, key: None, problem: None, asks: Vec::new() });
         }
         Ok(out)
+    }
+
+    /// The warning an annotation's name allows: `Allow.unused_use`, or what
+    /// `use Allow.unused_use as quiet;` made of it.
+    fn allowed_name(&mut self, name: &str) -> Option<crate::allow::Kind> {
+        if let Some((f, _, used)) = self.allow_names.iter_mut().find(|(_, alias, _)| alias == name) {
+            *used = true;
+            return crate::allow::Kind::named(f);
+        }
+        crate::allow::Kind::named(name.strip_prefix(crate::allow::MODULE)?.strip_prefix('.')?)
+    }
+
+    /// Reads one `@Allow.<name>`, if one is here. (With `in_callers: true` it
+    /// is an annotation like others.)
+    fn allow(&mut self) -> Result<bool> {
+        let start = self.pos;
+        if *self.peek() != Tok::At || !matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+            return Ok(false);
+        }
+        let span = self.advance().span;
+        let (name, _) = self.path()?;
+        let Some(kind) = self.allowed_name(&name) else {
+            self.pos = start;
+            return Ok(false);
+        };
+        if self.eat(&Tok::LParen) {
+            let args = self.args()?;
+            let given = match args.as_slice() {
+                [] => Some(false),
+                [Expr { kind: ExprKind::NamedArg(n, v), .. }] if n == "in_callers" => if let ExprKind::Bool(b) = v.kind { Some(b) } else { None },
+                [Expr { kind: ExprKind::Bool(b), .. }] => Some(*b),
+                _ => None,
+            };
+            match given {
+                Some(false) => {}
+                Some(true) if kind == crate::allow::Kind::UnusedResult => {
+                    self.pos = start;
+                    return Ok(false);
+                }
+                _ if kind == crate::allow::Kind::UnusedResult => return Err(CompileError::new("`@Allow.unused_result` takes `in_callers: true` or nothing", span)),
+                _ => return Err(CompileError::new(format!("`@Allow.{}` takes no arguments", kind.name()), span)),
+            }
+        }
+        // (An expression may be read twice.)
+        self.allows.retain(|a| a.span != span);
+        self.open_allows.retain(|(a, _)| a.span != span);
+        let (at, next) = (self.pos, self.span());
+        for (_, after) in self.open_allows.iter_mut().filter(|(_, after)| *after == start) {
+            *after = at;
+        }
+        self.open_allows.push((Allow { kind, span, next, end: next }, at));
+        Ok(true)
+    }
+
+    /// The `@Allow` lines before a statement, a `use` line or a declaration.
+    /// `annotated`: other annotations may follow.
+    fn allow_lines(&mut self, annotated: bool) -> Result<()> {
+        while self.allow()? {}
+        if !annotated && *self.peek() == Tok::At {
+            let span = self.span();
+            let anns = self.annotations()?;
+            let message = match anns.first() {
+                Some(a) if a.name == crate::allow::IN_CALLERS => "`@Allow.unused_result(in_callers: true)` goes on a function: it is about the calls of it".to_string(),
+                Some(a) if a.name.starts_with("Allow.") => format!("there is no warning `{}`: there is {}", &a.name["Allow.".len()..], crate::allow::names()),
+                Some(a) => format!("`@{}` does not go here: an annotation goes on a function or on a struct's field, and only `@Allow` on other declarations and on statements", a.name),
+                None => "`@Allow` comes before what it is about".to_string(),
+            };
+            return Err(CompileError::new(message, anns.first().map_or(span, |a| a.span)));
+        }
+        Ok(())
+    }
+
+    /// Ends the `@Allow`s after the first `mark` whose statement or
+    /// declaration has been read.
+    fn end_allows(&mut self, mark: usize) {
+        let pos = self.pos;
+        let end = self.tokens[pos.saturating_sub(1)].span;
+        for (a, _) in extract_if(&mut self.open_allows, mark, |(_, after)| pos > *after) {
+            self.allows.push(Allow { end, ..a });
+        }
+    }
+
+    /// At the end of a block or a file.
+    fn no_open_allows(&mut self, mark: usize) -> Result<()> {
+        self.end_allows(mark);
+        match self.open_allows.get(mark) {
+            Some((a, _)) => Err(CompileError::new(format!("`@Allow.{}` comes before what it is about, and nothing follows it", a.kind.name()), a.span)),
+            None => Ok(()),
+        }
     }
 
     fn at_const(&self) -> bool {
@@ -1812,8 +1943,11 @@ impl Parser {
         // `for server`: its `call`s and `cast`s, written without the state.
         let outer_server = std::mem::replace(&mut self.in_server, server);
         self.iface_target = target.clone();
+        let mark = self.open_allows.len();
         let result = (|| -> Result<()> {
             while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+                self.end_allows(mark);
+                self.allow_lines(false)?;
                 if *self.peek() == Tok::Export {
                     return Err(CompileError::new("an interface's functions are not marked `export`: every implementation exports them", self.span()));
                 }
@@ -1932,7 +2066,11 @@ impl Parser {
         let mut field_annotations: Vec<Annotation> = Vec::new();
         while *self.peek() != Tok::RParen {
             // `@Json.name("created_at") created: DateTime`.
+            let mark = self.open_allows.len();
             let mut anns = self.annotations()?;
+            if let Some((a, _)) = self.open_allows.get(mark) {
+                return Err(CompileError::new("a field has no warnings: write `@Allow` above the `struct`, or above the line that has the warning", a.span));
+            }
             if !(matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon)) {
                 return Err(self.unexpected("a field (`name: type`)"));
             }
@@ -2124,7 +2262,10 @@ impl Parser {
         // `Cache();`, `Counter(count: 5) as Clicks;`, `Payments();`: a server
         // with its initial state, or a supervisor (told apart once the
         // modules are known: `resolve::qualified_types`).
+        let mark = self.open_allows.len();
         while *self.peek() != Tok::RBrace {
+            self.end_allows(mark);
+            self.allow_lines(false)?;
             if self.word("child") && matches!(self.tok_at(1), Some(Tok::Ident(_))) && self.tok_at(2) == Some(&Tok::Assign) {
                 return Err(CompileError::new(
                     "a supervisor lists its children: `Cache();`, `Payments();`, and names a copy with `as`: `Cache() as Sessions;`",
@@ -2361,7 +2502,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
+            patterns: Vec::new(), sigils: Vec::new(), native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), allows: Vec::new(), quiet: Vec::new(), consts: Vec::new(), lib: false, replaced: Vec::new(),
         })
     }
 
@@ -2377,7 +2518,13 @@ impl Parser {
         let mut tests: Vec<TestBlock> = Vec::new();
         let mut annotations: Vec<Annotation> = Vec::new();
         let mut consts: Vec<ConstDecl> = Vec::new();
+        let mark = self.open_allows.len();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            self.end_allows(mark);
+            self.allow_lines(true)?;
+            if *self.peek() == Tok::RBrace {
+                break;
+            }
             if self.at_const() {
                 consts.push(self.constant(Vec::new(), &consts)?);
                 continue;
@@ -2612,6 +2759,7 @@ impl Parser {
             functions.push(f);
             functions.append(&mut self.extra);
         }
+        self.no_open_allows(mark)?;
         self.expect(Tok::RBrace)?;
         Ok(Module {
             name,
@@ -2640,7 +2788,7 @@ impl Parser {
             parts: Vec::new(),
             migrations,
             patterns, sigils,
-            native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false, replaced: Vec::new(),
+            native: false, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), provide: Default::default(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, allows: Vec::new(), quiet: Vec::new(), consts, lib: false, replaced: Vec::new(),
         })
     }
 
@@ -2808,7 +2956,13 @@ impl Parser {
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
         let mut structure: Option<ExternStruct> = None;
+        let mark = self.open_allows.len();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            self.end_allows(mark);
+            self.allow_lines(false)?;
+            if *self.peek() == Tok::RBrace {
+                break;
+            }
             let fspan = self.span();
             let export = self.eat(&Tok::Export);
             if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
@@ -2938,6 +3092,7 @@ impl Parser {
             }
             functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, export, body, span: fspan });
         }
+        self.no_open_allows(mark)?;
         self.expect(Tok::RBrace)?;
         // In a body, a bare name calls a function of the block.
         let own: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
@@ -4193,13 +4348,20 @@ impl Parser {
     fn block(&mut self) -> Result<Vec<Stmt>> {
         self.expect(Tok::LBrace)?;
         let mut stmts = Vec::new();
+        let mark = self.open_allows.len();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            self.end_allows(mark);
+            self.allow_lines(false)?;
+            if *self.peek() == Tok::RBrace {
+                break;
+            }
             if self.word("provide") && self.tok_at(1) == Some(&Tok::LBrace) {
                 self.provide_statement(&mut stmts)?;
                 continue;
             }
             stmts.push(self.stmt()?);
         }
+        self.no_open_allows(mark)?;
         self.expect(Tok::RBrace)?;
         Ok(stmts)
     }

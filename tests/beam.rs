@@ -21271,3 +21271,284 @@ fn generic_server_errors() {
         assert!(err.contains(want), "{rest}: {err}");
     }
 }
+
+#[test]
+fn warnings_have_names_and_can_be_allowed() {
+    let check = |files: &[(&str, &str)]| -> Vec<(String, usize)> {
+        let sources = files.iter().map(|(f, s)| (PathBuf::from(f), s.to_string())).collect();
+        let outs = potion::compile_sources_with(sources, &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        assert!(!outs.iter().any(|o| o.module == "Allow"), "`Allow` is for the compiler only");
+        let mut ws: Vec<(String, usize)> = outs.iter().flat_map(|o| &o.warnings).map(|w| (w.kind.name().to_string(), w.span.line)).collect();
+        ws.sort_by_key(|(_, l)| *l);
+        ws
+    };
+    let named = |ws: &[(&str, usize)]| -> Vec<(String, usize)> { ws.iter().map(|(n, l)| (n.to_string(), *l)).collect() };
+    let src = r#"@Allow.unused_use
+use List.map;
+extern module lists {
+    @Allow.unused_extern
+    unchecked function reverse(xs: list<int>): list<int>;
+    unchecked function sort(xs: list<int>): list<int>;
+}
+struct Counter(n: int) {
+    export function add(c: Counter): Counter -> Counter(c.n + 1);
+    @Allow.unused_result(in_callers: true)
+    export function show(c: Counter): Counter -> c;
+    @Allow.unused_result(in_callers: true)
+    export function nothing(c: Counter): void { IO.println("${c.n}"); }
+}
+@Allow.unused_const
+@Allow.unused_function
+module D {
+    const A = 1;
+    function b(): int -> 1;
+    export function g(xs: list<int>, c: Counter): void {
+        List.each(xs, (x) -> {
+            @Allow.prefer_const
+            let y = x;
+            let z = y;
+            IO.println("${z}");
+        });
+        c.show();
+        c |> Counter.show();
+        c.add();
+        const _ = c.add();
+        @Allow.unused_result
+        c.add();
+        @Allow.unused_result
+        c.show();
+        @Allow.unused_allow
+        @Allow.lost_change
+        IO.println("");
+    }
+}
+"#;
+    let want = [("unused_extern", 6), ("unused_allow", 12), ("prefer_const", 24), ("unused_result", 29), ("unused_allow", 33)];
+    assert_eq!(check(&[("D.potion", src)]), named(&want));
+    // By its name after a `use`, which is then used.
+    assert_eq!(check(&[("U.potion", "use Allow.prefer_const as fine;\nmodule U { export function f(): int { @fine let x = 1; return x; } }")]), []);
+    // The message ends with the name.
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { function f(): int -> 1; }".into())], &[], &potion::Options::default()).unwrap();
+    let shown = outs[0].warnings[0].render("module M { function f(): int -> 1; }", "M.potion");
+    assert!(shown.lines().next().unwrap().ends_with(" [unused_function]"), "{shown}");
+    for (src, want) in [
+        ("module X { @Allow.nope export function f(): int -> 1; }", "module `Allow` has no function `nope`"),
+        ("module X { export function f(): int { return 1; @Allow.prefer_const } }", "nothing follows it"),
+        ("module X { @Allow.prefer_const }", "nothing follows it"),
+        ("struct X(@Allow.prefer_const n: int);", "a field has no warnings"),
+        ("module X { @Allow.unused_function(true) export function f(): int -> 1; }", "takes no arguments"),
+        ("module X { export function f(): int { @Allow.unused_result(in_callers: true) let x = 1; return x; } }", "goes on a function"),
+        ("module X { export function f(): int { @Json.min(3) let x = 1; return x; } }", "only `@Allow` on other declarations and on statements"),
+    ] {
+        let err = potion::compile_sources_with(vec![(PathBuf::from("X.potion"), src.into())], &[], &potion::Options::default()).err().map(|e| e.render()).unwrap_or_default();
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}
+
+// `[warnings] off` of potion.toml, with modules kept from the build before.
+#[test]
+fn warnings_off_in_a_project() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("warnings_off");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let toml = |more: &str| std::fs::write(dir.join("potion.toml"), format!("[project]\nname = \"quiet\"\nversion = \"0.1.0\"\n{more}")).unwrap();
+    std::fs::write(
+        dir.join("src/Quiet.potion"),
+        "partial module Quiet {\n    export function f(): int {\n        let x = 1;\n        return x;\n    }\n    @Allow.unused_function\n    function g(): int -> h();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/Quiet.more.potion"), "partial module Quiet {\n    export function h(): int {\n        @Allow.prefer_const\n        let y = 2;\n        return y;\n    }\n}\n").unwrap();
+    let build = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(&dir).stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    for (more, warns) in [("", 1), ("", 1), ("[warnings]\noff = [\"prefer_const\"]\n", 0), ("", 1)] {
+        toml(more);
+        let (code, stderr) = build();
+        assert_eq!((code, stderr.matches("[prefer_const]").count(), stderr.matches("warning:").count()), (Some(0), warns, warns), "{more}: {stderr}");
+    }
+    toml("[warnings]\noff = [\"prefer_consts\"]\n");
+    let (code, stderr) = build();
+    assert!(code == Some(1) && stderr.contains("prefer_consts") && stderr.contains("growing_list"), "{stderr}");
+}
+
+#[test]
+fn everyday_lib_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"module Every {
+    export function strings(): list<bool> -> [
+        String.starts_with("potion", "pot"), !String.starts_with("po", "pot"), String.starts_with("", ""),
+        String.ends_with("potion", "ion"), !String.ends_with("n", "ion"), String.ends_with("x", ""),
+        String.replace("a-b-c", "-", "+") == "a+b+c", String.replace("abc", "", "+") == "abc", String.replace("aaa", "aa", "b") == "ba",
+        String.slice("çotion", 0, 3) == "çot", String.slice("ab", 1, 9) == "b", String.slice("ab", 2, 1) == "",
+        String.slice("ab", -1, 2) == "", String.slice("ab", 0, -1) == "",
+        String.split_once("a=b=c", "=") == Ok(("a", "b=c")), String.split_once("a", "=") == #none, String.split_once("a", "") == #none,
+        String.pad_start("7", 3, "0") == "007", String.pad_start("ç", 4, "ab") == "abaç", String.pad_start("long", 2) == "long",
+        String.pad_end("tea", 5) == "tea  ", String.pad_end("tea", 5, "") == "tea",
+        String.trim_start("\t a ") == "a ", String.trim_end(" a \n") == " a",
+        String.repeat("ab", 3) == "ababab", String.repeat("ab", 0) == "", String.repeat("ab", -1) == "",
+        String.capitalize("istanbul") == "Istanbul", String.capitalize("") == "", String.capitalize("teaCup") == "TeaCup",
+        String.characters("çay") == ["ç", "a", "y"], List.length(String.characters("👩‍👩‍👧y")) == 2, String.characters("") == [],
+    ];
+
+    export function lists(none: list<int>): list<bool> -> [
+        List.group_by(["tea", "cake", "rum"], String.length) == {3: ["tea", "rum"], 4: ["cake"]},
+        List.frequencies(["a", "b", "a"]) == {"a": 2, "b": 1}, List.frequencies(none) == {},
+        List.partition([1, 2, 3], (x) -> x > 1) == ([2, 3], [1]),
+        List.chunk([1, 2, 3], 2) == [[1, 2], [3]], List.chunk([1, 2], 2) == [[1, 2]], List.chunk(none, 2) == [],
+        List.with_index(["a", "b"]) == [("a", 0), ("b", 1)],
+        List.find_index([1, 2, 2], (x) -> x == 2) == Ok(1), List.find_index([1], (x) -> x == 2) == #none,
+        List.count([1, 2, 3], (x) -> x > 1) == 2,
+        List.take_while([1, 2, 1], (x) -> x < 2) == [1], List.drop_while([1, 2, 1], (x) -> x < 2) == [2, 1], List.drop_while([1], (x) -> x < 2) == [],
+        List.min_by(["aa", "b", "c"], String.length) == Ok("b"), List.max_by(["a", "bb", "cc"], String.length) == Ok("bb"),
+        List.min_by(none, (x) -> x) == #none, List.max_by(none, (x) -> x) == #none,
+        List.sort_with([(Decimal) "2", (Decimal) "1.5", (Decimal) "10"], Decimal.compare) == [(Decimal) "1.5", (Decimal) "2", (Decimal) "10"],
+        // Stable.
+        List.sort_with(["bb", "a", "cc", "d"], (a, b) -> Int.compare(String.length(a), String.length(b))) == ["a", "d", "bb", "cc"],
+    ];
+
+    export function maps(): list<bool> -> [
+        {tea: 1, rum: 0} |> Map.merge({tea: 2}) == {tea: 2, rum: 0},
+        Map.merge_with({tea: 1}, {tea: 2, rum: 3}, (x, y) -> x - y) == {tea: -1, rum: 3},
+        Map.take({a: 1, b: 2}, [#a, #z]) == {a: 1}, Map.drop({a: 1, b: 2}, [#a, #z]) == {b: 2},
+    ];
+
+    export function chunk_none(n: int): list<list<int>> -> List.chunk([1], n);
+
+    export function sets(): list<bool> {
+        const s = Set.from(["b", "a", "b"]);
+        const other = Set.from(["a", "x"]);
+        return [
+            s.size() == 2, s.to_list() == ["a", "b"], s.contains("a"), !s.contains("x"), s.add("a") == s, s.remove("x") == s,
+            s.remove("b").to_list() == ["a"], s.union(other).to_list() == ["a", "b", "x"], s.intersection(other).to_list() == ["a"],
+            s.difference(other).to_list() == ["b"], !s.is_subset(other), Set.from(["x"]).is_subset(other), Set.from<string>([]).is_subset(s),
+            [x in s -> x] == ["a", "b"], Stream.to_list(s.iterate()) == ["a", "b"], s == Set.from(["a", "b"]),
+        ];
+    }
+}
+"#;
+    let src = src.replace("Int.compare(String.length(a), String.length(b))", "String.length(a) < String.length(b) ? #less : (String.length(a) > String.length(b) ? #greater : #equal)");
+    let dir = out_dir("everyday");
+    build_files(
+        &[("Every.potion", &src), ("Sets.potion", &read_example("Sets.potion")), ("WordCount.potion", &read_example("WordCount.potion"))],
+        &potion::Options::default(),
+        &dir,
+    );
+    let all = |f: &str| format!("[] =:= [I || {{I, V}} <- lists:enumerate('Potion.Every':{f}), V =/= true]");
+    assert_erlang(
+        &dir,
+        &[
+            &all("strings()"),
+            &all("lists([])"),
+            &all("maps()"),
+            &all("sets()"),
+            "badarg =:= (try 'Potion.Every':chunk_none(0) catch error:E -> E end)",
+            "'Potion.Sets':demo() =:= {[<<\"cake\">>, <<\"home\">>, <<\"tea\">>], [<<\"Cake and tea\">>], [<<\"home\">>], true, 1}",
+            "hd('Potion.WordCount':words()) =:= <<\"and  *\">>",
+            "'Potion.WordCount':groups() =:= {#{3 => [<<\"the\">>, <<\"tea\">>, <<\"and\">>, <<\"end\">>], 4 => [<<\"cake\">>]}, {ok, <<\"cake\">>}, [[<<\"the\">>, <<\"tea\">>], [<<\"and\">>, <<\"cake\">>], [<<\"end\">>]]}",
+            "begin {[_, _, _], [<<\"Tea\">>, <<\"Rum\">>], [<<\"Cake\">>]} = 'Potion.WordCount':orders(), true end",
+            "'Potion.WordCount':stock() =:= #{<<\"tea\">> => 5, <<\"rum\">> => 4}",
+        ],
+    );
+}
+
+#[test]
+fn everyday_lib_functions_in_pure_code() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"module PureEvery {
+    export pure function lists(xs: list<int>): ((list<int>, list<int>), list<(int, int)>, Option<int>, int, list<int>, list<int>) ->
+        (List.partition(xs, (x) -> x > 1), List.with_index(xs), List.find_index(xs, (x) -> x == 2), List.count(xs, (x) -> x > 1),
+         List.take_while(xs, (x) -> x < 2), List.drop_while(xs, (x) -> x < 2));
+
+    export pure function texts(s: string, part: string): (bool, bool) -> (String.starts_with(s, part), String.ends_with(s, part));
+}
+"#;
+    for mode in [Mode::Native, Mode::BeamOnly] {
+        let dir = out_dir(&format!("pure-everyday-{mode:?}"));
+        build_with("PureEvery.potion", src, &dir, mode);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("PureEvery"),
+                "'Potion.PureEvery':lists([1, 2, 1]) =:= {{[2], [1, 1]}, [{1, 0}, {2, 1}, {1, 2}], {ok, 1}, 1, [1], [2, 1]}",
+                "'Potion.PureEvery':lists([]) =:= {{[], []}, [], none, 0, [], []}",
+                "'Potion.PureEvery':texts(<<\"potion\">>, <<\"pot\">>) =:= {true, false}",
+                "'Potion.PureEvery':texts(<<\"ion\">>, <<\"potion\">>) =:= {false, false}",
+                "'Potion.PureEvery':texts(<<\"x\">>, <<>>) =:= {true, true}",
+            ],
+        );
+    }
+}
+
+#[test]
+fn reading_and_inspecting() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("inspect");
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |file: &Path, function: &str, input: &str| {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+            .arg("run")
+            .arg(file)
+            .arg(function)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let src = r#"struct User(name: string, tags: list<atom>);
+module Look {
+    export function shown(): void {
+        IO.inspect(User("A\"da", [#ok, #"two words"]), "user");
+        IO.inspect([1, 2] |> IO.inspect("list") |> List.first());
+        IO.inspect({tea: 1.5, coffee: true});
+        IO.inspect((bytes[1, 255], "ç☕\n\${x}", {} as map<string, int>));
+    }
+    export function lines(): void {
+        while (const Ok(line) = IO.read_line()) {
+            IO.println("[${line}]");
+        }
+        IO.print_error("sonç");
+    }
+}
+"#
+    .replace("{} as map<string, int>", "[1.0]");
+    let file = dir.join("Look.potion");
+    std::fs::write(&file, src).unwrap();
+    let (out, err) = run(&file, "shown", "");
+    let want = [
+        r#"user: User(name: "A\"da", tags: [#ok, #"two words"])"#,
+        "list: [1, 2]",
+        "(#ok, 1)",
+        "{#coffee: true, #tea: 1.5}",
+        r#"(bytes[1, 255], "ç☕\n\${x}", [1.0])"#,
+    ];
+    assert!(out.starts_with(&want.join("\n")), "{out}{err}");
+    assert!(!err.contains("warning"), "{err}");
+    let (out, err) = run(&file, "lines", "bir ç\r\niki\n\nüç");
+    assert!(out.starts_with("[bir ç]\n[iki]\n[]\n[üç]\n"), "{out}{err}");
+    assert!(err.contains("sonç") && !out.contains("sonç"), "{out}{err}");
+    let printing = Path::new("examples/Printing.potion");
+    let (out, err) = run(printing, "cheapest", "");
+    assert!(out.starts_with("prices: {#coffee: 45, #tea: 30}\nsorted: [30, 45]\n"), "{out}{err}");
+    let (out, err) = run(printing, "greet", " \nAda\n");
+    assert!(out.contains("Hello, Ada!") && err.contains("Please write a name."), "{out}{err}");
+    let (out, err) = run(Path::new("examples/Warnings.potion"), "demo", "");
+    assert!(out.starts_with("count: 2\ncount: 2\ncount: 3\n") && !err.contains("warning"), "{out}{err}");
+}

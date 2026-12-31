@@ -7,6 +7,7 @@ extern module lists {
     function foreach<T>(f: Fn<T, void>, xs: list<T>): void;
     unchecked function any<T>(test: Fn<T, bool>, xs: list<T>): bool;
     unchecked function sort<T>(xs: list<T>): list<T>;
+    unchecked function sort as sort_as<T>(in_order: Fn<T, T, bool>, xs: list<T>): list<T>;
     unchecked function keysort<K, T>(n: int, xs: list<(K, T)>): list<(K, T)>;
     unchecked function flatmap<T, U>(f: Fn<T, list<U>>, xs: list<T>): list<U>;
     unchecked function uniq<T>(xs: list<T>): list<T>;
@@ -14,8 +15,12 @@ extern module lists {
     unchecked function min<T>(xs: list<T>): T;
     unchecked function max<T>(xs: list<T>): T;
 }
+extern module maps {
+    unchecked function get<K, V>(key: K, m: map<K, V>, default: V): V;
+}
 extern module erlang {
     unchecked function length<T>(xs: list<T>): int;
+    unchecked function error(reason: #badarg): void;
 }
 
 /// Lists. Positions count from 0.
@@ -122,6 +127,12 @@ module List {
         }, keyed);
     }
 
+    /// The elements in the order `compare` gives, the smallest first; equal
+    /// elements keep their order. For structs with an order of their own, as
+    /// `Decimal`: `sort_with(prices, Decimal.compare)`.
+    export function sort_with<T>(xs: list<T>, compare: Fn<T, T, Ordering>): list<T> ->
+        lists.sort_as((a, b) -> compare(a, b) != #greater, xs);
+
     /// Pairs of the elements at the same positions, as long as the shorter
     /// list: `zip([1, 2, 3], ["a", "b"])` is `[(1, "a"), (2, "b")]`.
     export portable function zip<A, B>(xs: list<A>, ys: list<B>): list<(A, B)> {
@@ -202,4 +213,143 @@ module List {
     export portable function max<T>(xs: list<T>): Option<T>;
     function max([]) -> #none;
     function max(xs) -> Ok(lists.max(xs));
+
+    /// The element whose `key(x)` is the smallest in the order of `sort`, or
+    /// `#none` for an empty list. Of equal ones it is the first:
+    /// `min_by(words, String.length)` is the first shortest word.
+    export function min_by<T, K>(xs: list<T>, key: Fn<T, K>): Option<T> -> match (xs) {
+        [] -> #none,
+        _ -> {
+            const (_, _, x) = lists.min([(x, i) in with_index(xs) -> (key(x), i, x)]);
+            return Ok(x);
+        }
+    };
+
+    /// The element whose `key(x)` is the largest in the order of `sort`, or
+    /// `#none` for an empty list. Of equal ones it is the first.
+    export function max_by<T, K>(xs: list<T>, key: Fn<T, K>): Option<T> -> match (xs) {
+        [] -> #none,
+        _ -> {
+            const (_, _, x) = lists.max([(x, i) in with_index(xs) -> (key(x), -i, x)]);
+            return Ok(x);
+        }
+    };
+
+    /// The elements by their `key(x)`, in order in each group:
+    /// `group_by(["tea", "cake", "rum"], String.length)` is
+    /// `{3: ["tea", "rum"], 4: ["cake"]}`.
+    export function group_by<T, K>(xs: list<T>, key: Fn<T, K>): map<K, list<T>> {
+        let groups: map<K, list<T>> = {};
+        for (const (k, x) in reverse(map(xs, (x) -> (key(x), x)))) {
+            groups[k] = [x, ...maps.get(k, groups, [])];
+        }
+        return groups;
+    }
+
+    /// How often each element is there: `frequencies(["a", "b", "a"])` is
+    /// `{"a": 2, "b": 1}`.
+    export function frequencies<T>(xs: list<T>): map<T, int> {
+        let counts: map<T, int> = {};
+        for (const x in xs) {
+            counts[x] = maps.get(x, counts, 0) + 1;
+        }
+        return counts;
+    }
+
+    /// The elements for which `test` is true and those for which it is not,
+    /// each in order: `partition([1, 2, 3], (x) -> x > 1)` is
+    /// `([2, 3], [1])`.
+    export portable function partition<T>(xs: list<T>, test: Fn<T, bool>): (list<T>, list<T>) {
+        let yes: list<T> = [];
+        let no: list<T> = [];
+        for (const x in xs) {
+            if (test(x)) {
+                yes = [x, ...yes];
+            } else {
+                no = [x, ...no];
+            }
+        }
+        return (reverse(yes), reverse(no));
+    }
+
+    /// Lists of `n` elements in order; the last may be shorter:
+    /// `chunk([1, 2, 3], 2)` is `[[1, 2], [3]]`. `n < 1` raises `#badarg`.
+    export function chunk<T>(xs: list<T>, n: int): list<list<T>> {
+        if (n < 1) {
+            erlang.error(#badarg);
+        }
+        let chunks: list<list<T>> = [];
+        let part: list<T> = [];
+        let left = n;
+        for (const x in xs) {
+            part = [x, ...part];
+            left -= 1;
+            if (left == 0) {
+                chunks = [reverse(part), ...chunks];
+                part = [];
+                left = n;
+            }
+        }
+        return reverse(part == [] ? chunks : [reverse(part), ...chunks]);
+    }
+
+    /// Each element with its position: `with_index(["a", "b"])` is
+    /// `[("a", 0), ("b", 1)]`.
+    export portable function with_index<T>(xs: list<T>): list<(T, int)> {
+        let pairs: list<(T, int)> = [];
+        let i = 0;
+        for (const x in xs) {
+            pairs = [(x, i), ...pairs];
+            i += 1;
+        }
+        return reverse(pairs);
+    }
+
+    /// The position of the first element for which `test` is true, or
+    /// `#none`.
+    export portable function find_index<T>(xs: list<T>, test: Fn<T, bool>): Option<int> {
+        let i = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                return Ok(i);
+            }
+            i += 1;
+        }
+        return #none;
+    }
+
+    /// The number of elements for which `test` is true.
+    export portable function count<T>(xs: list<T>, test: Fn<T, bool>): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    /// The elements before the first for which `test` is false.
+    export portable function take_while<T>(xs: list<T>, test: Fn<T, bool>): list<T> {
+        let taken: list<T> = [];
+        for (const x in xs) {
+            if (!test(x)) {
+                break;
+            }
+            taken = [x, ...taken];
+        }
+        return reverse(taken);
+    }
+
+    /// The elements from the first for which `test` is false.
+    export portable function drop_while<T>(xs: list<T>, test: Fn<T, bool>): list<T> {
+        let rest = xs;
+        while (const [x, ...more] = rest) {
+            if (!test(x)) {
+                break;
+            }
+            rest = more;
+        }
+        return rest;
+    }
 }

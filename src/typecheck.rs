@@ -1,5 +1,6 @@
 //! Static type checking. Annotates every expression with its type.
 
+use crate::allow::Kind as Lint;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -57,6 +58,9 @@ pub struct Sig {
     pub unique: bool,
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
+    /// `@Allow.unused_result(in_callers: true)`: a call's result may be left
+    /// unused.
+    pub quiet: bool,
     /// `@Operator.multiply(commutative: true)`: the operators that a struct's
     /// function is, each with whether it also takes its sides the other way
     /// around (see `struct_operator`).
@@ -605,6 +609,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: f.bounds.clone(),
             annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
             operators: operators_of(module, &f.name),
+            quiet: marked(module, &f.name, crate::allow::IN_CALLERS).is_some(),
             deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
                 Some(ExprKind::Str(text)) => text.clone(),
                 _ => String::new(),
@@ -638,6 +643,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            quiet: false,
             operators: Vec::new(),
             unique: false,
             json_keys: json_keys(module),
@@ -690,6 +696,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            quiet: false,
             operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
@@ -741,6 +748,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            quiet: false,
             operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
@@ -796,6 +804,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
+        quiet: false,
         operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
@@ -876,6 +885,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            quiet: false,
             operators: Vec::new(),
             unique: false,
             json_keys: Vec::new(),
@@ -1194,6 +1204,7 @@ thread_local! {
     /// whether each was used.
     static FN_USES: std::cell::RefCell<Vec<(u32, String, String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The calls of `@deprecated` functions in the module being checked.
+    static QUIET_CALLS: std::cell::RefCell<Vec<Span>> = const { std::cell::RefCell::new(Vec::new()) };
     static DEPRECATED_CALLS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1919,6 +1930,7 @@ fn private_struct_leaks(module: &Module) -> Result<()> {
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
+    QUIET_CALLS.with(|q| q.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
         if crate::arity::plain(&f.name) == "module_info" {
@@ -2304,7 +2316,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         let takes = if server_self.is_some() { String::new() } else { format!("write `receives T` after the return type of `{}` for the messages it takes, or, ", f.name) };
         for span in selves {
             let message = format!("`self()` is a `pid<void>` here, which nothing can be sent to: {takes}to use the process only, write `const me: pid<void> = self();`");
-            lints.push(Warning::new(by_test(message), span));
+            lints.push(Warning::new(Lint::VoidSelf, by_test(message), span));
         }
         let lets = LETS.with(|l| std::mem::take(&mut *l.borrow_mut()));
         let reads = DB_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
@@ -2317,7 +2329,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 };
                 // (A lambda's body may be checked more than once.)
                 if !lints.iter().any(|w: &Warning| w.span == span && w.message == message) {
-                    lints.push(Warning::new(message, span));
+                    lints.push(Warning::new(Lint::PreferConst, message, span));
                 }
             }
         }
@@ -2361,6 +2373,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     }
     lints.extend(DEPRECATED_CALLS.with(|d| std::mem::take(&mut *d.borrow_mut())));
     module.lints = lints;
+    module.quiet = QUIET_CALLS.with(|q| std::mem::take(&mut *q.borrow_mut()));
     Ok(())
 }
 
@@ -2532,6 +2545,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
+                quiet: false,
                 operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
@@ -2612,6 +2626,13 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
     // The functions and fields of a plain struct are in its table.
     let tabled = module.fields.is_some() && !module.server && !module.extern_server;
     for a in &module.annotations {
+        // (The parser read its argument.)
+        if a.name == crate::allow::IN_CALLERS {
+            if let AnnotationTarget::Field(_) = &a.target {
+                return Err(CompileError::new("`@Allow.unused_result(in_callers: true)` goes on a function: it is about the calls of it", a.span));
+            }
+            continue;
+        }
         let (m, f, sig) = annotation_function(a, module, sigs, others)?;
         if sig.unique {
             let this = (&a.target, m.clone(), f.clone());
@@ -2632,6 +2653,9 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 a.span,
             ));
         };
+        if m == crate::allow::MODULE {
+            return Err(CompileError::new(format!("write `@Allow.{f}`: warnings are allowed by that name, or by one of `use Allow.{f} as ...;`"), a.span));
+        }
         let core = m == "Core";
         // (The compiler reads these itself, see `struct_operator`.)
         let operator = m == "Operator";
@@ -3056,12 +3080,19 @@ fn reached_from(module: &Module, names: &[String]) -> std::collections::HashSet<
 /// unused functions, unused `use` lines, and declared extern functions that
 /// are neither exported nor called in the file.
 pub fn warnings(module: &Module) -> Vec<Warning> {
+    warnings_without(module, &[])
+}
+
+/// [`warnings`] in a project whose potion.toml turns `off` some of them.
+pub fn warnings_without(module: &Module, off: &[Lint]) -> Vec<Warning> {
     let siblings: Vec<&Module> = module.structs.iter().collect();
     let mut out = file_warnings(module, &siblings);
     out.extend(module.notes.iter().cloned());
     for s in &module.structs {
         out.extend(declaration_warnings(s));
     }
+    let allows: Vec<crate::allow::Allow> = std::iter::once(module).chain(&module.structs).flat_map(|m| m.allows.clone()).collect();
+    crate::allow::apply(&mut [&mut out], &allows, off, false);
     out
 }
 
@@ -3093,7 +3124,7 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
         } else {
             "lists children before it, which `#rest_for_one` restarts one by one".to_string()
         };
-        out.push(Warning::new(
+        out.push(Warning::new(Lint::TopicOrder,
             format!(
                 "topic `{}`: supervisor `{}` {why}. When the topic ends, its members end too, and each one counts as a restart: more than {} stop `{}`. List the topic first and write `supervisor {}(strategy: #rest_for_one)`",
                 c.name, module.name, sup.max_restarts, module.name, module.name
@@ -3107,13 +3138,19 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
 pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
     for &span in &module.docs.stray {
-        out.push(Warning::new(
+        out.push(Warning::new(Lint::StrayDoc,
             "`///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here: write `//` for a comment",
             span,
         ));
     }
     out.extend(module.docs.deep.iter().map(|&(kind, span)| crate::nesting::warning(kind, span)));
     topic_warnings(module, &mut out);
+    for a in module.annotations.iter().filter(|a| a.name == crate::allow::IN_CALLERS) {
+        let AnnotationTarget::Function(name) = &a.target else { continue };
+        if module.functions.iter().any(|f| f.name == *name && f.ret == Type::Void) {
+            out.push(Warning::new(Lint::UnusedAllow, format!("`{}` returns nothing its callers could leave unused: leave this `@Allow` out", crate::arity::plain(name)), a.span));
+        }
+    }
     // Functions only the (left out) test files call.
     let for_tests = reached_from(module, &module.tests.used);
     // And those the compiler calls, to validate annotations.
@@ -3130,43 +3167,46 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
         // and an entry of a `provide` block for what is left out elsewhere.
         .filter(|f| !crate::provide::is_block(&module.name) && !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name) && !for_compiler.contains(&f.name))
         .map(|f| {
-            Warning::new(
+            Warning::new(Lint::UnusedFunction,
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
                 f.span,
             )
         }));
     for c in module.consts.iter().filter(|c| !c.used && !module.tests.used.contains(&c.name)) {
-        out.push(Warning::new(format!("constant `{}` is never used (it is not exported)", c.name), c.span));
+        out.push(Warning::new(Lint::UnusedConst, format!("constant `{}` is never used (it is not exported)", c.name), c.span));
     }
-    fn unused_structs(stmts: &[Stmt], out: &mut Vec<Warning>) {
+    fn unused_structs(stmts: &[Stmt], quiet: &[Span], out: &mut Vec<Warning>) {
         for s in stmts {
-            if let Stmt::Expr { expr, span } = s {
+            if let Some((expr, span)) = match s {
+                Stmt::Expr { expr, span } if !quiet.contains(&expr.span) => Some((expr, span)),
+                _ => None,
+            } {
                 if let Some(Type::Struct(name, _)) = &expr.ty {
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::UnusedResult,
                         format!("this `{name}` is not used: a call does not change a struct, it gives a new one (write `let x = ...;`)"),
                         *span,
                     ));
                 }
                 if expr.ty.as_ref().is_some_and(|t| t.is_kind("task")) {
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::UnusedResult,
                         "the result of this task is never asked for: to run work without waiting for it, use `spawn { ... }`",
                         *span,
                     ));
                 }
                 if matches!(&expr.ty, Some(Type::Native(n, _)) if n == "stream") {
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::UnusedResult,
                         "this stream is thrown away, so nothing runs: a stream only makes its elements when it is run (`Stream.each`, `Stream.to_list`, `for`)",
                         *span,
                     ));
                 }
             }
             for b in s.blocks() {
-                unused_structs(b, out);
+                unused_structs(b, quiet, out);
             }
         }
     }
     for f in &module.functions {
-        unused_structs(&f.body, &mut out);
+        unused_structs(&f.body, &module.quiet, &mut out);
         loop_warnings(&f.body, &mut out);
         growing_lists(&f.body, &mut out);
         // A `call` that returns only its reply keeps the state it got.
@@ -3177,7 +3217,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                 if let Some(span) = assigns(&f.body, &state.name) {
                     let short = module.name.rsplit('.').next().unwrap_or(&module.name);
                     let st = &state.name;
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::LostChange,
                         format!("`{}` returns nothing, so assigning `{st}` does not change the server's state: return the new state, with the type `{short}` and `return {st};`", crate::arity::plain(&f.name)),
                         span,
                     ));
@@ -3188,7 +3228,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                 if let Some(span) = assigns(&f.body, &state.name) {
                     let short = module.name.rsplit('.').next().unwrap_or(&module.name);
                     let st = &state.name;
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::LostChange,
                         format!(
                             "`{}` returns only its reply, so assigning `{st}` does not change the server's state: return the new state too, with the type `({reply}, {short})` and `return (..., {st});`",
                             f.name
@@ -3208,7 +3248,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     fn own_calls(e: &Expr, me: &str, out: &mut Vec<Warning>) {
         if let ExprKind::ServerCall(_, s, f, _, Some(_)) = &e.kind {
             if s == me {
-                out.push(Warning::new(
+                out.push(Warning::new(Lint::CallToSelf,
                     format!("`{f}` is a `call` of this server's own type: if this is the same server, it waits for itself and the call times out (use a `cast`, or call the function directly)"),
                     e.span,
                 ));
@@ -3233,20 +3273,20 @@ fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warn
     for u in &module.uses {
         if let (Some(alias), false) = (&u.rename, u.used) {
             if u.known {
-                out.push(Warning::new(format!("`use {} as {alias}` is never used", u.path), u.span));
+                out.push(Warning::new(Lint::UnusedUse, format!("`use {} as {alias}` is never used", u.path), u.span));
             } else {
-                out.push(Warning::new(format!("`use {} as {alias}`: no module in the project is `{}` or in it", u.path, u.path), u.span));
+                out.push(Warning::new(Lint::UnknownUse, format!("`use {} as {alias}`: no module in the project is `{}` or in it", u.path, u.path), u.span));
             }
         } else if u.rename.is_some() {
         } else if let Some((function, alias)) = &u.function {
             if !u.used {
                 let line = if function == alias { format!("{}.{function}", u.path) } else { format!("{}.{function} as {alias}", u.path) };
-                out.push(Warning::new(format!("`use {line}` is never used"), u.span));
+                out.push(Warning::new(Lint::UnusedUse, format!("`use {line}` is never used"), u.span));
             }
         } else if !u.known {
-            out.push(Warning::new(format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
+            out.push(Warning::new(Lint::UnknownUse, format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
         } else if !u.used {
-            out.push(Warning::new(format!("`use {}` is never used", u.path), u.span));
+            out.push(Warning::new(Lint::UnusedUse, format!("`use {}` is never used", u.path), u.span));
         }
     }
     let mut called: Vec<(String, String)> = Vec::new();
@@ -3259,7 +3299,7 @@ fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warn
         for f in ext.functions.iter().filter(|f| !f.export) {
             let used = called.iter().any(|(m, g)| (m == &ext.name && g == &f.name) || (m == &beam && g == &f.target));
             if !used {
-                out.push(Warning::new(
+                out.push(Warning::new(Lint::UnusedExtern,
                     format!("extern function `{}.{}` is declared but never called in this file", ext.name, f.name),
                     f.span,
                 ));
@@ -7277,6 +7317,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                quiet: false,
                 operators: Vec::new(),
                 unique: false,
                 json_keys: Vec::new(),
@@ -10105,12 +10146,15 @@ impl FnCtx<'_> {
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span) -> Result<Type> {
+        if sig.quiet {
+            QUIET_CALLS.with(|q| q.borrow_mut().push(span));
+        }
         if let Some(text) = &sig.deprecated {
             let message = if text.is_empty() { format!("`{name}` is deprecated") } else { format!("`{name}` is deprecated: {text}") };
             DEPRECATED_CALLS.with(|d| {
                 let mut d = d.borrow_mut();
                 if !d.iter().any(|w| w.span == span) {
-                    d.push(Warning::new(message, span));
+                    d.push(Warning::new(Lint::Deprecated, message, span));
                 }
             });
         }
@@ -12062,7 +12106,7 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
     }
     let unused = |label: &str, body: &[Stmt], span: Span, out: &mut Vec<Warning>| {
         if !uses(body, label) {
-            out.push(Warning::new(format!("label `{label}` is never used (no `break {label}` or `continue {label}` in this loop)"), span));
+            out.push(Warning::new(Lint::UnusedLabel, format!("label `{label}` is never used (no `break {label}` or `continue {label}` in this loop)"), span));
         }
     };
     for s in stmts {
@@ -12088,7 +12132,7 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
                         vars.dedup();
                         format!("its condition reads only {}, which the body does not change", vars.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", "))
                     };
-                    out.push(Warning::new(format!("this loop may never end: {what}, and nothing leaves it (`break`, `return`)"), *span));
+                    out.push(Warning::new(Lint::EndlessLoop, format!("this loop may never end: {what}, and nothing leaves it (`break`, `return`)"), *span));
                 }
             }
         }
@@ -12122,7 +12166,7 @@ fn growing_lists(body: &[Stmt], out: &mut Vec<Warning>) {
             let with = |more: Vec<String>| round.as_ref().map(|r| r.iter().cloned().chain(more).collect());
             match s {
                 Stmt::Assign { name, value, span, .. } if !leaves && round.as_ref().is_some_and(|r| !r.contains(name)) && grown(value) == Some(name) => {
-                    out.push(Warning::new(
+                    out.push(Warning::new(Lint::GrowingList,
                         format!(
                             "`{name} = [...{name}, ...]` in a loop copies the whole list every round: twice as many elements take four times as long. Put new elements in front, `{name} = [x, ...{name}]`, and turn the list around once after the loop with `List.reverse({name})`; or make the list with `[x in xs -> ...]`"
                         ),
@@ -12184,9 +12228,9 @@ fn defer_at_end(stmts: &[Stmt], out: &mut Vec<Warning>) {
     // `provide { ... }`, which puts back with a `defer`.
     let provides = |s: &Stmt| matches!(s, Stmt::Let { name, .. } if name.starts_with(crate::provide::BACK));
     if stmts.len() > 1 && provides(&stmts[stmts.len() - 2]) {
-        out.push(Warning::new("this `provide` is the last statement of its block, so nothing runs with its values: they hold until their block ends", stmts[stmts.len() - 2].span()));
+        out.push(Warning::new(Lint::UselessLast, "this `provide` is the last statement of its block, so nothing runs with its values: they hold until their block ends", stmts[stmts.len() - 2].span()));
     } else if let Some(Stmt::Defer { span, .. }) = stmts.last() {
-        out.push(Warning::new(
+        out.push(Warning::new(Lint::UselessLast,
             "this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after",
             *span,
         ));
@@ -12260,7 +12304,7 @@ fn lost_changes(body: &[Stmt], names: Vec<(String, bool)>, out: &mut Vec<Warning
         if stack[d..].iter().any(|f| f.stmts[f.at + 1..].iter().any(|s| reads_var(s, name))) {
             return;
         }
-        out.push(Warning::new(format!("`{name}` is a copy and nothing reads it after this, so the change is lost"), span));
+        out.push(Warning::new(Lint::LostChange, format!("`{name}` is a copy and nothing reads it after this, so the change is lost"), span));
     }
     fn exprs<'a>(e: &'a Expr, top: bool, stack: &mut Vec<Frame<'a>>, out: &mut Vec<Warning>) {
         match &e.kind {

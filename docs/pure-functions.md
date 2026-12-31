@@ -84,12 +84,12 @@ module Impure {
 | Lib `Math` | all functions: `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`; the constant PI too | | |
 | Lib `Option` | `unwrap_or`, `map` | | |
 | Lib `Result` | `unwrap_or`, `map`, `map_error` | | |
-| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | `sum` | |
-| Lib `String` | `length`, `split`, `join`, `contains`, `to_bytes` | `upper`, `lower`, `trim` | |
+| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map`, `partition`, `with_index`, `find_index`, `count`, `take_while`, `drop_while` | `sum`, `sort_with`, `min_by`, `max_by`, `chunk`, `group_by`, `frequencies` | |
+| Lib `String` | `length`, `split`, `join`, `contains`, `starts_with`, `ends_with`, `to_bytes` | `upper`, `lower`, `trim` and the others | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | `to_string_lossy` | |
 | Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
 | Lib `Json` | `decode`, `encode`, and the checks `min`, `max`, `min_length`, `max_length` | of maps, `Json`, `Date`, `DateTime` | |
-| Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `Application`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
+| Lib, other | | `Map`, `Set`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `Application`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time

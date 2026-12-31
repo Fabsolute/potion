@@ -1281,6 +1281,11 @@ pub struct Module {
     pub docs: Docs,
     /// The annotations of its functions and fields, in written order.
     pub annotations: Vec<Annotation>,
+    /// A file's `@Allow.<name>` lines, on its first declaration.
+    pub allows: Vec<crate::allow::Allow>,
+    /// The calls of functions marked `@Allow.unused_result(in_callers: true)`,
+    /// found by the type checker.
+    pub quiet: Vec<Span>,
     /// `export const READ = 0b100;`: its constants, computed when compiling
     /// and copied to where they are used (see [`crate::consts`]).
     pub consts: Vec<ConstDecl>,

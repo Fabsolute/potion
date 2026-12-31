@@ -39,6 +39,9 @@ include_erlang = true    # put Erlang in the package (the default)
 dialect = "postgres"
 schema = "migrations"    # a folder of .sql files, in name order, or one .sql file
 migrate.database = "App.Db"   # optional: the entry `potion migrate` uses, of several
+
+[warnings]               # optional
+off = ["prefer_const"]   # warnings the project does not want
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
@@ -77,6 +80,22 @@ potion run ShoppingCart total 3 9.99
 
 Without a `potion.toml`, everything works on single files as described in
 [the language](language.md#calling-other-modules).
+
+## Warnings
+
+The names in `off` under `[warnings]` are kinds of warnings that the whole
+project does without. Each warning shows its name (`[prefer_const]`), and
+[the language](language.md#warnings) lists them all; a name that is not one of
+them is an error. For one place, write `@Allow.prefer_const` there.
+
+```toml
+[project]
+name = "shop"
+version = "0.1.0"
+
+[warnings]
+off = ["prefer_const", "growing_list"]
+```
 
 ## Applications
 

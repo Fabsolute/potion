@@ -246,4 +246,7 @@ error: `Math` is ambiguous: it can mean module `System.Math` or module `Legacy.M
   |                                    ^
 ```
 
+A warning ends with its name, as in `[unused_use]`: `@Allow.unused_use` above
+the line silences it (see [warnings](language.md#warnings)).
+
 The exit code is 0 on success and 1 on any error.

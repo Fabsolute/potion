@@ -1,0 +1,31 @@
+// Warnings have names, shown at their end (`[prefer_const]`), and
+// `@Allow.<name>` silences one where it is written: this file builds without
+// any.
+//
+//   potion run examples/Warnings.potion demo
+
+struct Counter(count: int) {
+    // Called for the line it writes: its callers may leave the result unused,
+    // which is a warning for other functions that give a struct.
+    @Allow.unused_result(in_callers: true)
+    export function show(c: Counter): Counter {
+        IO.println("count: ${c.count}");
+        return c;
+    }
+
+    export function add(c: Counter): Counter -> {...c, count: c.count + 1};
+}
+
+module Warnings {
+    // Kept for later. An `@Allow` that has nothing to silence is a warning
+    // too: it has to go once `reset` is called.
+    @Allow.unused_function
+    function reset(): Counter -> Counter(0);
+
+    export function demo(): int {
+        @Allow.prefer_const
+        let c = Counter(1).add();
+        c.show();
+        return c.show().add().show().count;
+    }
+}

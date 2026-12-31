@@ -1,6 +1,7 @@
 //! Potion compiler library: source text -> Erlang abstract format -> `.beam` (via `erlc`),
 //! plus, for pure functions, Rust -> NIF library (via `cargo` + rustler).
 
+pub mod allow;
 pub mod arity;
 pub mod ast;
 pub mod builtin;
@@ -45,6 +46,7 @@ pub mod own;
 pub mod package;
 pub mod repl;
 
+use allow::Kind as Lint;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -824,7 +826,7 @@ fn validated(
             let (module, annotation, span) = &asked[0];
             if let Some(k) = place(module) {
                 let text = format!("{} was not run: Erlang (`erl`) could not be started", who(&asks[0], annotation));
-                units[k].notes.push(Warning::new(text, *span));
+                units[k].notes.push(Warning::new(Lint::NotValidated, text, *span));
             }
             return Ok(());
         }
@@ -1496,7 +1498,9 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         for (u, names) in units.iter_mut().zip(&named) {
             u.held.names.clone_from(names);
         }
-        on_demand = reached.iter().filter(|n| !plain.contains(n)).cloned().collect();
+        // (Lib's `Allow` is for the compiler: kept only if code calls it.)
+        let marks = |n: &String| n == allow::MODULE && !options.all_lib && units.iter().any(|u| u.lib && u.module.name == *n);
+        on_demand = reached.iter().filter(|n| !plain.contains(n) || marks(n)).cloned().collect();
         let mut idx = 0;
         units.retain(|u| {
             idx += 1;
@@ -2024,6 +2028,17 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             outputs
         })
         .collect();
+    // What `@Allow` and potion.toml allow of the program's own warnings,
+    // those of a file (of a group) together.
+    let off = project.map_or(&[][..], |p| &p.allowed);
+    let mut files: Vec<&PathBuf> = units.iter().filter(|u| u.package == 0 && !u.lib).map(|u| &u.path).collect();
+    files.sort();
+    files.dedup();
+    for path in files {
+        let allows: Vec<allow::Allow> = units.iter().filter(|u| u.package == 0 && !u.lib && u.path == *path).flat_map(|u| u.module.allows.clone()).collect();
+        let mut given: Vec<&mut Vec<Warning>> = outputs.iter_mut().filter(|o| o.package.is_none() && !o.lib && o.kind != "native" && o.path == *path).map(|o| &mut o.warnings).collect();
+        allow::apply(&mut given, &allows, off, true);
+    }
     outputs.extend(migrations);
     if project.is_some() && (options.sql.is_some() || !declared_types.is_empty()) {
         outputs.push(runtime_output(codegen::SQL_TYPES_MODULE, codegen::sql_types_forms(&declared_types)));
@@ -3883,7 +3898,7 @@ fn lower_rust_calls(
                     let fname = shown.rsplit('.').next().unwrap_or_default().to_string();
                     let message = format!("Rust module `{first}` not found; `{fname}` uses its Potion body");
                     if !self.warnings.iter().any(|w| w.message == message) {
-                        self.warnings.push(Warning::new(message, e.span));
+                        self.warnings.push(Warning::new(Lint::MissingRust, message, e.span));
                     }
                 }
                 let args = std::mem::take(&mut c.args);
@@ -3942,7 +3957,7 @@ pub fn rust_body_warnings(module: &ast::Module, setup: &RustSetup) -> Vec<Warnin
                 let first = module.split("::").next().unwrap_or_default();
                 let message = format!("Rust module `{first}` not found; `{function}` uses its Potion body");
                 if !out.iter().any(|w| w.message == message) {
-                    out.push(Warning::new(message, e.span));
+                    out.push(Warning::new(Lint::MissingRust, message, e.span));
                 }
             }
         }

@@ -1,6 +1,9 @@
-// Printing to the standard output with the lib's IO module.
+// Printing to the standard output, and reading from the standard input, with
+// the lib's IO module.
 //
 //   potion run examples/Printing.potion receipt
+//   potion run examples/Printing.potion cheapest
+//   potion run examples/Printing.potion greet
 module Printing {
     // `IO.println` ends the line, `IO.print` does not. Both take text, so
     // numbers go into a string.
@@ -12,5 +15,30 @@ module Printing {
             IO.println("${price} kr");
         }
         IO.println("Total: ${List.sum([(_, price) in items -> price])} kr");
+    }
+
+    // `IO.inspect` prints any value and gives it back:
+    //
+    //   prices: {#coffee: 45, #tea: 30}
+    //   sorted: [30, 45]
+    export function cheapest(): Option<int> {
+        const prices = {tea: 30, coffee: 45};
+        return IO.inspect(prices, "prices")
+            |> Map.values()
+            |> List.sort()
+            |> IO.inspect("sorted")
+            |> List.first();
+    }
+
+    // Asks until there is a name, or no more input.
+    export function greet() {
+        while (const Ok(line) = IO.read_line("Your name: ")) {
+            const name = String.trim(line);
+            if (name != "") {
+                IO.println("Hello, ${name}!");
+                return;
+            }
+            IO.print_error("Please write a name.");
+        }
     }
 }

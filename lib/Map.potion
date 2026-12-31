@@ -3,6 +3,9 @@ extern module maps {
     unchecked function remove<K, V>(key: K, m: map<K, V>): map<K, V>;
     unchecked function is_key<K, V>(key: K, m: map<K, V>): bool;
     unchecked function map<K, V, W>(f: Fn<K, V, W>, m: map<K, V>): map<K, W>;
+    unchecked function merge_with<K, V>(f: Fn<K, V, V, V>, a: map<K, V>, b: map<K, V>): map<K, V>;
+    unchecked function with as only<K, V>(keys: list<K>, m: map<K, V>): map<K, V>;
+    unchecked function without<K, V>(keys: list<K>, m: map<K, V>): map<K, V>;
     unchecked function filter<K, V>(keep: Fn<K, V, bool>, m: map<K, V>): map<K, V>;
 }
 extern module erlang {
@@ -73,4 +76,21 @@ module Map {
     export inline function filter<K, V>(m: map<K, V>, keep: Fn<K, V, bool>): map<K, V> {
         return maps.filter(keep, m);
     }
+
+    /// The entries of both; where both have a key, the value is `b`'s:
+    /// `{...a, ...b}`, for a pipe: `defaults |> Map.merge(settings)`.
+    export inline function merge<K, V>(a: map<K, V>, b: map<K, V>): map<K, V> -> {...a, ...b};
+
+    /// The entries of both; where both have a key, the value is `f` of `a`'s
+    /// and `b`'s: `merge_with({tea: 1}, {tea: 2}, (x, y) -> x + y)` is
+    /// `{tea: 3}`.
+    export inline function merge_with<K, V>(a: map<K, V>, b: map<K, V>, f: Fn<V, V, V>): map<K, V> ->
+        maps.merge_with((k, x, y) -> f(x, y), a, b);
+
+    /// Only the entries whose key is in `keys`; a key the map does not have
+    /// is left out.
+    export inline function take<K, V>(m: map<K, V>, keys: list<K>): map<K, V> -> maps.only(keys, m);
+
+    /// The entries whose key is not in `keys`.
+    export inline function drop<K, V>(m: map<K, V>, keys: list<K>): map<K, V> -> maps.without(keys, m);
 }

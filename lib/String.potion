@@ -3,9 +3,15 @@ extern module string {
     unchecked function uppercase(s: string): string;
     unchecked function lowercase(s: string): string;
     unchecked function trim(s: string): string;
+    unchecked function trim as trim_side(s: string, side: #leading | #trailing): string;
+    unchecked function slice(s: string, start: int, length: int): string;
+    unchecked function titlecase(s: string): string;
+    unchecked function to_graphemes(s: string): list<unknown>;
 }
 extern module binary {
     unchecked function split(s: string, separator: string, options: list<atom>): list<string>;
+    unchecked function replace(s: string, part: string, with: string, options: list<atom>): string;
+    unchecked function copy(s: string, n: int): string;
 }
 extern module lists {
     unchecked function join(separator: string, parts: list<string>): list<string>;
@@ -17,6 +23,7 @@ extern module erlang {
 }
 extern module unicode {
     unchecked function characters_to_list(s: string): list<int>;
+    unchecked function characters_to_binary as text_of(character: list<unknown>): string;
     unchecked function characters_to_binary(characters: list<int>): string | (#error | #incomplete, unknown, unknown);
 }
 
@@ -40,6 +47,12 @@ module String {
     export inline function trim(s: string): string {
         return string.trim(s);
     }
+
+    /// Without whitespace at the start.
+    export inline function trim_start(s: string): string -> string.trim_side(s, #leading);
+
+    /// Without whitespace at the end.
+    export inline function trim_end(s: string): string -> string.trim_side(s, #trailing);
 
     /// The parts between the separators, empty ones included:
     /// `split("a,,b", ",")` is `["a", "", "b"]`. An empty separator gives `[s]`.
@@ -66,6 +79,70 @@ module String {
             _ -> true,
         };
     }
+
+    /// Whether `s` starts with `prefix`, byte for byte (always true for `""`).
+    export portable function starts_with(s: string, prefix: string): bool {
+        const size = erlang.byte_size(prefix);
+        return erlang.byte_size(s) >= size && erlang.binary_part(s, 0, size) == to_bytes(prefix);
+    }
+
+    /// Whether `s` ends with `suffix`, byte for byte (always true for `""`).
+    export portable function ends_with(s: string, suffix: string): bool {
+        const size = erlang.byte_size(suffix);
+        const start = erlang.byte_size(s) - size;
+        return start >= 0 && erlang.binary_part(s, start, size) == to_bytes(suffix);
+    }
+
+    /// `s` with each `part` in it replaced: `replace("a-b-c", "-", "+")` is
+    /// `"a+b+c"`. An empty `part` gives `s`. (`Regex.replace` takes a pattern.)
+    export function replace(s: string, part: string, with: string): string ->
+        part == "" ? s : binary.replace(s, part, with, [#global]);
+
+    /// At most `length` characters from index `start` (0 is the first); what
+    /// is past the end is left out: `slice("potion", 1, 3)` is `"oti"`. It is
+    /// `""` for a negative `start` or `length`.
+    export function slice(s: string, start: int, length: int): string ->
+        start < 0 || length <= 0 ? "" : string.slice(s, start, length);
+
+    /// The text before and after the first `separator`, or `#none` if there
+    /// is none: `split_once("a=b=c", "=")` is `Ok(("a", "b=c"))`. An empty
+    /// separator is never there.
+    export function split_once(s: string, separator: string): Option<(string, string)> {
+        if (separator == "") {
+            return #none;
+        }
+        return match (binary.split(s, separator, [])) {
+            [before, after] -> Ok((before, after)),
+            _ -> #none,
+        };
+    }
+
+    /// `s` with `fill` before it, again and again, until it has `width`
+    /// characters: `pad_start("7", 3, "0")` is `"007"`. A longer `s` stays as
+    /// it is.
+    export function pad_start(s: string, width: int, fill: string = " "): string -> "${padding(s, width, fill)}${s}";
+
+    /// `s` with `fill` after it, again and again, until it has `width`
+    /// characters: `pad_end("tea", 5)` is `"tea  "`. A longer `s` stays as it
+    /// is.
+    export function pad_end(s: string, width: int, fill: string = " "): string -> "${s}${padding(s, width, fill)}";
+
+    function padding(s: string, width: int, fill: string): string {
+        const missing = width - length(s);
+        return missing <= 0 ? "" : slice(repeat(fill, missing), 0, missing);
+    }
+
+    /// `s` written `n` times: `repeat("ab", 3)` is `"ababab"`. It is `""` if
+    /// `n` is 0 or negative.
+    export function repeat(s: string, n: int): string -> n <= 0 ? "" : binary.copy(s, n);
+
+    /// The first letter in upper case, the others as they are:
+    /// `capitalize("istanbul")` is `"Istanbul"`.
+    export inline function capitalize(s: string): string -> string.titlecase(s);
+
+    /// The characters as people see them, each a string: `characters("çay")`
+    /// is `["ç", "a", "y"]`.
+    export function characters(s: string): list<string> -> [c in string.to_graphemes(s) -> unicode.text_of([c])];
 
     /// The text's UTF-8 bytes (the same binary: no copy).
     export portable inline function to_bytes(s: string): bytes {

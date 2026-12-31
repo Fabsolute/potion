@@ -1,0 +1,31 @@
+// Sets: each value once, with `Set<T>` of the lib.
+//
+//   potion run examples/Sets.potion demo
+
+struct Post(title: string, tags: Set<string>);
+
+module Sets {
+    // The tags of all posts, each once.
+    export function tags(posts: list<Post>): Set<string> ->
+        List.reduce(posts, Set.from<string>([]), (all, post) -> all.union(post.tags));
+
+    // The posts that have every one of `wanted`.
+    export function with_tags(posts: list<Post>, wanted: Set<string>): list<string> ->
+        [post in posts if wanted.is_subset(post.tags) -> post.title];
+
+    export function demo(): (list<string>, list<string>, list<string>, bool, int) {
+        const tea = Post("Tea at home", Set.from(["tea", "home", "tea"]));
+        const cake = Post("Cake and tea", Set.from(["cake", "tea"]));
+        for (const tag in tea.tags.intersection(cake.tags)) {
+            IO.println("Both posts have ${tag}.");
+        }
+        return (
+            tags([tea, cake]).to_list(),
+            with_tags([tea, cake], Set.from(["tea", "cake"])),
+            tea.tags.difference(cake.tags).to_list(),
+            // The order they were added in does not matter.
+            cake.tags == Set.from(["tea"]).add("cake"),
+            tea.tags.remove("home").size(),
+        );
+    }
+}

@@ -421,17 +421,22 @@ const KEYWORDS: [&str; 20] = [
 /// follows with only names, atoms, `,`, `|`, `.`, `(`, `)` and nested `<...>` in
 /// between; anything else (`a < b;`) makes it a comparison.
 /// The last token of each annotation that stands on its own line, above a
-/// function (`@Http.get("/orders/${id}")`, `@annotation<Field>`): not one of
+/// function (`@Http.get("/orders/${id}")`, `@annotation<Field>`), a `use` line, a
+/// statement or a whole declaration (`@Allow.prefer_const`): not one of
 /// a field, inside a struct's parentheses.
 fn annotation_ends(tokens: &[Token]) -> std::collections::HashSet<usize> {
     let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
     let txt = |ci: usize| code.get(ci).map_or("", |&i| tokens[i].text.as_str());
     let mut out = std::collections::HashSet::new();
     let mut depth = 0i32;
+    let mut blocks = Vec::new();
     for ci in 0..code.len() {
         match txt(ci) {
             "(" | "[" => depth += 1,
             ")" | "]" => depth -= 1,
+            // (statements again, in a lambda's block)
+            "{" => blocks.push(std::mem::take(&mut depth)),
+            "}" => depth = blocks.pop().unwrap_or(0),
             "@" if depth == 0 => {
                 // the dotted name
                 let mut k = ci + 1;
@@ -2103,6 +2108,14 @@ return n;
         let src = "module \"Potion.keyed@\" {\n    export function \"get@\"(pool: atom, key: unknown): unknown {\n        return key;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("\"get@\"(", "\"get@\" (")).unwrap(), src);
+    }
+
+    #[test]
+    fn allowed_warnings() {
+        let src = "@Allow.unused_use\nuse Shop.Items;\n\n@Allow.unused_const\nmodule M {\n    @Allow.unused_const\n    const X = 1;\n\n    @Allow.unused_result(in_callers: true)\n    export function f(xs: list<int>): int {\n        // why\n        @Allow.prefer_const\n        let n = 1;\n        List.each(xs, (x) -> {\n            @Allow.unused_result\n            f([x]);\n        });\n        return n;\n    }\n}\n";
+        assert_eq!(super::format(src).unwrap(), src);
+        let messy = src.replace("@Allow.unused_use\n", "@Allow.unused_use ").replace("prefer_const\n        ", "prefer_const   ").replace("_result\n            f", "_result f");
+        assert_eq!(super::format(&messy).unwrap(), src);
     }
 
     #[test]

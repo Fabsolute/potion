@@ -65,8 +65,7 @@ Potion is young. Things that do not exist yet:
 - Processes have `spawn` and `spawn_link` (a function or a block), `send`,
   `receive`, links, monitors, timers, servers, supervisors, servers opened
   per key, topics and extern servers: no `trap_exit`, supervisors only
-  start the children they list (or open per key), and servers cannot be
-  generic.
+  start the children they list (or open per key).
 - An extern server is not opened per key, cannot be `partial`, generic or
   implement interfaces other than `SqlDatabase`, and runs once at a time on its own (one
   `Database.start(...)`): more of them run under supervisors, one per

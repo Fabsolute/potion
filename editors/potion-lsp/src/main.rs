@@ -26,6 +26,7 @@ use lsp_types::request::{
     HoverRequest, InlayHintRequest, References, Rename, Request as _,
 };
 use lsp_types::*;
+use potion::allow::Kind;
 
 type Docs = HashMap<String, String>;
 
@@ -4270,7 +4271,7 @@ fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPos
             }
         }
     }
-    found.extend(["Json"].iter().filter_map(|m| lib_file(m)).filter_map(|p| file_text_plain(&p)).flat_map(|s| annotation_functions(&s)));
+    found.extend(["Allow", "Json"].iter().filter_map(|m| lib_file(m)).filter_map(|p| file_text_plain(&p)).flat_map(|s| annotation_functions(&s)));
     for (module, f, sig) in found {
         let detail = format!("{module}.{f}{sig}");
         // as this file writes it: its own module's bare; a used function by
@@ -5557,7 +5558,8 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
         replaces_used_lib(path, &module)?;
     }
     generics_check(&module)?;
-    Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
+    let off = path.map(project::warnings_off).unwrap_or_default();
+    Ok(potion::typecheck::warnings_without(&module, &off).into_iter().filter(own).collect())
 }
 
 /// The file's module as the compiler checked it.
@@ -5587,14 +5589,9 @@ fn checked_module(path: Option<&Path>, text: &str) -> Result<potion::ast::Module
     Ok(module)
 }
 
-/// An unused function, `use`, extern function or loop label.
-fn unused_warning(message: &str) -> bool {
-    message.contains(" is never used") || message.contains(" never called")
-}
-
-/// "`Web.Http.old` is deprecated: use get": a call of a `@deprecated` function.
-fn deprecated_warning(message: &str) -> bool {
-    message.starts_with('`') && (message.contains("` is deprecated: ") || message.ends_with("` is deprecated"))
+/// Whether a warning is about code that is not used, which editors grey out.
+fn unused_warning(kind: Kind) -> bool {
+    matches!(kind, Kind::UnusedFunction | Kind::UnusedConst | Kind::UnusedUse | Kind::UnusedExtern | Kind::UnusedLabel | Kind::UnusedAllow)
 }
 
 #[cfg(test)]
@@ -5607,17 +5604,19 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
         Ok(warnings) => warnings
             .into_iter()
             .map(|w| Diagnostic {
-                range: if deprecated_warning(&w.message) { dotted_name_range(text, w.span.line, w.span.col) } else { warning_range(text, w.span.line, w.span.col) },
+                range: if w.kind == Kind::Deprecated { dotted_name_range(text, w.span.line, w.span.col) } else { warning_range(text, w.span.line, w.span.col) },
                 severity: Some(DiagnosticSeverity::WARNING),
                 source: Some("potion".into()),
                 // Editors grey out unused code: only the "never used" warnings
                 // (not "this loop may never end").
                 // and strike out a call of a `@deprecated` function
-                tags: if unused_warning(&w.message) {
+                tags: if unused_warning(w.kind) {
                     Some(vec![DiagnosticTag::UNNECESSARY])
                 } else {
-                    deprecated_warning(&w.message).then(|| vec![DiagnosticTag::DEPRECATED])
+                    (w.kind == Kind::Deprecated).then(|| vec![DiagnosticTag::DEPRECATED])
                 },
+                // The name to write in `@Allow.<name>`.
+                code: Some(NumberOrString::String(w.kind.name().into())),
                 message: w.message,
                 ..Default::default()
             })
@@ -7575,8 +7574,6 @@ mod tests {
         }
         assert!(shown("c.name, c.value", 2).contains("Annotated.name: string"), "{}", shown("c.name, c.value", 2));
         assert!(shown("export function show", 17).contains("): Shop.Reply"));
-        // a call of a `@deprecated` function is struck out
-        assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
     }
 
     #[test]
@@ -9088,6 +9085,28 @@ mod cross_module_tests {
         assert_eq!(at("p))"), r.symbol_at(1, 26));
         assert_eq!(at("m.n"), r.symbol_at(1, 36));
         assert_eq!(at("size(p"), None);
+    }
+
+    #[test]
+    fn allowed_warnings() {
+        let src = "module M {\n    @deprecated(\"use g\")\n    export function f(x: int): int {\n        @Allow.prefer_const\n        let y = x;\n        let z = y;\n        return z;\n    }\n    export function g(): int -> f(1);\n    @Allow.unused_use\n    export function h(): int -> 2;\n}\n";
+        let d = diagnostics(src);
+        let codes: Vec<(u32, String, bool)> = d.iter().map(|d| (d.range.start.line, match &d.code { Some(NumberOrString::String(s)) => s.clone(), _ => String::new() }, d.tags == Some(vec![DiagnosticTag::DEPRECATED]))).collect();
+        assert_eq!(codes, [(5, "prefer_const".into(), false), (8, "deprecated".into(), true), (9, "unused_allow".into(), false)], "{d:?}");
+        // The name stands for lib/Allow.potion's function, also at a statement.
+        let path = std::fs::canonicalize("../../examples/Warnings.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(diagnostics_for(Some(&path), &text).is_empty());
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let (l, line) = text.lines().enumerate().find(|(_, t)| t.trim() == "@Allow.prefer_const").unwrap();
+        let shown = match hover(&docs, Some(&path), &text, l, line.find("prefer").unwrap() + 1).map(|h| h.contents) {
+            Some(HoverContents::Markup(m)) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown.contains("A `let` that is never assigned again."), "{shown}");
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(l as u32, line.len() as u32 - 3) };
+        assert!(annotation_completions(&text, Some(&path), &tdp).unwrap().iter().any(|i| i.label == "Allow.prefer_const"));
     }
 
     #[test]

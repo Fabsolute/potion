@@ -59,7 +59,7 @@ pub fn too_deep(kind: Kind, span: Span) -> CompileError {
 }
 
 pub fn warning(kind: Kind, span: Span) -> Warning {
-    Warning::new(format!("this is too complex: {} nested more than {WARN} deep (more than {MAX} is an error); {}", kind.name(), kind.advice()), span)
+    Warning::new(crate::allow::Kind::TooComplex, format!("this is too complex: {} nested more than {WARN} deep (more than {MAX} is an error); {}", kind.name(), kind.advice()), span)
 }
 
 /// An open bracket (or the file, or the code of a `${...}`).

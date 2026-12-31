@@ -20,6 +20,7 @@ front end (`src/main.rs`).
 | `runner.rs` | runs `pure` code while compiling, in an Erlang process: the functions marked `@validates` that `consts.rs` cannot compute (`compute` in `lib.rs` compiles what they reach), and lib's `Json.decode` for `@embed("x.json")` (`json_constants` in `lib.rs`) |
 | `embed.rs` | `@embed("file")`: gives constants the contents of files when a file is parsed |
 | `comptime.rs` | `annotations<...>(value)`, after `inline.rs`: replaces each by the list it gives, and removes the structs' `annotations@` functions |
+| `allow.rs` | the kinds of warnings, by name, and what `@Allow` and potion.toml's `[warnings]` leave out of them; the parser reads the `@Allow` lines, `lib.rs` applies them after the cache, which keeps every warning |
 | `builtin.rs` | the `lib/` modules, built into the binary with `include_str!` and parsed once at each start, by several threads; their exported types are the bare names every module has |
 | `typecheck.rs` | types, returns, scopes, the pure rule, warnings, unused-function pruning |
 | `externs.rs` | finds and merges shared `extern` declarations |

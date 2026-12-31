@@ -1,0 +1,43 @@
+/// A set: each value is in it once, in no order that means something.
+///
+///     const seen = Set.from(["tea", "coffee", "tea"]);
+///     seen.add("cake").contains("tea");       // true
+///
+/// Two sets with the same values are equal (`==`). A `for` goes over the
+/// values, and `[x in set -> ...]` makes a list of them. `items` has the
+/// values as keys: use the functions, not the field.
+struct Set<T>(items: map<T, bool>): Iterable<T> {
+    /// The set of a list's values: `Set.from([1, 2, 2])` has 2 of them. An
+    /// empty set needs its type: `Set.from<int>([])`.
+    export function from(xs: list<T>): Set<T> -> Set({x in xs -> [x]: true});
+
+    /// The set with `x` in it.
+    export function add(s: Set<T>, x: T): Set<T> -> Set({...s.items, [x]: true});
+
+    /// The set without `x` (the same if it is not there).
+    export function remove(s: Set<T>, x: T): Set<T> -> Set(Map.remove(s.items, x));
+
+    /// Whether `x` is in the set.
+    export function contains(s: Set<T>, x: T): bool -> Map.has_key(s.items, x);
+
+    /// The number of values.
+    export function size(s: Set<T>): int -> Map.size(s.items);
+
+    /// The values, sorted as `List.sort` does.
+    export function to_list(s: Set<T>): list<T> -> Map.keys(s.items);
+
+    /// The values that are in `s` or `other`.
+    export function union(s: Set<T>, other: Set<T>): Set<T> -> Set({...s.items, ...other.items});
+
+    /// The values that are in both.
+    export function intersection(s: Set<T>, other: Set<T>): Set<T> -> Set(Map.filter(s.items, (x, _) -> Map.has_key(other.items, x)));
+
+    /// The values of `s` that are not in `other`.
+    export function difference(s: Set<T>, other: Set<T>): Set<T> -> Set(Map.filter(s.items, (x, _) -> !Map.has_key(other.items, x)));
+
+    /// Whether every value of `s` is in `other`.
+    export function is_subset(s: Set<T>, other: Set<T>): bool -> List.all(Map.keys(s.items), (x) -> Map.has_key(other.items, x));
+
+    /// For `for`: the values in the order of `to_list`.
+    export function iterate(s: Set<T>): stream<T> -> Stream.from(Map.keys(s.items));
+}

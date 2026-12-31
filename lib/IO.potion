@@ -1,13 +1,140 @@
 extern module io {
     unchecked function put_chars(text: string): #ok;
+    unchecked function put_chars as put_chars_to(device: atom, text: string): #ok;
+    unchecked function get_line(prompt: string): string | list<int> | #eof | (#error, unknown);
+}
+extern module unicode {
+    unchecked function characters_to_binary(text: string | list<int>): string;
 }
 
-/// Printing to the standard output. Both functions take text; put another
-/// value into a string first: `IO.println("${count} cups")`.
+/// Printing to the standard output, and reading from the standard input.
+/// The functions that print take text; put another value into a string first:
+/// `IO.println("${count} cups")`, or look at any value with `inspect`.
 module IO {
     /// Prints `text` as it is.
     export inline function print(text: string): void -> io.put_chars(text);
 
     /// Prints `text` and ends the line.
     export inline function println(text: string): void -> io.put_chars("${text}\n");
+
+    /// Prints `text` to the standard error output and ends the line.
+    export inline function print_error(text: string): void -> io.put_chars_to(#standard_error, "${text}\n");
+
+    /// Prints `prompt` and waits for a line of the standard input: the line
+    /// without its end (`\n` or `\r\n`), or `#none` when there is no more.
+    ///
+    ///     while (const Ok(line) = IO.read_line("> ")) { ... }
+    export function read_line(prompt: string = ""): Option<string> -> match (io.get_line(prompt)) {
+        #eof | (#error, _) -> #none,
+        line: string -> Ok(without_end(line)),
+        line: list<int> -> Ok(without_end(unicode.characters_to_binary(line))),
+    };
+
+    function without_end(line: string): string {
+        const size = Bytes.size(String.to_bytes(line));
+        const end = String.ends_with(line, "\r\n") ? 2 : (String.ends_with(line, "\n") ? 1 : 0);
+        return Bytes.to_string(Bytes.slice(String.to_bytes(line), 0, size - end)) ?? line;
+    }
+
+    /// Prints a value of any type as Potion writes it, on a line with
+    /// `label` before it, and gives it back, so that it can stand in the
+    /// middle of a pipe:
+    ///
+    ///     xs |> List.sort() |> IO.inspect("sorted") |> List.first()
+    ///
+    /// prints `sorted: [1, 2, 3]`. Types are not known when a program runs:
+    /// `bytes` that are text are shown as a string, and `Ok(1)` as
+    /// `(#ok, 1)`.
+    @Allow.unused_result(in_callers: true)
+    export function inspect<T>(value: T, label: string = ""): T {
+        const shown = Show.show(value);
+        println(label == "" ? shown : "${label}: ${shown}");
+        return value;
+    }
+}
+
+extern module "Potion.show@" as Show {
+    unchecked function show(value: unknown): string;
+}
+extern module "Potion.erlang@" as Erl {
+    unchecked function attempt(work: Fn<unknown>): Result<string, (atom, unknown, unknown)>;
+}
+extern module erlang {
+    unchecked function is_record(value: unknown): bool;
+    unchecked function is_tuple(value: unknown): bool;
+    unchecked function tuple_to_list(value: unknown): list<unknown>;
+    unchecked function binary_to_list(data: bytes): list<int>;
+}
+extern module io_lib {
+    unchecked function format(text: string, args: list<unknown>): list<int>;
+    unchecked function printable_unicode_list(characters: list<int>): bool;
+}
+extern module records {
+    unchecked function get(field: atom, record: unknown): unknown;
+    unchecked function get_field_names(record: unknown): list<atom>;
+    unchecked function get_name(record: unknown): atom;
+}
+extern module maps {
+    unchecked function to_list(entries: map<unknown, unknown>): list<(unknown, unknown)>;
+}
+
+// A value as Potion writes it, for `IO.inspect` (src/runtime/test.erl does the
+// same for failed tests): `"text"`, `#ok`, `(1, "a")`, `[1, 2]`, `User(name: "Ada")`.
+module "Potion.show@" {
+    // What an atom is written with without quotes.
+    const PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+
+    export function show(value: unknown): string -> match (Erl.attempt(() -> text(value))) {
+        Ok(shown) -> shown,
+        // (A list with a tail that is no list.)
+        _ -> plain(value),
+    };
+
+    function plain(value: unknown): string -> unicode.characters_to_binary(io_lib.format("~0tp", [value]));
+
+    function text(value: unknown): string {
+        if (erlang.is_record(value)) {
+            return "${records.get_name(value)}(${fields([name in records.get_field_names(value) -> (name, records.get(name, value))])})";
+        }
+        if (erlang.is_tuple(value)) {
+            return "(${all(erlang.tuple_to_list(value))})";
+        }
+        return match (value) {
+            flag: bool -> "${flag}",
+            name: atom -> atom_text(Atom.to_string(name)),
+            n: int -> "${n}",
+            x: float -> "${x}",
+            s: string -> string_text(s),
+            data: bytes -> "bytes[${all([b in erlang.binary_to_list(data) -> b])}]",
+            items: list<unknown> -> "[${all(items)}]",
+            {__struct__: name, ...entries} -> elixir_text(name, List.sort(maps.to_list(entries))),
+            entries: map<unknown, unknown> -> "{${String.join([(k, v) in List.sort(maps.to_list(entries)) -> "${text(k)}: ${text(v)}"], ", ")}}",
+            _ -> plain(value),
+        };
+    }
+
+    function all(items: list<unknown>): string -> String.join(List.map(items, text), ", ");
+
+    function fields(entries: list<(atom, unknown)>): string -> String.join([(name, v) in entries -> "${name}: ${text(v)}"], ", ");
+
+    // An Elixir struct: `Money(amount: 5)`.
+    function elixir_text(name: unknown, entries: list<(unknown, unknown)>): string {
+        const last = List.last(String.split(plain(name), "."));
+        return "${String.replace(last ?? "", "'", "")}(${fields([(k: atom, v) in entries -> (k, v)])})";
+    }
+
+    function atom_text(name: string): string ->
+        List.all(String.characters(name), (c) -> String.contains(PLAIN, c)) ? "#${name}" : "#${quoted(name)}";
+
+    function string_text(s: string): string ->
+        io_lib.printable_unicode_list(String.to_charlist(s)) ? quoted(s) : "bytes[${all([b in erlang.binary_to_list(String.to_bytes(s)) -> b])}]";
+
+    function quoted(s: string): string {
+        const pairs = [("\\", "\\\\"), ("\"", "\\\""), ("\n", "\\n"), ("\t", "\\t"), ("\r", "\\r"), ("\${", "\\\${")];
+        const escaped = List.reduce(pairs, s, (text, pair) -> {
+            const (from, to) = pair;
+            return String.replace(text, from, to);
+        });
+        return "\"${escaped}\"";
+    }
 }

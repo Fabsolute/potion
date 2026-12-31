@@ -150,6 +150,14 @@ pub fn files(path: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The warnings that the potion.toml of `path`'s project turns off.
+pub fn warnings_off(path: &Path) -> Vec<potion::allow::Kind> {
+    match toml_project(path) {
+        Some(Ok(p)) => p.allowed,
+        _ => Vec::new(),
+    }
+}
+
 /// What the `sql"..."` queries of the file at `path` (with `text`, and the
 /// `open` files as typed) are checked against, as `potion build` checks
 /// them: the schema of its project's `[sql]` with every `extern sql` block

@@ -1,0 +1,113 @@
+/// Annotations that silence the compiler's warnings, each named as the
+/// warning shows it: "`total` is never reassigned, use `const`
+/// [prefer_const]" is silenced by `@Allow.prefer_const`.
+///
+///     @Allow.unused_use
+///     use Shop.Items;
+///
+///     module Shop {
+///         @Allow.prefer_const
+///         export function total(xs: list<int>): int { ... }
+///     }
+///
+/// It is about what comes below it: a statement, a `use` line, a function, a
+/// constant, or a whole `module`, `struct` or `server`. One that silences
+/// nothing gives a warning itself. For a whole project, potion.toml has
+/// `off = ["prefer_const"]` under `[warnings]`.
+module Allow {
+    /// A result that is thrown away though the call has no other use: a
+    /// struct, a task or a stream.
+    ///
+    /// With `in_callers: true` it goes on a function, whose callers may then
+    /// leave its result unused:
+    ///
+    ///     @Allow.unused_result(in_callers: true)
+    ///     export function save(user: User): User { ... }
+    @annotation<Fn<..., unknown>>
+    export function unused_result(in_callers: bool = false): bool -> in_callers;
+
+    /// A function that is not exported and that nothing calls.
+    @annotation<Fn<..., unknown>>
+    export function unused_function(): bool -> true;
+
+    /// A constant that is not exported and that nothing reads.
+    @annotation<Fn<..., unknown>>
+    export function unused_const(): bool -> true;
+
+    /// A `use` line that finds nothing the file writes.
+    @annotation<Fn<..., unknown>>
+    export function unused_use(): bool -> true;
+
+    /// A function declared in an `extern` block that the file does not call.
+    @annotation<Fn<..., unknown>>
+    export function unused_extern(): bool -> true;
+
+    /// A loop's label that no `break` or `continue` names.
+    @annotation<Fn<..., unknown>>
+    export function unused_label(): bool -> true;
+
+    /// An `@Allow` with no warning to allow.
+    @annotation<Fn<..., unknown>>
+    export function unused_allow(): bool -> true;
+
+    /// A change of a variable or of a server's state that nothing reads.
+    @annotation<Fn<..., unknown>>
+    export function lost_change(): bool -> true;
+
+    /// A server's `call` to a server of its own type, which may be itself.
+    @annotation<Fn<..., unknown>>
+    export function call_to_self(): bool -> true;
+
+    /// A loop that nothing ends.
+    @annotation<Fn<..., unknown>>
+    export function endless_loop(): bool -> true;
+
+    /// A `defer` or `provide` at the end of its block, where it does nothing
+    /// for what comes after it.
+    @annotation<Fn<..., unknown>>
+    export function useless_last(): bool -> true;
+
+    /// `self()` in a function without `receives`, to which nothing can be sent.
+    @annotation<Fn<..., unknown>>
+    export function void_self(): bool -> true;
+
+    /// A topic listed where its end can stop its supervisor.
+    @annotation<Fn<..., unknown>>
+    export function topic_order(): bool -> true;
+
+    /// A `let` that is never assigned again.
+    @annotation<Fn<..., unknown>>
+    export function prefer_const(): bool -> true;
+
+    /// A list that a loop copies each round to add at its end.
+    @annotation<Fn<..., unknown>>
+    export function growing_list(): bool -> true;
+
+    /// Code nested very deep.
+    @annotation<Fn<..., unknown>>
+    export function too_complex(): bool -> true;
+
+    /// A `///` comment with no declaration below it.
+    @annotation<Fn<..., unknown>>
+    export function stray_doc(): bool -> true;
+
+    /// A call of a function marked `@deprecated`.
+    @annotation<Fn<..., unknown>>
+    export function deprecated(): bool -> true;
+
+    /// A `partial` declaration with one part.
+    @annotation<Fn<..., unknown>>
+    export function lone_partial(): bool -> true;
+
+    /// A `use` line that names nothing in the project.
+    @annotation<Fn<..., unknown>>
+    export function unknown_use(): bool -> true;
+
+    /// Rust code that is not there, so that a function's Potion body runs.
+    @annotation<Fn<..., unknown>>
+    export function missing_rust(): bool -> true;
+
+    /// An annotation that `@validates` could not look at, without Erlang.
+    @annotation<Fn<..., unknown>>
+    export function not_validated(): bool -> true;
+}

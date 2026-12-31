@@ -3353,7 +3353,7 @@ module Loops {
   a `break`/`continue` naming no loop around it, is an error, and so is
   `break 2`. They cannot leave a loop from inside a lambda. A label that no
   `break` or `continue` inside the loop names gets a warning (``label
-  `outer` is never used``); removing the label is the only way to silence it.
+  `outer` is never used``).
 - `out = [...out, x]` in a loop gets a warning: it copies the whole list
   every round, so twice as many elements take four times as long. Write
   `out = [x, ...out]` and `List.reverse(out)` after the loop, or a
@@ -4001,7 +4001,9 @@ module Pets {
   function's own (`page.map<string>(...)`) or all of them, the struct's
   first (`page.map<int, string>(...)`).
 - Structs are immutable, like every value: a call gives a new struct, so a
-  call whose struct result is not used is a warning:
+  call whose struct result is not used is a warning (`const _ = c.add();`
+  says that it is meant, and `@Allow.unused_result(in_callers: true)` on
+  the function that it always is, see [warnings](#warnings)):
 
 ```potion
 struct Counter(count: int) {
@@ -5320,9 +5322,10 @@ module LibTour {
 
 | Module | Functions |
 |---|---|
-| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)`; `sum(xs)`; `min(xs)`, `max(xs)`: `Option<T>` |
-| `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
-| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)`, `to_charlist(s)` and `from_charlist(characters)` for [Erlang's own strings](interop.md#erlangs-strings) |
+| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `sort_with(xs, compare)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `take_while(xs, test)`, `drop_while(xs, test)`, `unique(xs)`; `partition(xs, test)`: `(list<T>, list<T>)`; `chunk(xs, n)`: `list<list<T>>`; `with_index(xs)`: `list<(T, int)>`; `find_index(xs, test)`: `Option<int>`; `count(xs, test)`, `sum(xs)`; `group_by(xs, key)`: `map<K, list<T>>`; `frequencies(xs)`: `map<T, int>`; `min(xs)`, `max(xs)`, `min_by(xs, key)`, `max_by(xs, key)`: `Option<T>` |
+| `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)`, `merge(a, b)`, `merge_with(a, b, f)`, `take(m, keys)`, `drop(m, keys)` |
+| `Set` | struct `Set<T>`, each value once: `Set.from(xs)`; `s.add(x)`, `s.remove(x)`, `s.contains(x)`, `s.size()`, `s.to_list()`, `s.union(other)`, `s.intersection(other)`, `s.difference(other)`, `s.is_subset(other)` (see [sets](#sets)) |
+| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `trim_start(s)`, `trim_end(s)`, `capitalize(s)`; `split(s, sep)`, `join(parts, sep)`; `split_once(s, sep)`: `Option<(string, string)>`; `contains(s, part)`, `starts_with(s, prefix)`, `ends_with(s, suffix)`: `bool`; `replace(s, part, with)`, `slice(s, start, length)`, `pad_start(s, width, fill = " ")`, `pad_end(s, width, fill = " ")`, `repeat(s, n)`; `characters(s)`: `list<string>`; `to_bytes(s)`, `to_charlist(s)` and `from_charlist(characters)` for [Erlang's own strings](interop.md#erlangs-strings) |
 | `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>`; `to_string_lossy(b)`: `string` |
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
@@ -5339,7 +5342,8 @@ module LibTour {
 | `Unix` | the same over a socket file: `connect(path, timeout: 5000)`, `listen(path)` |
 | `Udp` | `open(port = 0, host: "0.0.0.0")`: `Result<Udp.Socket, SocketError>`; `s.send(host, port, data)`, `s.receive(timeout: #infinity)`: `Result<Udp.Packet, SocketError>`, `s.port()`, `s.close()` |
 | `Fn` | `with(f, ...)`: written on the function itself, `f.with(...)` (see [`with`](#with)) |
-| `IO` | `print(text)`, `println(text)`: `void` |
+| `IO` | `print(text)`, `println(text)`, `print_error(text)`: `void`; `read_line(prompt = "")`: `Option<string>`; `inspect(value, label = "")`: prints any value and gives it back |
+| `Allow` | annotations that silence a warning: `@Allow.prefer_const` (see [warnings](#warnings)) |
 | `Operator` | annotations that make a struct's function an operator: `@Operator.add`, `@Operator.multiply(commutative: true)`, `@Operator.compare`, ... (see [operators of structs](#operators-of-structs)), or a cast: `@Operator.cast(implicit: true)` (see [casts of structs](#casts-of-structs)); `compare` functions give an `Ordering`, `#less \| #equal \| #greater` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)`, `absolute(p, from = ".")` |
 | `Process` | `pid(server)`: `Option<tagged<#pid>>`, the pid that runs a server now, for Erlang functions that want one, such as `process_info`; `stop(process)`: `void`, ends a process and those linked to it |
@@ -5368,15 +5372,28 @@ module LibTour {
 - The data comes first in every function, so they chain with `|>`:
   `words |> List.sort_by(String.length) |> List.take(3)`.
 - `List.sort` and `List.sort_by` use the BEAM's term order and are stable
-  (equal elements, or elements with equal keys, keep their order).
+  (equal elements, or elements with equal keys, keep their order). That
+  order knows nothing of a struct's own `compare`: `List.sort_with(prices,
+  Decimal.compare)` sorts with any function that gives an `Ordering`, and
+  is stable too.
   `List.min` and `List.max` use the same order and give `#none` for an
-  empty list; of equal elements (`1` and `1.0`) they give the first.
+  empty list; of equal elements (`1` and `1.0`) they give the first, and so
+  do `List.min_by` and `List.max_by` of elements with equal keys.
 - `List.sum` adds up a list of `int`, `int64` or `float` (`<T: number>`):
   an empty list gives `0`, or `0.0` for a `list<float>`, and an `int64` sum
   outside 64 bits raises `int_overflow`.
   `List.zip` stops at the end of the shorter list. `take` and `drop` with
   `n` past the end give the whole list or `[]`; with `n` of 0 or less,
   `[]` or the whole list. `List.unique` keeps the first of equal elements.
+- `List.group_by(words, String.length)` gives `{3: ["tea", "rum"], 4:
+  ["cake"]}`: the elements by their key, in order. `List.partition(xs,
+  test)` gives those that pass and those that do not, and
+  `List.chunk(xs, n)` lists of `n` elements, the last maybe shorter (`n`
+  below 1 raises `badarg`).
+- `Map.merge(a, b)` is `{...a, ...b}` as a function, for a pipe: where both
+  have a key, `b`'s value wins. `Map.merge_with(a, b, f)` takes `f(x, y)` of
+  the two values. `Map.take` and `Map.drop` keep or leave out the keys of a
+  list; one that the map does not have does nothing.
 - `Map.map(m, f)` calls `f` with each value and keeps the keys;
   `Map.filter(m, keep)` calls `keep(key, value)`.
 - `Result.map` and `Option.map` change the value and keep an error or
@@ -5387,7 +5404,14 @@ module LibTour {
   `split` and `contains` find their separator byte by byte (`"\n"` also
   splits `"\r\n"`).
   `split` keeps empty parts (`split("a,,b", ",")` is `["a", "", "b"]`), and
-  an empty separator gives `[s]`.
+  an empty separator gives `[s]`. `split_once("a=b=c", "=")` is
+  `Ok(("a", "b=c"))`, and `#none` without the separator.
+- `starts_with`, `ends_with` and `replace` compare bytes too; `replace`
+  changes every `part` (`Regex.replace` takes a pattern). `slice`,
+  `pad_start`, `pad_end` and `characters` count characters as `length`
+  does: `slice("potion", 1, 3)` is `"oti"`, and what is past the end is
+  left out. Text longer than `width` is not cut by `pad_start` and
+  `pad_end`.
 - `Int.parse` takes an optional `+` or `-` and digits, nothing else (no
   spaces, no `"12abc"`). `Float.parse` takes `"1.5"`, `"-2.0e3"`, or an
   integer such as `"3"` (giving `3.0`), and nothing else.
@@ -5404,12 +5428,21 @@ module LibTour {
   `-3`); `floor` and `ceil` round down and up (`floor(-2.5)` is `-3`). All
   three give an `int`, however large.
 - `IO.print` writes text to the standard output as it is, and `IO.println`
-  ends the line after it. Both take a `string`; another value goes into one
+  ends the line after it; `IO.print_error` does the same on the standard
+  error output. They take a `string`; another value goes into one
   first: `IO.println("${count} cups")`. Pure functions cannot call them.
   The text goes out as UTF-8 whatever the locale: `potion run`, `potion
   start`, `potion test`, `potion repl` and releases start the BEAM with
   `-kernel standard_io_encoding unicode` (with a C locale the BEAM alone
   would write `ç` as one latin1 byte and `☕` as `\x{2615}`).
+- `IO.read_line("> ")` prints its text and waits for a line of the standard
+  input: `Ok(line)` without the line's end, `#none` when there is no more.
+  `while (const Ok(line) = IO.read_line()) { ... }` reads them all.
+- `IO.inspect(value)` prints a value of any type as Potion writes it, and
+  gives it back, so it fits in a pipe: `xs |> List.sort() |>
+  IO.inspect("sorted") |> List.first()` prints `sorted: [1, 2, 3]`. A
+  struct is `User(name: "Ada")`. Types are not there when a program runs, so
+  `Ok(1)` is `(#ok, 1)`, and `bytes` that hold text are shown as a string.
 - `Math` computes as Erlang's `math` does (angles in radians), and a result
   that is not a finite number raises `badarith`: `Math.sqrt(-1.0)`,
   `Math.log(0.0)`, `Math.exp(1000.0)`, `Math.asin(2.0)`. `atan2(y, x)` takes
@@ -5422,6 +5455,35 @@ module LibTour {
   not. `Bytes.slice` counts from 0 and leaves out what is past the
   end. `Bytes.to_hex` writes lowercase; `Bytes.from_hex` reads either case
   and gives `#none` for an odd number of digits or another character.
+
+### Sets
+
+`Set<T>` holds each of its values once:
+
+```potion
+module Tags {
+    export function news(old: list<string>, new: list<string>): list<string> {
+        const seen = Set.from(old);
+        return Set.from(new).difference(seen).to_list();
+    }
+
+    export function all(posts: list<list<string>>): Set<string> {
+        let tags = Set.from<string>([]);
+        for (const post in posts) {
+            tags = tags.union(Set.from(post));
+        }
+        return tags;
+    }
+}
+```
+
+- A set has no literal: `Set.from(["tea", "coffee"])` makes one of a list.
+  An empty one needs its type, `Set.from<string>([])`.
+- It is a struct, so every change gives a new set, and `==` is true for two
+  sets with the same values.
+- A `for` and a comprehension go over the values. They come in the order of
+  `to_list`, which is `List.sort`'s. `s.iterate()` is a stream of them.
+- A set has no JSON form: send `s.to_list()`.
 
 ### Files and paths
 
@@ -6460,6 +6522,83 @@ module Pages {
 - The function must be an exported function of a Potion module; functions
   of extern modules are called by their module as before.
 - An unused one is a warning, like any other `use`.
+
+## Warnings
+
+A warning does not stop a build. Each kind has a name, shown at its end:
+
+```text
+warning: `total` is never reassigned, use `const` [prefer_const]
+```
+
+`@Allow.<name>`, from the lib module `Allow`, silences that kind for what is
+below it: a statement, a `use` line, an extern function, a function, a
+constant, or a whole `module`, `struct`, `server` or other declaration.
+
+```potion
+module Totals {
+    @Allow.unused_function
+    function later(): int -> 1;
+
+    export function total(xs: list<int>): int {
+        @Allow.prefer_const
+        let sum = List.sum(xs);
+        return sum;
+    }
+}
+```
+
+- An `@Allow` that silences nothing is a warning itself, so that none stay
+  behind when the code changes.
+- `use Allow.prefer_const;` lets it be written `@prefer_const`.
+- For a whole project, potion.toml lists the names:
+  [`[warnings]`](projects.md#warnings).
+- `const _ = f();` says that a result is not needed, without an annotation.
+- On a function, `@Allow.unused_result(in_callers: true)` is about its
+  callers: they may leave its result unused. It is for functions called for
+  what they do, whose result is an extra, as `IO.inspect`:
+
+```potion
+struct Counter(count: int) {
+    @Allow.unused_result(in_callers: true)
+    export function log(c: Counter): Counter {
+        IO.println("${c.count}");
+        return c;
+    }
+}
+
+module Main {
+    export function main(): void {
+        const c = Counter(1);
+        c.log();
+    }
+}
+```
+
+| Name | Warns about |
+|---|---|
+| `unused_result` | a struct, a task or a stream that a call gives and nothing takes |
+| `unused_function` | a function that is not exported and never called |
+| `unused_const` | a constant that is not exported and never read |
+| `unused_use` | a `use` line that nothing needs |
+| `unused_extern` | an extern function that is never called |
+| `unused_label` | a loop's label that no `break` or `continue` names |
+| `unused_allow` | an `@Allow` with nothing to silence |
+| `lost_change` | a changed copy that nothing reads afterwards |
+| `call_to_self` | a server that calls itself and so waits forever |
+| `endless_loop` | a loop whose condition never changes |
+| `useless_last` | a statement at a block's end that does nothing there, such as a `defer` |
+| `void_self` | `self()` in code that takes no messages |
+| `topic_order` | a topic listed where its end can stop its supervisor |
+| `prefer_const` | a `let` that is never assigned again |
+| `growing_list` | `out = [...out, x]` in a loop |
+| `too_complex` | code nested very deep |
+| `stray_doc` | a `///` comment with no declaration below it |
+| `deprecated` | a call of a function marked `@deprecated` |
+| `lone_partial` | a `partial` declaration with one part |
+| `unknown_use` | a `use` line that names nothing in the project |
+| `missing_rust` | Rust code that is not there, so a Potion body runs |
+| `not_validated` | an annotation that `@validates` could not look at, without Erlang |
 
 ## Compile-time checks
 

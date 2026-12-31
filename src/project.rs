@@ -13,6 +13,8 @@
 //! erlang = false           # true: also compile the .erl files of `source`
 //! elixir = false           # true: also compile the .ex files of `source`
 //! compile_timeout = 1000   # milliseconds for one call that runs while compiling
+//! [warnings]
+//! off = ["prefer_const"]
 //!
 //! [dependencies]           # Hex packages, and Potion packages in a folder
 //! jason = "~> 1.4"
@@ -72,6 +74,8 @@ pub struct Project {
     pub elixir: bool,
     /// How long one call that runs while compiling may take, in milliseconds.
     pub compile_timeout: Option<u32>,
+    /// The warnings that the whole project leaves out (`[warnings] off`).
+    pub allowed: Vec<crate::allow::Kind>,
     /// Hex packages: name → version requirement (`"~> 1.4"`).
     pub dependencies: BTreeMap<String, String>,
     /// Potion packages in a folder (`geo_tools = { path = "../geo_tools" }`):
@@ -163,6 +167,16 @@ struct File {
     env: Option<EnvSection>,
     release: Option<ReleaseSection>,
     sql: Option<SqlSection>,
+    #[serde(default)]
+    warnings: WarningsSection,
+}
+
+/// `[warnings]`: `off = ["prefer_const"]`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WarningsSection {
+    #[serde(default)]
+    off: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +464,11 @@ impl Project {
         if parsed.build.compile_timeout.is_some_and(|ms| !(1..=3_600_000).contains(&ms)) {
             return Err("`build.compile_timeout` is in milliseconds, from 1 to 3_600_000 (an hour)".into());
         }
+        let mut allowed = Vec::new();
+        for name in &parsed.warnings.off {
+            let kind = crate::allow::Kind::named(name).ok_or_else(|| format!("[warnings] off: there is no warning `{name}`: there is {}", crate::allow::names()))?;
+            allowed.push(kind);
+        }
         if parsed.build.no_nif && parsed.build.beam_fallback == Some(false) {
             return Err("`no_nif = true` needs the BEAM copy of pure functions: remove `beam_fallback = false` \
                         (with no_nif, beam_fallback is on by default)"
@@ -526,6 +545,7 @@ impl Project {
             erlang: parsed.build.erlang,
             elixir: parsed.build.elixir,
             compile_timeout: parsed.build.compile_timeout,
+            allowed,
             dependencies,
             path_dependencies,
             package: parsed.package,

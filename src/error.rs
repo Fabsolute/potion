@@ -52,18 +52,20 @@ impl std::error::Error for CompileError {}
 /// Something worth fixing that does not stop compilation (an unused function).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Warning {
+    pub kind: crate::allow::Kind,
     pub message: String,
     pub span: Span,
 }
 
 impl Warning {
-    pub fn new(message: impl Into<String>, span: Span) -> Self {
-        Warning { message: crate::arity::shown(&crate::own::told_apart(message.into())), span }
+    pub fn new(kind: crate::allow::Kind, message: impl Into<String>, span: Span) -> Self {
+        Warning { kind, message: crate::arity::shown(&crate::own::told_apart(message.into())), span }
     }
 
-    /// Formats the warning like [`CompileError::render`].
+    /// Formats the warning like [`CompileError::render`], with the name that
+    /// `@Allow` takes.
     pub fn render(&self, file: &str, source: &str) -> String {
-        CompileError::new(self.message.clone(), self.span).render(file, source).replacen("error:", "warning:", 1)
+        CompileError { message: format!("{} [{}]", self.message, self.kind.name()), span: self.span }.render(file, source).replacen("error:", "warning:", 1)
     }
 }
 
