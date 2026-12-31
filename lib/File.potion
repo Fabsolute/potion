@@ -208,7 +208,7 @@ module File {
     }
 
     function close(f: Handle) {
-        file.close(f);
+        const _ = file.close(f);
     }
 
     function part(path: string, read: Ok(bytes) | #eof | Error(atom)): Option<bytes> {

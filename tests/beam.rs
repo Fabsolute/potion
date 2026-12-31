@@ -4344,7 +4344,7 @@ module Store {
     function dir(): string -> Env.require("FAKE_DB");
 
     export function log(text: string) {
-        File.append("${dir()}/log", "${text}\n---\n");
+        const _ = File.append("${dir()}/log", "${text}\n---\n");
     }
 
     export function pending(): list<unknown> {
@@ -4372,7 +4372,7 @@ module Store {
             const [(name: bytes), (sum: bytes)] = p else {
                 raise "not a row";
             };
-            File.append("${dir()}/applied", "${Bytes.to_string_lossy(name)} ${Bytes.to_string_lossy(sum)}\n");
+            const _ = File.append("${dir()}/applied", "${Bytes.to_string_lossy(name)} ${Bytes.to_string_lossy(sum)}\n");
         }
     }
 
@@ -21580,6 +21580,62 @@ module D {
         let err = potion::compile_sources_with(vec![(PathBuf::from("X.potion"), src.into())], &[], &potion::Options::default()).err().map(|e| e.render()).unwrap_or_default();
         assert!(err.contains(want), "{src}: {err}");
     }
+}
+
+// A result that can be an error and that nothing takes.
+#[test]
+fn unused_errors() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"module Unused {
+    export function save(n: int): Result<int, string> -> n > 0 ? Ok(n) : Error("no");
+    function find(n: int): Option<int> -> n > 0 ? Ok(n) : #none;
+    function lone(n: int): int | #error -> n > 0 ? n : #error;
+    function boom(n: int): int { if (n > 1) { raise "x"; } return n; }
+    @Allow.unused_result(in_callers: true)
+    function extra(n: int): Result<int, string> -> save(n);
+    export function run(n: int): Result<int, string> {
+        save(n);
+        lone(n);
+        try boom(n);
+        n |> save();
+        List.each([n], (x) -> save(x));
+        List.each([n], (x) -> { save(x); });
+        spawn { save(n); }
+        match (n) {
+            1 -> save(n),
+            2 -> { save(n); },
+            _ -> find(n),
+        }
+        defer { save(n); find(n); }
+        // None of these.
+        find(n);
+        extra(n);
+        save(n)?;
+        defer save(n);
+        const _ = save(n);
+        const _ = lone(n);
+        const _ = "again, of another type";
+        @Allow.unused_result
+        save(n);
+        return save(n);
+    }
+}
+"#;
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Unused.potion"), src.into())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let mut got: Vec<(&str, u32)> = outs.iter().flat_map(|o| &o.warnings).map(|w| (w.kind.name(), w.span.line as u32)).collect();
+    got.sort();
+    let want: Vec<(&str, u32)> = [9, 10, 11, 12, 13, 14, 15, 17, 18, 21].map(|l| ("unused_result", l)).to_vec();
+    assert_eq!(got, want);
+    let main = r#"module Main { export function main(): void { IO.println("${Unused.run(3) == Ok(3)} ${Unused.run(0) == Error("no")}"); } }"#;
+    let dir = out_dir("unused_errors");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Unused.potion"), src).unwrap();
+    std::fs::write(dir.join("Main.potion"), main).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Main.potion", "main", "Unused.potion"]).current_dir(&dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("true true"), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 // `[warnings] off` of potion.toml, with modules kept from the build before.

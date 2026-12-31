@@ -44,7 +44,7 @@ struct Socket(handle: tagged<#port, #tcp>) {
             #infinity -> #infinity,
             ms: int -> Clock.now_ms() + ms,
         };
-        Inet.set_options(s.handle, [packet: #line]);
+        const _ = Inet.set_options(s.handle, [packet: #line]);
         defer Inet.set_options(s.handle, [packet: #raw]);
         return line(s, end, max, bytes[]);
     }

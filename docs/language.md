@@ -6643,6 +6643,23 @@ module Totals {
 - For a whole project, potion.toml lists the names:
   [`[warnings]`](projects.md#warnings).
 - `const _ = f();` says that a result is not needed, without an annotation.
+- A result that can be an error is one whose type has `(#error, ...)` or
+  `#error` in it: `Result<T, E>`, and what `try` gives. An `Option<T>` that
+  nothing takes is no warning, and neither is the call of a `defer f();`,
+  which has nowhere to give its error to:
+
+```potion
+module Notes {
+    export function save(path: string, text: string): Result<void, FileError> {
+        const temp = "${path}.new";
+        defer File.delete(temp);              // no warning
+        File.write(temp, text)?;              // without the `?`: a warning
+        const _ = File.write("last", path);   // it may fail
+        return File.rename(temp, path);
+    }
+}
+```
+
 - On a function, `@Allow.unused_result(in_callers: true)` is about its
   callers: they may leave its result unused. It is for functions called for
   what they do, whose result is an extra, as `IO.inspect`:
@@ -6666,7 +6683,7 @@ module Main {
 
 | Name | Warns about |
 |---|---|
-| `unused_result` | a struct, a task or a stream that a call gives and nothing takes |
+| `unused_result` | a struct, a task, a stream or a result that can be an error (`Result<T, E>`), which a call gives and nothing takes |
 | `unused_function` | a function that is not exported and never called |
 | `unused_const` | a constant that is not exported and never read |
 | `unused_use` | a `use` line that nothing needs |

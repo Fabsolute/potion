@@ -3139,6 +3139,13 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
     }
 }
 
+/// Whether a value of the type says that something failed: `(#error, ...)` or
+/// `#error`, alone or as a member of a union, as in `Result<T, E>`.
+fn can_be_error(ty: &Type) -> bool {
+    let error = |t: &Type| matches!(t, Type::AtomLit(a) if a == "error");
+    ty.members().iter().any(|m| error(m) || matches!(m, Type::Tuple(ts) if ts.first().is_some_and(error)))
+}
+
 /// The warnings of one declaration: unused functions and unused struct results.
 pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
@@ -3180,38 +3187,54 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     for c in module.consts.iter().filter(|c| !c.used && !module.tests.used.contains(&c.name)) {
         out.push(Warning::new(Lint::UnusedConst, format!("constant `{}` is never used (it is not exported)", c.name), c.span));
     }
-    fn unused_structs(stmts: &[Stmt], quiet: &[Span], out: &mut Vec<Warning>) {
-        for s in stmts {
-            if let Some((expr, span)) = match s {
-                Stmt::Expr { expr, span } if !quiet.contains(&expr.span) => Some((expr, span)),
-                _ => None,
-            } {
-                if let Some(Type::Struct(name, _)) = &expr.ty {
-                    out.push(Warning::new(Lint::UnusedResult,
-                        format!("this `{name}` is not used: a call does not change a struct, it gives a new one (write `let x = ...;`)"),
-                        *span,
-                    ));
-                }
-                if expr.ty.as_ref().is_some_and(|t| t.is_kind("task")) {
-                    out.push(Warning::new(Lint::UnusedResult,
-                        "the result of this task is never asked for: to run work without waiting for it, use `spawn { ... }`",
-                        *span,
-                    ));
-                }
-                if matches!(&expr.ty, Some(Type::Native(n, _)) if n == "stream") {
-                    out.push(Warning::new(Lint::UnusedResult,
-                        "this stream is thrown away, so nothing runs: a stream only makes its elements when it is run (`Stream.each`, `Stream.to_list`, `for`)",
-                        *span,
-                    ));
+    // An expression whose value is left where it is (`cleanup`: by a `defer`).
+    fn unused_result(expr: &Expr, span: Span, cleanup: bool, quiet: &[Span], out: &mut Vec<Warning>) {
+        // A `match` as a statement leaves its arms' values.
+        if let ExprKind::Match(_, arms) = &expr.kind {
+            for a in arms {
+                if let ArmBody::Expr(e) = &a.body {
+                    unused_result(e, e.span, cleanup, quiet, out);
                 }
             }
+            return;
+        }
+        let Some(ty) = expr.ty.as_ref().filter(|_| !quiet.contains(&expr.span)) else { return };
+        let message = if let Type::Struct(name, _) = ty {
+            format!("this `{name}` is not used: a call does not change a struct, it gives a new one (write `let x = ...;`)")
+        } else if ty.is_kind("task") {
+            "the result of this task is never asked for: to run work without waiting for it, use `spawn { ... }`".into()
+        } else if matches!(ty, Type::Native(n, _) if n == "stream") {
+            "this stream is thrown away, so nothing runs: a stream only makes its elements when it is run (`Stream.each`, `Stream.to_list`, `for`)".into()
+        } else if can_be_error(ty) && !cleanup {
+            "this can be an error, and nothing looks at it: handle it (`match`, `?`), or write `const _ = ...;` if it does not matter".into()
+        } else {
+            return;
+        };
+        out.push(Warning::new(Lint::UnusedResult, message, span));
+    }
+    fn unused_results(stmts: &[Stmt], quiet: &[Span], out: &mut Vec<Warning>) {
+        for s in stmts {
+            match s {
+                Stmt::Expr { expr, span } => unused_result(expr, *span, false, quiet, out),
+                // `defer close(f);` has nowhere to give an error to.
+                Stmt::Defer { body, .. } => {
+                    if let [Stmt::Expr { expr, span }] = body.as_slice() {
+                        unused_result(expr, *span, true, quiet, out);
+                        for b in body[0].blocks() {
+                            unused_results(b, quiet, out);
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
             for b in s.blocks() {
-                unused_structs(b, quiet, out);
+                unused_results(b, quiet, out);
             }
         }
     }
     for f in &module.functions {
-        unused_structs(&f.body, &module.quiet, &mut out);
+        unused_results(&f.body, &module.quiet, &mut out);
         loop_warnings(&f.body, &mut out);
         growing_lists(&f.body, &mut out);
         // A `call` that returns only its reply keeps the state it got.
@@ -4402,9 +4425,10 @@ impl Scopes {
         Some((level, self.kinds[level].get(name).copied()))
     }
 
-    /// Declares `name` in the innermost level, which must not have it yet.
+    /// Declares `name` in the innermost level, which must not have it yet
+    /// (`const _ = f();` names nothing, and may come again).
     fn declare(&mut self, name: &str, ty: Type, kind: Kind, span: Span) -> Result<()> {
-        if !name.contains('@') && self.stack.last().unwrap().contains_key(name) {
+        if name != "_" && !name.contains('@') && self.stack.last().unwrap().contains_key(name) {
             return Err(CompileError::new(
                 format!("`{name}` is already declared here: to give it a new value, write `{name} = ...;` (a block inside may declare its own `{name}`)"),
                 span,

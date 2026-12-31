@@ -8,7 +8,7 @@ module Sockets {
     // returns: here, when the client has closed.
     export function echo(socket: Tcp.Socket): void {
         while (const Ok(line) = socket.read_line()) {
-            socket.write_text("you said ${line}\n");
+            const _ = socket.write_text("you said ${line}\n");
         }
     }
 
@@ -104,7 +104,7 @@ server Talk(socket: Tcp.Socket, room: Topic<string, string>, lines: int = 0) {
 
     // The room has a message.
     receive(state: Talk, message: string): Talk {
-        state.socket.write_text("${message}\n");
+        const _ = state.socket.write_text("${message}\n");
         return state;
     }
 }

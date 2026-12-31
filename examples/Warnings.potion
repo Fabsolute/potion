@@ -22,10 +22,16 @@ module Warnings {
     @Allow.unused_function
     function reset(): Counter -> Counter(0);
 
+    function save(c: Counter): Result<int, string> ->
+        c.count > 0 ? Ok(c.count) : Error("nothing to save");
+
     export function demo(): int {
         @Allow.prefer_const
         let c = Counter(1).add();
         c.show();
+        // Without the `const _ =` a warning: a result that can be an error is
+        // looked at (`match`, `?`), or said to be of no interest.
+        const _ = save(c);
         return c.show().add().show().count;
     }
 }

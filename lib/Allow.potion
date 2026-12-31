@@ -15,8 +15,9 @@
 /// nothing gives a warning itself. For a whole project, potion.toml has
 /// `off = ["prefer_const"]` under `[warnings]`.
 module Allow {
-    /// A result that is thrown away though the call has no other use: a
-    /// struct, a task or a stream.
+    /// A result that is thrown away: a struct, a task or a stream, for which
+    /// the call has no other use, or one that can be an error, as a
+    /// `Result<T, E>`.
     ///
     /// With `in_callers: true` it goes on a function, whose callers may then
     /// leave its result unused:

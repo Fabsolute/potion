@@ -27,7 +27,7 @@ module Unix {
     export function listen(path: string): Result<Tcp.Listener, SocketError> {
         const made = open(path);
         if (made == Error(#in_use) && left_behind(path)) {
-            File.delete(path);
+            const _ = File.delete(path);
             return open(path);
         }
         return made;
