@@ -13909,6 +13909,12 @@ fn dates_and_times() {
             #none -> "none",
         };
     }
+    function refused<T, E>(r: Result<T, E>): bool {
+        return match (r) {
+            Ok(_) -> false,
+            Error(_) -> true,
+        };
+    }
     export function all(): list<bool> {
         const d = Date(2024, 2, 28);
         const (#ok, t) = DateTime.parse("2026-12-23T04:44:30.5+03:00") else {
@@ -13926,6 +13932,21 @@ fn dates_and_times() {
             DateTime.parse("2026-13-01T00:00:00Z") == #none, DateTime.parse("2026-02-29T00:00:00Z") == #none,
             DateTime.parse("2026-12-23T24:00:00Z") == #none, DateTime.parse("2026-12-23T01:44:30") == #none,
             DateTime.parse("2026-12-23T01:44:30+03:75") == #none, DateTime.parse("yesterday") == #none,
+            DateTime.parse("2026-12-23T01:44:30+99:00") == #none, DateTime.parse("2026-12-23T01:44:30-24:00") == #none,
+            text(DateTime.parse("2026-12-23T01:44:30-23:59")) == "2026-12-24T01:43:30.000Z",
+            text(DateTime.parse("2026-12-23T01:44:30-00:00")) == "2026-12-23T01:44:30.000Z",
+            DateTime.parse("2026-12-23T01:44:30Z\n") == #none, Date.parse("2026-12-23\n") == #none,
+            refused(Json.decode<DateTime>("\"2026-12-23T01:44:30+99:00\"")), refused(Json.decode<DateTime>("\"2026-12-23T01:44:30-24:00\"")),
+            refused(Json.decode<DateTime>("\"2026-12-23T01:44:30Z\\n\"")), refused(Json.decode<Date>("\"2026-12-23\\n\"")),
+            Json.decode<DateTime>("\"2026-12-23T01:44:30+23:59\"") == (#ok, DateTime(1797903930000)),
+            DateTime.parse("2016-12-31T23:59:60Z") == (#ok, DateTime(1483228800000)), Json.decode<DateTime>("\"2016-12-31T23:59:60Z\"") == (#ok, DateTime(1483228800000)),
+            DateTime.parse("1990-12-31T15:59:60.5-08:00") == (#ok, DateTime(662688000500)), Json.decode<DateTime>("\"1990-12-31T15:59:60.5-08:00\"") == (#ok, DateTime(662688000500)),
+            DateTime.parse("2015-07-01T02:59:60+03:00") == (#ok, DateTime(1435708800000)), Json.decode<DateTime>("\"2015-07-01T02:59:60+03:00\"") == (#ok, DateTime(1435708800000)),
+            DateTime.parse("2016-12-31T22:59:60Z") == #none, refused(Json.decode<DateTime>("\"2016-12-31T22:59:60Z\"")),
+            DateTime.parse("2026-12-23T23:59:60Z") == #none, refused(Json.decode<DateTime>("\"2026-12-23T23:59:60Z\"")),
+            DateTime.parse("2016-12-31T23:59:61Z") == #none, refused(Json.decode<DateTime>("\"2016-12-31T23:59:61Z\"")),
+            DateTime.parse("2016-12-31T23:59:60+01:00") == #none, refused(Json.decode<DateTime>("\"2016-12-31T23:59:60+01:00\"")),
+            t.to_string_at(1439) == "2026-12-24T01:43:30.500+23:59", refused(try t.to_string_at(1440)), refused(try t.to_string_at(-5940)),
             DateTime.from(Date(2026, 2, 29), 0, 0, 0) == #none, DateTime.from(Date(2026, 1, 1), 0, 60, 0) == #none,
             text(DateTime.from(Date(2026, 1, 1), 23, 59, 59)) == "2026-01-01T23:59:59.000Z",
             DateTime(0).is_before(DateTime(1)), DateTime(1).is_after(DateTime(0)), !DateTime(1).is_after(DateTime(1)),
@@ -13945,7 +13966,7 @@ fn dates_and_times() {
     let dir2 = out_dir("dates_more");
     let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
-    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 46"]);
+    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 74"]);
     // A program's own `Date` replaces the lib's, but not for the lib's `DateTime`.
     let own = "struct Date(text: string) { export function shout(d: Date): string { return \"${d.text}!\"; } }";
     let user = "module U { export function demo(): string { return Date(\"x\").shout(); } }";

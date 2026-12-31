@@ -31,28 +31,45 @@ struct DateTime(unix_ms: int) {
     /// An ISO 8601 / RFC 3339 date and time with an offset, turned into
     /// UTC: `"2026-12-23T01:44:30Z"`, `"2026-12-23T04:44:30.5+03:00"`
     /// (`t` or a space may stand for `T`, `z` for `Z`; the offset may be
-    /// `+03`, `+0300` or `+03:00`). Digits after the milliseconds are cut.
+    /// `+03`, `+0300` or `+03:00`, from -23:59 to +23:59). Digits after the
+    /// milliseconds are cut. A leap second, `23:59:60` UTC at the end of June
+    /// or December, is read as the second after it, `00:00:00`: a `DateTime`
+    /// cannot tell the two apart.
     export function parse(text: string): Option<DateTime> {
-        const re = r"^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)$";
+        const re = r"^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)\z";
         const [y, mo, d, h, mi, s, fraction, z, sign, oh, om] = Regex.captures(text, re)? else {
             return #none;
         };
         const date = Date.new(Int.parse(y)?, Int.parse(mo)?, Int.parse(d)?)?;
-        const start = from(date, Int.parse(h)?, Int.parse(mi)?, Int.parse(s)?)?;
+        const second = Int.parse(s)?;
+        const leap = second == 60;
+        const start = from(date, Int.parse(h)?, Int.parse(mi)?, leap ? 59 : second)?;
         // Three digits: `.5` is 500 ms, `.123456` is 123.
         const ms = Int.parse(erlang.binary_part("${fraction}000", 0, 3))?;
         let offset = 0;
         if (z == "") {
+            const hours = Int.parse(oh)?;
             const minutes = Int.parse("0${om}")?;
-            if (minutes > 59) {
+            if (hours > 23 || minutes > 59) {
                 return #none;
             }
-            offset = Int.parse(oh)? * 60 + minutes;
+            offset = hours * 60 + minutes;
             if (sign == "-") {
                 offset = -offset;
             }
         }
-        return Ok(DateTime(start.unix_ms + ms - offset * 60000));
+        const at = start.unix_ms - offset * 60000;
+        if (leap) {
+            return ends_half_year(at + 1000) ? Ok(DateTime(at + 1000 + ms)) : #none;
+        }
+        return Ok(DateTime(at + ms));
+    }
+
+    /// Whether January or July begins at `unix_ms`: a leap second can only
+    /// come right before.
+    function ends_half_year(unix_ms: int): bool {
+        const ((_, month, day), time) = calendar.system_time_to_universal_time(unix_ms, #millisecond);
+        return (month == 1 || month == 7) && day == 1 && time == (0, 0, 0);
     }
 
     /// The moment at `hour:minute:second` UTC of `date`, or `#none` when the
@@ -72,7 +89,12 @@ struct DateTime(unix_ms: int) {
 
     /// The same moment written at an offset in minutes:
     /// `to_string_at(180)` gives `"2026-12-23T04:44:30.000+03:00"`.
+    /// Raises for an offset outside -23:59 to +23:59, which `parse` could not
+    /// read back.
     export inline function to_string_at(t: DateTime, offset_minutes: int): string {
+        if (offset_minutes < -1439 || offset_minutes > 1439) {
+            raise "an offset of ${offset_minutes} minutes is not between -23:59 and +23:59";
+        }
         return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [unit: #millisecond, offset: offset_minutes * 60000]));
     }
 

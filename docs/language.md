@@ -5924,11 +5924,14 @@ module Billing {
 - `DateTime.parse` reads ISO 8601 / RFC 3339 with an offset:
   `"2026-12-23T01:44:30Z"`, `"2026-12-23T04:44:30.5+03:00"` (also `t` or a
   space for `T`, `z` for `Z`, and offsets as `+03` or `+0300`); text
-  without an offset, or with a day or time that does not exist, gives
-  `#none`. Digits after the milliseconds are cut.
+  without an offset, with an offset outside -23:59 to +23:59, or with a day
+  or time that does not exist, gives `#none`. A leap second, `23:59:60` UTC at
+  the end of June or December, is read as the second after it. JSON is read
+  in the same way. Digits after the milliseconds are cut.
 - `t.to_string()` writes `"2026-12-23T01:44:30.000Z"`;
   `t.to_string_at(180)` writes the same moment as
-  `"2026-12-23T04:44:30.000+03:00"`. `DateTime.from(date, hour, minute,
+  `"2026-12-23T04:44:30.000+03:00"`, and raises for an offset outside
+  -23:59 to +23:59. `DateTime.from(date, hour, minute,
   second)` is that time of the day in UTC.
 - `Duration(hours: 2, minutes: 30)` is a length of time; its parts may be
   negative, and `t.add(d)` with a negative one goes back. `d.to_ms()` is

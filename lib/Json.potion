@@ -85,6 +85,8 @@ extern module calendar {
     @no_side_effects
     unchecked function datetime_to_gregorian_seconds(at: unknown): int;
     @no_side_effects
+    unchecked function system_time_to_universal_time(time: int, unit: atom): ((int, int, int), (int, int, int));
+    @no_side_effects
     unchecked function system_time_to_rfc3339(ms: unknown, options: list<unknown>): unknown;
 }
 extern module binary {
@@ -873,7 +875,7 @@ module "Potion.json@" {
     }
 
     function parse_date(text: string): unknown {
-        return match (re.run(text, "^(\\d{4})-(\\d{2})-(\\d{2})$", [(#capture, #all_but_first, #binary)])) {
+        return match (re.run(text, "^(\\d{4})-(\\d{2})-(\\d{2})\\z", [(#capture, #all_but_first, #binary)])) {
             (#match, [y, m, d]) -> date(erlang.binary_to_integer(y), erlang.binary_to_integer(m), erlang.binary_to_integer(d)),
             _ -> #error,
         };
@@ -886,9 +888,10 @@ module "Potion.json@" {
         return #error;
     }
 
-    // As `DateTime.parse` (lib/DateTime.potion): an offset is needed.
+    // As `DateTime.parse` (lib/DateTime.potion): an offset is needed, and a
+    // leap second is the second after it.
     function parse_datetime(text: string): unknown {
-        const pattern = "^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(?:([Zz])|([+-])(\\d{2})(?::?(\\d{2}))?)$";
+        const pattern = "^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(?:([Zz])|([+-])(\\d{2})(?::?(\\d{2}))?)\\z";
         return match (re.run(text, pattern, [(#capture, #all_but_first, #binary)])) {
             (#match, found_parts: list<unknown>) -> at(lists.append_texts(found_parts, lists.duplicate(11 - List.length(found_parts), ""))),
             _ -> #error,
@@ -906,17 +909,28 @@ module "Potion.json@" {
                 const second = erlang.binary_to_integer(sec);
                 const ms = erlang.binary_to_integer(binary.part("${fraction}000", 0, 3));
                 const offset_minutes = om == "" ? 0 : erlang.binary_to_integer(om);
-                const whole = erlang.binary_to_integer(oh == "" ? "0" : oh) * 60 + offset_minutes;
+                const offset_hours = oh == "" ? 0 : erlang.binary_to_integer(oh);
+                const whole = offset_hours * 60 + offset_minutes;
                 const offset = z != "" ? 0 : sign == "-" ? -whole : whole;
-                const valid = calendar.valid_date(year, month, day) && hour < 24 && minute < 60 && second < 60 && offset_minutes < 60;
+                const valid = calendar.valid_date(year, month, day) && hour < 24 && minute < 60 && second <= 60 && offset_hours < 24 && offset_minutes < 60;
                 if (!valid) {
                     return #error;
                 }
-                const seconds = calendar.datetime_to_gregorian_seconds(((year, month, day), (hour, minute, second))) - 62167219200;
-                return (#ok, seconds * 1000 + ms - offset * 60000);
+                const leap = second == 60;
+                const seconds = calendar.datetime_to_gregorian_seconds(((year, month, day), (hour, minute, leap ? 59 : second))) - 62167219200;
+                const start = seconds * 1000 - offset * 60000;
+                if (leap) {
+                    return ends_half_year(start + 1000) ? (#ok, start + 1000 + ms) : #error;
+                }
+                return (#ok, start + ms);
             },
             _ -> erlang.error(#badmatch),
         };
+    }
+
+    function ends_half_year(unix_ms: int): bool {
+        const ((_, month, day), time) = calendar.system_time_to_universal_time(unix_ms, #millisecond);
+        return (month == 1 || month == 7) && day == 1 && time == (0, 0, 0);
     }
 
     export function encode(value: unknown, d: unknown): unknown {

@@ -23,7 +23,7 @@ struct Date(year: int, month: int, day: int) {
 
     /// `"2026-12-22"` (four digits for the year, two for month and day).
     export function parse(text: string): Option<Date> {
-        const [y, m, d] = Regex.captures(text, r"^(\d{4})-(\d{2})-(\d{2})$")? else {
+        const [y, m, d] = Regex.captures(text, r"^(\d{4})-(\d{2})-(\d{2})\z")? else {
             return #none;
         };
         return new(Int.parse(y)?, Int.parse(m)?, Int.parse(d)?);
