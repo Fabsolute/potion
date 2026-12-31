@@ -1,33 +1,45 @@
 extern module erlang {
+    @no_side_effects
     unchecked function iolist_to_binary(pieces: list<string>): string;
     // The same bytes. Only for names and texts the compiler wrote.
+    @no_side_effects
     unchecked function iolist_to_binary as text_of(text: bytes): string;
     // A database package's functions, called by the module the server is.
     unchecked function apply as call_query(server: atom, name: atom, args: list<unknown>): Result<SqlRows, SqlError>;
     unchecked function apply as call_transaction(server: atom, name: atom, args: list<unknown>): Result<unknown, unknown>;
+    @no_side_effects
     unchecked function apply as call_from_sql(struct_module: atom, name: atom, args: list<unknown>): Result<unknown, string>;
+    @no_side_effects
     unchecked function apply as new_struct(struct_module: atom, name: atom, fields: list<unknown>): unknown;
     unchecked function apply as call_start(supervisor: atom, name: atom, args: list<unknown>): unknown;
+    @no_side_effects
     function md5(data: string): bytes;
     unchecked function get(key: unknown): unknown;
     unchecked function put(key: unknown, value: unknown): unknown;
     unchecked function erase(key: unknown): unknown;
+    @no_side_effects
     unchecked function list_to_tuple(items: list<unknown>): unknown;
+    @no_side_effects
     unchecked function element(n: int, items: unknown): unknown;
+    @no_side_effects
     unchecked function is_record(value: unknown): bool;
 }
 extern module "Potion.sqltypes@" as SqlTypes {
+    @no_side_effects
     unchecked function types(): list<(string, #bytes | #string)>;
 }
 extern module records {
+    @no_side_effects
     unchecked function get_module(record: unknown): atom;
 }
 extern module persistent_term {
     unchecked function get as find(key: unknown, default: atom): atom;
 }
 extern module "Potion.erlang@" as Erl {
+    @no_side_effects
     unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
+    @no_side_effects
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
 }
 
@@ -358,6 +370,7 @@ module "Potion.db@" {
 }
 
 extern module binary {
+    @no_side_effects
     function encode_hex(data: bytes, case_: #lowercase): string;
 }
 extern module "Potion.monitor@" as Monitor {

@@ -1,6 +1,9 @@
 extern module erlang {
+    @no_side_effects
     unchecked function atom_to_binary(a: atom): string;
+    @no_side_effects
     unchecked function binary_to_atom(s: string): atom;
+    @no_side_effects
     unchecked function binary_to_existing_atom(s: string): atom;
 }
 

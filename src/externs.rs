@@ -344,6 +344,7 @@ impl Shared {
                             &m.beam,
                             &f.target,
                             f.unchecked,
+                            f.quiet,
                             crate::ast::RustDecl {
                                 path: Some(path.clone()),
                                 span: f.span,

@@ -4226,6 +4226,7 @@ fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPos
     };
     push("annotation".into(), "Core.annotation<Where>(unique: bool = false): marks a function as an annotation".into());
     push("validates".into(), "Core.validates(...): marks a function that validates the annotations named".into());
+    push("no_side_effects".into(), "Core.no_side_effects(): an extern function that only computes its result".into());
     push("embed".into(), "Core.embed(path: string): gives a constant without a value the content of a file".into());
     push("deprecated".into(), "Core.deprecated(message: string): each call warns".into());
     // The module whose block the place is in (its own functions bare).
@@ -7560,7 +7561,7 @@ mod tests {
         let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(Shop.ORDERS)").unwrap();
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
         let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert!(["annotation", "deprecated", "validates", "embed", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        assert!(["annotation", "deprecated", "validates", "embed", "no_side_effects", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
         // reading them: Core's `annotations`, and `Annotated`'s fields as
         // the receiver's type gives them
         {

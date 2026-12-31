@@ -1,5 +1,7 @@
 extern module inet {
+    @no_side_effects
     unchecked function parse_strict_address(text: list<int>): Result<IpAddress, atom>;
+    @no_side_effects
     unchecked function ntoa(address: IpAddress): list<int>;
     unchecked function port as port_of(socket: tagged<#port>): Result<int | string, atom>;
     unchecked function setopts(socket: tagged<#port>, options: list<unknown>): Result<void, atom>;

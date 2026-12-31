@@ -1,4 +1,5 @@
 extern module erlang {
+    @no_side_effects
     unchecked function monotonic_time(unit: #millisecond): int;
 }
 

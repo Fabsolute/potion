@@ -1,8 +1,13 @@
 extern module erlang {
+    @no_side_effects
     unchecked function integer_to_binary(n: int, base: int): string;
+    @no_side_effects
     unchecked function binary_to_integer(s: string, base: int): int;
+    @no_side_effects
     unchecked function float(x: unknown): float;
+    @no_side_effects
     unchecked function trunc(x: unknown): int;
+    @no_side_effects
     unchecked function error(reason: unknown): unknown;
 }
 

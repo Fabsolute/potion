@@ -1,29 +1,47 @@
 extern module string {
+    @no_side_effects
     unchecked function length(s: string): int;
+    @no_side_effects
     unchecked function uppercase(s: string): string;
+    @no_side_effects
     unchecked function lowercase(s: string): string;
+    @no_side_effects
     unchecked function trim(s: string): string;
+    @no_side_effects
     unchecked function trim as trim_side(s: string, side: #leading | #trailing): string;
+    @no_side_effects
     unchecked function slice(s: string, start: int, length: int): string;
+    @no_side_effects
     unchecked function titlecase(s: string): string;
+    @no_side_effects
     unchecked function to_graphemes(s: string): list<unknown>;
 }
 extern module binary {
+    @no_side_effects
     unchecked function split(s: string, separator: string, options: list<atom>): list<string>;
+    @no_side_effects
     unchecked function replace(s: string, part: string, with: string, options: list<atom>): string;
+    @no_side_effects
     unchecked function copy(s: string, n: int): string;
 }
 extern module lists {
+    @no_side_effects
     unchecked function join(separator: string, parts: list<string>): list<string>;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function iolist_to_binary(parts: list<string>): string;
+    @no_side_effects
     unchecked function binary_part(s: string, start: int, length: int): bytes;
+    @no_side_effects
     unchecked function byte_size(s: string): int;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_list(s: string): list<int>;
+    @no_side_effects
     unchecked function characters_to_binary as text_of(character: list<unknown>): string;
+    @no_side_effects
     unchecked function characters_to_binary(characters: list<int>): string | (#error | #incomplete, unknown, unknown);
 }
 

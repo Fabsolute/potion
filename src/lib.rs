@@ -29,6 +29,7 @@ pub mod patterns;
 pub mod project;
 pub mod provide;
 pub mod regex;
+pub mod effects;
 pub mod embed;
 pub mod runner;
 pub mod release;
@@ -421,6 +422,8 @@ struct Unit {
 /// What the [`cache`] has, or will get, of a unit.
 #[derive(Clone, Default)]
 struct Held {
+    /// What its functions call (see [`effects`]).
+    calls: Rc<effects::Summary>,
     key: Option<cache::Key>,
     /// Found: `module` is one of its two forms.
     entry: Option<Rc<cache::Entry>>,
@@ -1717,6 +1720,19 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             return Err(u.err(error));
         }
     }
+    // (Read before a default body, a value or a call changes its form.)
+    if units.iter().any(|u| u.held.key.is_some() || !u.module.migrations.is_empty()) {
+        for u in &mut units {
+            u.held.calls = Rc::new(u.held.entry.as_ref().map_or_else(|| effects::Summary::of(&u.module), |e| e.calls.clone()));
+        }
+        let all: Vec<(String, Rc<effects::Summary>)> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| (u.module.name.clone(), u.held.calls.clone())).collect();
+        let by_name: std::collections::HashMap<&str, &Rc<effects::Summary>> = all.iter().map(|(n, s)| (n.as_str(), s)).collect();
+        let libs: std::collections::HashSet<&str> = units.iter().filter(|u| u.lib).map(|u| u.module.name.as_str()).collect();
+        let program = effects::Program { find: &|n| by_name.get(n).map(|s| Rc::clone(s)), all: &all, lib: &|n| libs.contains(n) };
+        for u in units.iter().filter(|u| !u.module.migrations.is_empty()) {
+            effects::check(&u.module, &program).map_err(|e| u.err(e))?;
+        }
+    }
     if let Some((module, name)) = config {
         let u = units.iter_mut().find(|u| u.package == 0 && u.module.name == *module).expect("found above");
         config::function(&mut u.module, name).and_then(config::check).map_err(|e| u.err(e))?;
@@ -2022,6 +2038,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                     warnings: if u.lib { Vec::new() } else { held_warnings },
                     outputs: outputs.iter().map(|o| CompileOutput { source: String::new(), ast: None, warnings: if u.lib { Vec::new() } else { o.warnings.clone() }, ..o.clone() }).collect(),
                     bodies: held_bodies,
+                    calls: (*u.held.calls).clone(),
                 };
                 c.borrow_mut().put(key, &entry);
             }
@@ -2531,6 +2548,7 @@ fn check_declaration(
     if !module.migrations.is_empty() {
         let version = path.parent().and_then(project::Project::find).and_then(|r| r.ok()).map(|p| p.version);
         migrate::check(&module, version.as_deref())?;
+        effects::check_alone(&module, &|name| read_checked(name, path, source, search, index, &module, file))?;
     }
     // The file's own inline functions: recursion and what exported ones call.
     // (And annotations of values whose struct is not known.)
@@ -2547,6 +2565,23 @@ fn check_declaration(
         module.functions.clear();
     }
     Ok(module)
+}
+
+/// The program's module `name`, checked, as a `migrate` block of `from` in
+/// file `path` needs it. (`None` for one that is wrong: its own file says so.)
+fn read_checked(name: &str, path: &Path, source: &str, search: &[PathBuf], index: &externs::ExternIndex, from: &ast::Module, file: &[ast::Module]) -> Option<ast::Module> {
+    let decls;
+    let (at, source, file) = if file.iter().any(|d| d.name == name) {
+        (path.to_path_buf(), source.to_string(), file)
+    } else {
+        let at = if index.by_content { index.module_files(name).first().map(|p| p.to_path_buf()) } else { find_declared(path, from, name, search) }?;
+        decls = partial::read_group(&at, builtin::prelude())?;
+        (at.clone(), std::fs::read_to_string(&at).ok()?, &decls[..])
+    };
+    let mut module = file.iter().find(|d| d.name == name)?.clone();
+    // (Its own blocks are checked with its own file.)
+    module.migrations.clear();
+    check_declaration(&at, &source, search, index, module, file).ok()
 }
 
 /// Finds the return types that the functions `main` calls in other modules

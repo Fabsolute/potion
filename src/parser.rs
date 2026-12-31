@@ -111,7 +111,7 @@ pub fn const_name(name: &str) -> bool {
 }
 
 /// Core's native functions that work only after `@`.
-pub const ANNOTATION_FUNCTIONS: [&str; 4] = ["annotation", "deprecated", "validates", "embed"];
+pub const ANNOTATION_FUNCTIONS: [&str; 5] = ["annotation", "deprecated", "validates", "embed", "no_side_effects"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
@@ -2951,6 +2951,29 @@ impl Parser {
         self.extern_body(span, target, name, elixir, rust)
     }
 
+    /// `@no_side_effects` before a function of an extern module, and where.
+    fn extern_annotations(&mut self, rust: bool) -> Result<Option<Span>> {
+        let mut at = None;
+        loop {
+            self.allow_lines(true)?;
+            if *self.peek() != Tok::At || !matches!(self.tok_at(1), Some(Tok::Ident(n)) if n == crate::effects::ANNOTATION) {
+                self.allow_lines(false)?;
+                return Ok(at);
+            }
+            let span = self.advance().span;
+            self.advance();
+            if rust {
+                return Err(CompileError::new("leave out `@no_side_effects`: a Rust function is `pure`, which says that it has none", span));
+            }
+            if *self.peek() == Tok::LParen || *self.peek() == Tok::Lt {
+                return Err(CompileError::new("`@no_side_effects` takes no arguments", span));
+            }
+            if at.replace(span).is_some() {
+                return Err(CompileError::new("`@no_side_effects` is written once", span));
+            }
+        }
+    }
+
     /// The `{ ... }` of an extern module: its functions.
     fn extern_body(&mut self, span: Span, target: String, name: String, elixir: bool, rust: bool) -> Result<ExternModule> {
         self.expect(Tok::LBrace)?;
@@ -2959,12 +2982,15 @@ impl Parser {
         let mark = self.open_allows.len();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             self.end_allows(mark);
-            self.allow_lines(false)?;
-            if *self.peek() == Tok::RBrace {
+            let quiet = self.extern_annotations(rust)?;
+            if *self.peek() == Tok::RBrace && quiet.is_none() {
                 break;
             }
             let fspan = self.span();
             let export = self.eat(&Tok::Export);
+            if let Some(at) = quiet.filter(|_| self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_)))) {
+                return Err(CompileError::new("`@no_side_effects` goes on a function, not on a struct", at));
+            }
             if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
                 let s = self.extern_struct(export, &target, elixir, rust)?;
                 if let Some(first) = &structure {
@@ -3090,7 +3116,7 @@ impl Parser {
                     ));
                 }
             }
-            functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, export, body, span: fspan });
+            functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, quiet: quiet.is_some(), export, body, span: fspan });
         }
         self.no_open_allows(mark)?;
         self.expect(Tok::RBrace)?;

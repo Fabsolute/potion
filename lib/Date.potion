@@ -1,7 +1,11 @@
 extern module calendar {
+    @no_side_effects
     unchecked function valid_date(year: int, month: int, day: int): bool;
+    @no_side_effects
     unchecked function date_to_gregorian_days(year: int, month: int, day: int): int;
+    @no_side_effects
     unchecked function gregorian_days_to_date(days: int): (int, int, int);
+    @no_side_effects
     unchecked function day_of_the_week(year: int, month: int, day: int): int;
 }
 

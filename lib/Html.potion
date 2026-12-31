@@ -1,26 +1,35 @@
 // `Made.element(1, (x,))` is `x` as a `Html`: no call is left of it.
 extern module erlang as Made {
+    @no_side_effects
     unchecked function element(n: int, made: (unknown,)): Html;
 }
 
 // A call of a function of a struct, or of a server, found from the value.
 extern module "Potion.iface@" as Renderables {
+    @no_side_effects
     unchecked function call(value: unknown, name: atom, args: list<unknown>): Html;
 }
 
 extern module erlang {
+    @no_side_effects
     unchecked function is_record(value: unknown): bool;
+    @no_side_effects
     unchecked function iolist_to_binary(pieces: unknown): string;
     // The same bytes. Only for a value of `html"..."`, which the compiler
     // knows to be a `string`.
+    @no_side_effects
     unchecked function iolist_to_binary as text_of(text: bytes): string;
+    @no_side_effects
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
 extern module binary {
+    @no_side_effects
     unchecked function match as find(text: string, any: list<string>): (int, int) | #nomatch;
+    @no_side_effects
     unchecked function replace(text: string, old: string, new: string, options: list<atom>): string;
 }
 extern module uri_string {
+    @no_side_effects
     unchecked function quote(text: string): string;
 }
 

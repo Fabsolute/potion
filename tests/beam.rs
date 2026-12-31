@@ -12239,7 +12239,7 @@ fn migrate_blocks() {
     let v2 = project(
         "v2",
         "0.2.0",
-        "extern module erlang { function round(x: float): int; }\n\
+        "extern module erlang { @no_side_effects function round(x: float): int; }\n\
          struct Item(name: string, euros: float, tag: string = \"none\") {\n\
              migrate 0.1 to 0.2 {\n\
                  upgrade euros(cents: int): float { return cents / 100.0; }\n\
@@ -12310,6 +12310,105 @@ fn migrate_blocks() {
         let o = build(&d);
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(want), "{block}: {err}");
+    }
+}
+
+/// A `migrate` block reaches nothing with side effects.
+#[test]
+fn migrate_blocks_only_compute() {
+    let root = out_dir("migrate_effects");
+    let program = |body: &str, more: &str| {
+        format!(
+            "extern module lists {{ function sum(xs: list<int>): int; @no_side_effects function max(xs: list<int>): int; }}\n\
+             interface Shape for T {{ function area(s: T): int; }}\n\
+             struct Loud(n: int): Shape {{ export function area(s: Loud): int {{ Log.info(\"area\"); return s.n; }} }}\n\
+             struct Quiet(n: int): Shape {{ export function area(s: Quiet): int -> s.n; }}\n\
+             module Help {{\n\
+                 export function total(): int -> App.Audit.total();\n\
+                 export function logged(n: int): int {{ Log.info(\"x\"); return n; }}\n\
+                 export function deep(n: int): int -> logged(n);\n\
+                 export function sum(n: int): int -> lists.sum([n]);\n\
+                 export function max(n: int): int -> lists.max([n]);\n\
+                 export function area(s: Shape): int -> s.area();\n\
+                 export function of<T: Shape>(s: T): int -> s.area();\n\
+             }}\n\
+             server Audit(n: int = 0) {{ export call total(a: Audit): int -> a.n; }}\n\
+             supervisor App {{ Audit(); }}\n\
+             server Wallet(euros: float = 0.0) {{\n\
+                 migrate 0.1 to 0.2 {{ upgrade euros(cents: int, who: pid<int>): float {{ {body} return cents / 100.0; }} }}\n\
+                 export call get(w: Wallet): float -> w.euros;\n\
+             }}\n{more}\n"
+        )
+    };
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"p\"\nversion = \"0.2.0\"\n").unwrap();
+    // Built in one place: what the cache has must not hide an error.
+    let run = |body: &str, more: &str| {
+        std::fs::write(root.join("src/main.potion"), program(body, more)).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("check").current_dir(&root).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for (body, want) in [
+        ("send(who, 1);", "cannot call `send`: the block only computes the new values"),
+        ("const t = send_after(who, 1, 5);", "cannot call `send_after`:"),
+        ("sleep(5);", "cannot call `sleep`:"),
+        ("spawn { sleep(5); }", "cannot call `spawn`:"),
+        ("IO.println(\"x\");", "cannot call `IO.println`:"),
+        ("const r = File.write(\"x\", \"y\");", "cannot call `File.write`:"),
+        ("const e = Env.get(\"HOME\");", "cannot call `Env.get`:"),
+        ("const a = Audit.start();", "cannot call `Audit.start`:"),
+        ("const t = Task.start(() -> 1);", "cannot call `Task.start`:"),
+        ("const n = App.Audit.total();", "cannot call a server"),
+        ("const n = Help.total();", "cannot call `Help.total`, which calls the server function `Audit.total`:"),
+        ("const n = Help.deep(1);", "cannot call `Help.deep`, which leads to `Help.logged`, which calls `Log.info`:"),
+        ("const n = List.map([1], Help.logged);", "cannot call `Help.logged`, which calls `Log.info`:"),
+        ("const n = List.map([1], x -> Help.logged(x));", "cannot call `Help.logged`, which calls `Log.info`:"),
+        ("const n = Help.area(Quiet(1));", "leads to `Loud.area`, which calls `Log.info`:"),
+        ("const n = Help.of(Quiet(1));", "leads to `Loud.area`, which calls `Log.info`:"),
+        ("const n = lists.sum([1]);", "cannot call the extern function `lists.sum`:"),
+        ("const n = Help.sum(1);", "cannot call `Help.sum`, which calls the extern function `lists.sum`: the block only computes the new values, and also runs on copies of the states, to try the update. If `lists.sum` has no side effects, write `@no_side_effects` above it in its `extern` block"),
+    ] {
+        let (ok, err) = run(body, "");
+        assert!(!ok && err.contains(want), "{body}: {err}");
+    }
+    for body in [
+        "const n = Help.max(1) + lists.max([2]) + Quiet(1).area();",
+        "const n = (DateTime.now(), Date.today(), Decimal.parse(\"1.5\"), Atom.to_string(#a), Map.keys({\"a\": 1}), Set.from([1]), String.upper(\"a\"));",
+        "const n = (Json.encode([1]), Json.decode<int>(\"1\"), Json.encode(DateTime.now()), html\"<b>${1}</b>\", (Decimal) 5 + (Decimal) 6, Clock.now_ms());",
+        "for (const x in {\"a\": 1}) { const y = x; } const z = try List.sort([Float.round(1.5)]); if (cents < 0) { raise \"no\"; }",
+    ] {
+        let (ok, err) = run(body, "");
+        assert!(ok, "{body}: {err}");
+    }
+
+    // Where the annotation goes.
+    for (more, want) in [
+        ("struct M(n: int) { @no_side_effects export function f(m: M): int -> 1; }", "`@no_side_effects` goes on a function of an `extern module` block"),
+        ("extern rust module f64 { @no_side_effects pure function sqrt(x: float): float; }", "leave out `@no_side_effects`: a Rust function is `pure`"),
+        ("extern module math { @no_side_effects() function sqrt(x: float): float; }", "`@no_side_effects` takes no arguments"),
+        ("extern module math { @no_side_effects @no_side_effects function sqrt(x: float): float; }", "is written once"),
+        ("extern module math { @deprecated(\"x\") function sqrt(x: float): float; }", "`@deprecated` does not go here"),
+    ] {
+        let (ok, err) = run("", more);
+        assert!(!ok && err.contains(want), "{more}: {err}");
+    }
+
+    // A build that has the modules kept: a struct that is new changes what
+    // the interface reaches, and no kept module.
+    let build = |more: &str| {
+        let text = program("const n = Help.area(Quiet(1));", "").replace("Log.info(\"area\"); ", "");
+        std::fs::write(root.join("src/main.potion"), text).unwrap();
+        std::fs::write(root.join("src/more.potion"), more).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(&root).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    if have_erlang() {
+        for _ in 0..2 {
+            let (ok, err) = build("module More { export function f(): int -> 1; }");
+            assert!(ok, "{err}");
+        }
+        let (ok, err) = build("struct Third(n: int): Shape { export function area(s: Third): int { IO.println(\"x\"); return s.n; } }");
+        assert!(!ok && err.contains("leads to `Third.area`, which calls `IO.println`"), "{err}");
     }
 }
 
@@ -12644,7 +12743,7 @@ fn migrate_converts_nested_struct_values_once() {
     let v2 = project(
         "v2",
         "0.2.0",
-        "extern module erlang { function round(x: float): int; }\n\
+        "extern module erlang { @no_side_effects function round(x: float): int; }\n\
          struct Item(name: string, euros: float) {\n\
              migrate 0.1 to 0.2 {\n\
                  upgrade euros(cents: int): float { return cents / 100.0; }\n\
@@ -12710,7 +12809,7 @@ fn migrate_block_params_come_from_the_older_state() {
         std::fs::write(
             d.join("src/cart.potion"),
             format!(
-                "extern module erlang {{ function atom_to_binary(a: atom): string; }}\n\
+                "extern module erlang {{ @no_side_effects function atom_to_binary(a: atom): string; }}\n\
                  server Cart(cents: int = 0, owner: string = \"guest\") {{\n\
                      migrate 0.1 to 0.2 {{ {owner_block} }}\n\
                      migrate 0.2 to 0.3 {{ upgrade owner(owner: atom): string {{ return erlang.atom_to_binary(owner); }} }}\n\

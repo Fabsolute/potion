@@ -1,0 +1,44 @@
+// What a `migrate` block may call: it only computes the new values.
+//
+//   potion run examples/MigrateBlocks.potion demo
+//
+// The blocks run when a running server gets a new version of the program
+// (see examples/upgrade), and before that on copies of its state.
+
+extern module string {
+    // The compiler cannot see what an Erlang function does. This one says
+    // that it only computes its result, so the block below may reach it.
+    @no_side_effects
+    unchecked function titlecase(text: string): string;
+}
+
+module MigrateBlocks {
+    // Calls the marked function, and nothing else: fine in a block.
+    export function tidy(name: string): string {
+        return string.titlecase(String.trim(name));
+    }
+
+    export function demo(): string {
+        const account = Account.start(owner: tidy("  ada "));
+        return account.owner();
+    }
+}
+
+server Account(owner: string = "Guest", euros: float = 0.0, moved_at: Option<DateTime> = #none) {
+    migrate 0.1 to 0.2 {
+        upgrade euros(cents: int): float {
+            return cents / 100.0;
+        }
+        upgrade owner(owner: string): string {
+            // `Log.info("moved ${owner}")`, `send(...)`, `File.write(...)` or a
+            // call of a server would be a compile error here, and in `tidy`.
+            return MigrateBlocks.tidy(owner);
+        }
+        // The time is fine.
+        upgrade moved_at(): Option<DateTime> {
+            return Ok(DateTime.now());
+        }
+    }
+
+    export call owner(a: Account): string -> a.owner;
+}

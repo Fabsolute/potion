@@ -665,7 +665,7 @@ fn caller(st: &str, me: &Expr, f: &Expr, kind: &[Expr], span: Span) -> Expr {
         let key = Expr::new(ExprKind::Str(name), span);
         let empty = Expr::new(ExprKind::Str(String::new()), span);
         let erlang = |module: &str, function: &str, args| {
-            typed(ExprKind::ExternCall(ExternCall { module: module.into(), function: function.into(), args, check: false, rust: None }), span, Some(Type::unknown()))
+            typed(ExprKind::ExternCall(ExternCall { module: module.into(), function: function.into(), args, check: false, rust: None, quiet: None }), span, Some(Type::unknown()))
         };
         let arm = |pattern, body| MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Expr(body), span };
         let value = Pattern::Name(value, span);

@@ -1,17 +1,27 @@
 extern module maps {
+    @no_side_effects
     unchecked function keys<K, V>(m: map<K, V>): list<K>;
+    @no_side_effects
     unchecked function remove<K, V>(key: K, m: map<K, V>): map<K, V>;
+    @no_side_effects
     unchecked function is_key<K, V>(key: K, m: map<K, V>): bool;
+    @no_side_effects
     unchecked function map<K, V, W>(f: Fn<K, V, W>, m: map<K, V>): map<K, W>;
+    @no_side_effects
     unchecked function merge_with<K, V>(f: Fn<K, V, V, V>, a: map<K, V>, b: map<K, V>): map<K, V>;
+    @no_side_effects
     unchecked function with as only<K, V>(keys: list<K>, m: map<K, V>): map<K, V>;
+    @no_side_effects
     unchecked function without<K, V>(keys: list<K>, m: map<K, V>): map<K, V>;
+    @no_side_effects
     unchecked function filter<K, V>(keep: Fn<K, V, bool>, m: map<K, V>): map<K, V>;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function map_size<K, V>(m: map<K, V>): int;
 }
 extern module lists {
+    @no_side_effects
     unchecked function sort<T>(xs: list<T>): list<T>;
 }
 

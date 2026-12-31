@@ -1,25 +1,43 @@
 extern module lists {
+    @no_side_effects
     unchecked function reverse<T>(xs: list<T>): list<T>;
+    @no_side_effects
     unchecked function member<T>(x: T, xs: list<T>): bool;
+    @no_side_effects
     unchecked function map<T, U>(f: Fn<T, U>, xs: list<T>): list<U>;
+    @no_side_effects
     unchecked function filter<T>(keep: Fn<T, bool>, xs: list<T>): list<T>;
+    @no_side_effects
     unchecked function foldl<T, A>(f: Fn<T, A, A>, start: A, xs: list<T>): A;
+    @no_side_effects
     function foreach<T>(f: Fn<T, void>, xs: list<T>): void;
+    @no_side_effects
     unchecked function any<T>(test: Fn<T, bool>, xs: list<T>): bool;
+    @no_side_effects
     unchecked function sort<T>(xs: list<T>): list<T>;
+    @no_side_effects
     unchecked function sort as sort_as<T>(in_order: Fn<T, T, bool>, xs: list<T>): list<T>;
+    @no_side_effects
     unchecked function keysort<K, T>(n: int, xs: list<(K, T)>): list<(K, T)>;
+    @no_side_effects
     unchecked function flatmap<T, U>(f: Fn<T, list<U>>, xs: list<T>): list<U>;
+    @no_side_effects
     unchecked function uniq<T>(xs: list<T>): list<T>;
+    @no_side_effects
     unchecked function all<T>(test: Fn<T, bool>, xs: list<T>): bool;
+    @no_side_effects
     unchecked function min<T>(xs: list<T>): T;
+    @no_side_effects
     unchecked function max<T>(xs: list<T>): T;
 }
 extern module maps {
+    @no_side_effects
     unchecked function get<K, V>(key: K, m: map<K, V>, default: V): V;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function length<T>(xs: list<T>): int;
+    @no_side_effects
     unchecked function error(reason: #badarg): void;
 }
 

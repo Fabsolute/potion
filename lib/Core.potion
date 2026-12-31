@@ -164,6 +164,17 @@ module Core {
     /// other functions marked `@Operator.compare` give.
     export type Ordering = #less | #equal | #greater;
 
+    /// Marks a function of an `extern module` block that only computes its
+    /// result: it changes nothing, sends nothing and waits for nothing. The
+    /// compiler cannot see what such a function does, and a `migrate` block
+    /// reaches only marked ones. It works only after `@`.
+    ///
+    ///     extern module lists {
+    ///         @no_side_effects
+    ///         function sum(xs: list<int>): int;
+    ///     }
+    export native function no_side_effects(): void;
+
     /// Gives a constant without a value the content of a file, read while
     /// compiling: the program needs the file no more. `path` starts at the
     /// folder of the `.potion` file, and the file is in the project. The

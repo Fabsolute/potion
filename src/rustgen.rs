@@ -164,7 +164,7 @@ pub fn native_copies(module: &Module) -> Option<Module> {
                 e
             };
             let args = f.params.iter().map(|p| typed(ExprKind::Var(p.name.clone()), &p.ty)).collect();
-            let call = ExternCall { module: crate::codegen::beam_module(&module.name), function: f.name.clone(), args, check: false, rust: None };
+            let call = ExternCall { module: crate::codegen::beam_module(&module.name), function: f.name.clone(), args, check: false, rust: None, quiet: None };
             f.body = vec![Stmt::Return { value: Some(typed(ExprKind::ExternCall(call), &f.ret)), span: f.span }];
         }
         m

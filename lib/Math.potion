@@ -1,16 +1,29 @@
 extern module math {
+    @no_side_effects
     unchecked function sqrt(x: float): float;
+    @no_side_effects
     unchecked function pow(x: float, y: float): float;
+    @no_side_effects
     unchecked function exp(x: float): float;
+    @no_side_effects
     unchecked function log(x: float): float;
+    @no_side_effects
     unchecked function log2(x: float): float;
+    @no_side_effects
     unchecked function log10(x: float): float;
+    @no_side_effects
     unchecked function sin(x: float): float;
+    @no_side_effects
     unchecked function cos(x: float): float;
+    @no_side_effects
     unchecked function tan(x: float): float;
+    @no_side_effects
     unchecked function asin(x: float): float;
+    @no_side_effects
     unchecked function acos(x: float): float;
+    @no_side_effects
     unchecked function atan(x: float): float;
+    @no_side_effects
     unchecked function atan2(y: float, x: float): float;
 }
 

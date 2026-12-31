@@ -1,69 +1,111 @@
 extern module json {
+    @no_side_effects
     unchecked function decode(text: string, acc: atom, decoders: map<atom, unknown>): unknown;
+    @no_side_effects
     unchecked function encode(value: unknown): unknown;
+    @no_side_effects
     unchecked function encode as encode_with(value: unknown, encoder: Fn<unknown, unknown, unknown>): unknown;
+    @no_side_effects
     unchecked function encode_key_value_list(pairs: unknown, encoder: unknown): unknown;
+    @no_side_effects
     unchecked function encode_value(value: unknown, encoder: unknown): unknown;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function iolist_to_binary(text: unknown): string;
     // The same bytes. Only for what is known to be text: what `json.decode`
     // gave, and names the compiler wrote.
+    @no_side_effects
     unchecked function iolist_to_binary as text_of(text: bytes): string;
+    @no_side_effects
     unchecked function integer_to_binary(n: int): string;
+    @no_side_effects
     unchecked function binary_to_integer(text: unknown): int;
+    @no_side_effects
     unchecked function binary_to_list(text: string): unknown;
+    @no_side_effects
     unchecked function atom_to_binary(name: unknown): string;
+    @no_side_effects
     unchecked function float(n: int): float;
+    @no_side_effects
     unchecked function is_record(value: unknown): bool;
+    @no_side_effects
     unchecked function is_record as is_record_of(value: unknown, struct_module: atom, name: atom): bool;
+    @no_side_effects
     unchecked function apply as apply_test(test: unknown, args: list<unknown>): bool;
+    @no_side_effects
     unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
     // Never returns.
+    @no_side_effects
     unchecked function error(reason: unknown): unknown;
 }
 extern module maps {
+    @no_side_effects
     unchecked function from_list(pairs: unknown): unknown;
+    @no_side_effects
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
+    @no_side_effects
     unchecked function get(key: unknown, entries: map<unknown, unknown>): unknown;
+    @no_side_effects
     unchecked function put(key: unknown, value: unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
+    @no_side_effects
     unchecked function find(key: unknown, entries: map<unknown, unknown>): unknown;
+    @no_side_effects
     unchecked function map(f: Fn<unknown, unknown, unknown>, entries: unknown): unknown;
 }
 extern module lists {
+    @no_side_effects
     unchecked function reverse(items: list<unknown>): list<unknown>;
+    @no_side_effects
     unchecked function join(separator: unknown, items: list<unknown>): unknown;
+    @no_side_effects
     unchecked function member(item: unknown, items: list<unknown>): bool;
+    @no_side_effects
     unchecked function keyfind(key: unknown, n: int, items: list<unknown>): unknown;
+    @no_side_effects
     unchecked function keymember(key: unknown, n: int, items: list<unknown>): bool;
+    @no_side_effects
     unchecked function duplicate(n: int, item: unknown): list<unknown>;
+    @no_side_effects
     unchecked function append(items: list<unknown>, more: list<unknown>): list<unknown>;
+    @no_side_effects
     unchecked function append as append_texts(items: list<unknown>, more: list<unknown>): list<string>;
 }
 extern module re {
+    @no_side_effects
     unchecked function run(text: unknown, pattern: string, options: list<unknown>): unknown;
 }
 extern module io_lib {
+    @no_side_effects
     unchecked function format(text: string, args: list<unknown>): unknown;
 }
 extern module calendar {
+    @no_side_effects
     unchecked function valid_date(year: int, month: int, day: int): bool;
+    @no_side_effects
     unchecked function datetime_to_gregorian_seconds(at: unknown): int;
+    @no_side_effects
     unchecked function system_time_to_rfc3339(ms: unknown, options: list<unknown>): unknown;
 }
 extern module binary {
+    @no_side_effects
     unchecked function part(text: string, start: int, length: int): string;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_binary(text: unknown): string;
 }
 extern module records {
+    @no_side_effects
     unchecked function get(field: unknown, record: unknown): unknown;
+    @no_side_effects
     unchecked function get_module(record: unknown): atom;
 }
 extern module "Potion.erlang@" as Erl {
+    @no_side_effects
     unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
+    @no_side_effects
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
 }
 /// JSON text. `Json.decode<T>(text)` reads a value of a concrete type `T`

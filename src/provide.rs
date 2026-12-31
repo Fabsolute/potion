@@ -140,19 +140,27 @@ pub fn function(name: &str, ret: Type, value: Expr) -> Function {
 /// `set` provide a value and give what puts the one before it back.
 const HELPERS: &str = r#"
 extern module persistent_term as PotionProvidedKept {
+    @no_side_effects
     unchecked function get as kept<T>(key: (#provided, atom), default: #none): (#some, T) | #none;
+    @no_side_effects
     unchecked function put as keep<T>(key: (#provided, atom), value: (#some, T)): void;
+    @no_side_effects
     unchecked function get as test_value<T>(key: (#provided_test, atom), default: #none): (#some, pid<void>, T) | #none;
     unchecked function put as set_test<T>(key: (#provided_test, atom), value: (#some, pid<void>, T) | #none): void;
 }
 extern module erlang as PotionProvidedHere {
+    @no_side_effects
     unchecked function get as here<T>(key: (#provided, atom)): (#some, T) | #undefined;
     unchecked function put as put_here<T>(key: (#provided, atom), value: (#some, T) | #undefined): unknown;
+    @no_side_effects
     unchecked function self as me(): pid<void>;
+    @no_side_effects
     unchecked function is_process_alive as alive(p: pid<void>): bool;
+    @no_side_effects
     unchecked function node as this_node(): atom;
 }
 extern module global as PotionProvidedLock {
+    @no_side_effects
     unchecked function trans<T>(id: ((#provided, atom), pid<void>), work: () -> T, nodes: list<atom>): T;
 }
 module Helpers {

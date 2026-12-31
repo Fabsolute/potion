@@ -1,14 +1,21 @@
 extern module erlang {
+    @no_side_effects
     unchecked function byte_size(b: bytes): int;
+    @no_side_effects
     unchecked function binary_part(b: bytes, start: int, length: int): bytes;
+    @no_side_effects
     unchecked function iolist_to_binary(parts: list<bytes>): bytes;
 }
 extern module binary {
+    @no_side_effects
     unchecked function encode_hex(b: bytes, case: atom): string;
+    @no_side_effects
     unchecked function decode_hex(s: string): bytes;
+    @no_side_effects
     unchecked function bin_to_list(s: string): list<int>;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_binary(b: bytes): string | (#error, string, bytes) | (#incomplete, string, bytes);
 }
 

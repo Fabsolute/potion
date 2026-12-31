@@ -1,7 +1,11 @@
 extern module filename {
+    @no_side_effects
     unchecked function join(a: string, b: string): string;
+    @no_side_effects
     unchecked function basename(p: string): string;
+    @no_side_effects
     unchecked function extension(p: string): string;
+    @no_side_effects
     unchecked function dirname(p: string): string;
     unchecked function absname(p: string): string;
     unchecked function absname as absname_from(p: string, dir: string): string;

@@ -136,6 +136,29 @@ module Renamed {
   `!` (`leap_year?`, `encode!`) must be renamed, because Potion names cannot
   contain those characters.
 
+### Functions without side effects
+
+The compiler cannot see what an Erlang or Elixir function does. A
+[`migrate` block](language.md#migrating-state) may only compute, so it, and
+the functions it calls, may use an extern function only if its declaration
+says `@no_side_effects`:
+
+```potion
+extern module lists {
+    @no_side_effects
+    function sum(xs: list<int>): int;
+}
+```
+
+- It is a promise, which nothing checks: the function only computes its
+  result. It changes nothing, sends nothing and waits for nothing.
+- It is not `pure`: the function still runs on the BEAM, and
+  [pure functions](pure-functions.md) cannot call it.
+- It takes no arguments and goes on one function. Those of an `extern rust
+  module` are `pure` already.
+- Without it everything works as before outside `migrate` blocks. The lib's
+  own declarations have it where it is true.
+
 ### Shared extern declarations
 
 Functions declared with `export function` inside an extern block can be

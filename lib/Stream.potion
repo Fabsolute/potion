@@ -2,16 +2,21 @@
 // stream of the rest)`. (Rust code of pure functions has the same: see
 // `stream_step` in src/rusttypes.rs.)
 extern module erlang as Wrap {
+    @no_side_effects
     unchecked function element<T>(n: int, box: (Fn<Stream.Step<T>>,)): stream<T>;
 }
 extern module erlang as Unwrap {
+    @no_side_effects
     unchecked function element<T>(n: int, box: (stream<T>,)): Fn<Stream.Step<T>>;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function error(reason: #badarg): void;
 }
 extern module "Potion.stream@" as Open {
+    @no_side_effects
     unchecked function add(close: Fn<void>): ref<#open>;
+    @no_side_effects
     unchecked function ended(id: ref<#open>): void;
 }
 

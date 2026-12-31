@@ -133,7 +133,7 @@ fn server_handle(name: String, ty: &Type, node: Option<Expr>, span: Span) -> Exp
     let mut atom = Expr::new(ExprKind::Atom(name), span);
     atom.ty = Some(Type::Atom);
     let node = node.unwrap_or_else(|| {
-        let mut here = Expr::new(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "node".into(), args: Vec::new(), check: false, rust: None }), span);
+        let mut here = Expr::new(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "node".into(), args: Vec::new(), check: false, rust: None, quiet: None }), span);
         here.ty = Some(Type::Atom);
         here
     });
@@ -170,16 +170,18 @@ pub struct External {
     /// The real function name (differs from the Potion name with `as`).
     pub function: String,
     pub unchecked: bool,
+    /// Marked `@no_side_effects`.
+    pub quiet: bool,
     /// An `extern rust` function (`module` is the Rust path).
     pub rust: Option<Box<RustDecl>>,
 }
 
 impl External {
     /// From a module name as `ExternModule::beam_name` gives it.
-    pub fn new(beam: &str, function: &str, unchecked: bool, decl: RustDecl) -> External {
+    pub fn new(beam: &str, function: &str, unchecked: bool, quiet: bool, decl: RustDecl) -> External {
         match beam.strip_prefix(RUST_PREFIX) {
-            Some(path) => External { module: path.to_string(), function: function.to_string(), unchecked: true, rust: Some(Box::new(decl)) },
-            None => External { module: beam.to_string(), function: function.to_string(), unchecked, rust: None },
+            Some(path) => External { module: path.to_string(), function: function.to_string(), unchecked: true, quiet, rust: Some(Box::new(decl)) },
+            None => External { module: beam.to_string(), function: function.to_string(), unchecked, quiet, rust: None },
         }
     }
 }
@@ -791,7 +793,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         ret: Type::Struct(s.name.clone(), Vec::new()),
         pure: false,
         exported: true,
-        external: Some(External { module: s.tag.clone(), function: String::new(), unchecked: false, rust: None }),
+        external: Some(External { module: s.tag.clone(), function: String::new(), unchecked: false, quiet: false, rust: None }),
         lib: false,
         receives: None,
         inline: false,
@@ -865,7 +867,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
             ret: f.ret.clone(),
             pure: ext.rust,
             exported: f.export,
-            external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl {
+            external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, f.quiet, RustDecl {
                 path: None,
                 span: f.span,
                 params: f.params.iter().map(|p| p.ty.clone()).collect(),
@@ -1053,7 +1055,7 @@ const DB_CALLS: [&str; 4] = ["all", "one", "run", "transaction"];
 
 /// The module the database calls' run time is (`module "Potion.db@"` in
 /// lib/Sql.potion).
-const DB_MODULE: &str = "Potion.db@";
+pub(crate) const DB_MODULE: &str = "Potion.db@";
 
 /// Whether a module implements the lib's `SqlDatabase`.
 fn implements_database(module: &Module) -> bool {
@@ -2676,6 +2678,9 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         } else if !a.type_args.is_empty() {
             return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
         }
+        if core && f == crate::effects::ANNOTATION {
+            return Err(CompileError::new("`@no_side_effects` goes on a function of an `extern module` block: what a function written in Potion does, the compiler sees itself", a.span));
+        }
         if core && f == "embed" {
             return Err(CompileError::new("`@embed` goes on a constant without a value: `@embed(\"welcome.txt\") const WELCOME: string;`", a.span));
         }
@@ -3869,7 +3874,7 @@ fn has_renderable(t: &Type) -> bool {
 fn render_expr(name: &str, t: &Type, span: Span) -> Expr {
     let var = |n: &str| Expr::new(ExprKind::Var(n.to_string()), span);
     if renderable(t) {
-        let kept = ExternCall { module: "Potion.html@".into(), function: "kept".into(), args: vec![var(name)], check: false, rust: None };
+        let kept = ExternCall { module: "Potion.html@".into(), function: "kept".into(), args: vec![var(name)], check: false, rust: None, quiet: None };
         return Expr::new(ExprKind::ExternCall(kept), span);
     }
     match t {
@@ -3964,7 +3969,7 @@ fn num_call(f: &str, v: &str, args: Vec<Expr>, span: Span) -> ExternCall {
     let hidden = Expr { ty: Some(Type::Var(v.to_string())), ..Expr::new(ExprKind::Var(hidden_param(v)), span) };
     let mut all = vec![hidden];
     all.extend(args);
-    ExternCall { module: crate::codegen::NUM_MODULE.into(), function: f.into(), args: all, check: false, rust: None }
+    ExternCall { module: crate::codegen::NUM_MODULE.into(), function: f.into(), args: all, check: false, rust: None, quiet: None }
 }
 
 /// The function of the number runtime for an arithmetic operator.
@@ -5953,7 +5958,7 @@ impl FnCtx<'_> {
                         }
                         let at = value.span;
                         args.push(std::mem::replace(value, Expr::new(ExprKind::Bool(true), at)));
-                        value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None });
+                        value.kind = ExprKind::ExternCall(ExternCall { module: "Potion.html@".into(), function: function.into(), args, check: false, rust: None, quiet: None });
                         value.ty = Some(Type::unknown());
                     }
                 }
@@ -6094,7 +6099,7 @@ impl FnCtx<'_> {
                     if t == Type::Void && self.server_self.is_none() && !self.spawned {
                         note_self(span);
                     }
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None, quiet: None });
                     Type::pid(t)
                 } else if name == "monitor" {
                     if args.len() != 2 {
@@ -6155,7 +6160,7 @@ impl FnCtx<'_> {
                     };
                     args[1] = key;
                     let args = std::mem::take(args);
-                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None, quiet: None });
                     tagged_ref("monitor")
                 } else if name == "link" || name == "unlink" {
                     if args.len() != 1 {
@@ -6169,7 +6174,7 @@ impl FnCtx<'_> {
                         return Err(extern_process(name, s, args[0].span));
                     }
                     let args = std::mem::take(args);
-                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: name.clone(), args, check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: name.clone(), args, check: false, rust: None, quiet: None });
                     Type::Void
                 } else if name == "demonitor" {
                     if args.len() != 1 {
@@ -6178,7 +6183,7 @@ impl FnCtx<'_> {
                     let t = self.expr(&mut args[0], scopes)?;
                     coerce(&tagged_ref("monitor"), &mut args[0], &t)?;
                     let args = std::mem::take(args);
-                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None, quiet: None });
                     Type::Void
                 } else if name == "sleep" {
                     if args.len() != 1 {
@@ -6186,7 +6191,7 @@ impl FnCtx<'_> {
                     }
                     let t = self.expr(&mut args[0], scopes)?;
                     coerce(&Type::Int, &mut args[0], &t)?;
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "timer".into(), function: "sleep".into(), args: std::mem::take(args), check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "timer".into(), function: "sleep".into(), args: std::mem::take(args), check: false, rust: None, quiet: None });
                     Type::Void
                 } else if name == "annotations" {
                     let given = {
@@ -6232,7 +6237,7 @@ impl FnCtx<'_> {
                     self.expr(&mut args[0], scopes)?;
                     let tag = Expr::new(ExprKind::Str(annotation_tag(&v, &place)), span);
                     let value = args.pop().expect("one argument");
-                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::ANNOTATIONS_MODULE.into(), function: "of".into(), args: vec![value, tag], check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::ANNOTATIONS_MODULE.into(), function: "of".into(), args: vec![value, tag], check: false, rust: None, quiet: None });
                     Type::List(Box::new(Type::Struct(crate::builtin::ANNOTATED.into(), vec![v, call])))
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
@@ -6243,11 +6248,11 @@ impl FnCtx<'_> {
                     // `erlang:cancel_timer/1` gives the milliseconds left, or
                     // `false` when the timer already fired (or was cancelled).
                     let mut inner = Expr::new(
-                        ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "cancel_timer".into(), args: std::mem::take(args), check: false, rust: None }),
+                        ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "cancel_timer".into(), args: std::mem::take(args), check: false, rust: None, quiet: None }),
                         span,
                     );
                     inner.ty = Some(Type::Var("left@".into()));
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "is_integer".into(), args: vec![inner], check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "is_integer".into(), args: vec![inner], check: false, rust: None, quiet: None });
                     Type::Bool
                 } else {
                     let after = name == "send_after";
@@ -6270,7 +6275,7 @@ impl FnCtx<'_> {
                             let inner = std::mem::replace(&mut args[0], Expr::new(ExprKind::Bool(false), span));
                             let at = inner.span;
                             let mut wrapped = Expr::new(
-                                ExprKind::ExternCall(ExternCall { module: crate::codegen::beam_module(s), function: crate::codegen::DEST_OF_SERVER.into(), args: vec![inner], check: false, rust: None }),
+                                ExprKind::ExternCall(ExternCall { module: crate::codegen::beam_module(s), function: crate::codegen::DEST_OF_SERVER.into(), args: vec![inner], check: false, rust: None, quiet: None }),
                                 at,
                             );
                             wrapped.ty = Some(pt.clone());
@@ -6307,10 +6312,10 @@ impl FnCtx<'_> {
                         // another node, which that does not take.
                         args.rotate_right(1);
                         let module = if to_server { crate::codegen::ERLANG_HELPER_MODULE } else { "erlang" };
-                        e.kind = ExprKind::ExternCall(ExternCall { module: module.into(), function: "send_after".into(), args, check: false, rust: None });
+                        e.kind = ExprKind::ExternCall(ExternCall { module: module.into(), function: "send_after".into(), args, check: false, rust: None, quiet: None });
                         tagged_ref("timer")
                     } else {
-                        e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
+                        e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None, quiet: None });
                         Type::Void
                     }
                 }
@@ -6356,9 +6361,9 @@ impl FnCtx<'_> {
                     let x = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
                     let call = match (&from, &target) {
                         (_, Type::Var(v)) => num_call("from", v, vec![x], span),
-                        (_, Type::Float) => ExternCall { module: "erlang".into(), function: "float".into(), args: vec![x], check: false, rust: None },
-                        (_, Type::Int64) => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int64".into(), args: vec![x], check: false, rust: None },
-                        _ => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int".into(), args: vec![x], check: false, rust: None },
+                        (_, Type::Float) => ExternCall { module: "erlang".into(), function: "float".into(), args: vec![x], check: false, rust: None, quiet: None },
+                        (_, Type::Int64) => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int64".into(), args: vec![x], check: false, rust: None, quiet: None },
+                        _ => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int".into(), args: vec![x], check: false, rust: None, quiet: None },
                     };
                     e.kind = ExprKind::ExternCall(call);
                 }
@@ -6676,7 +6681,7 @@ impl FnCtx<'_> {
                         Type::list(Type::String),
                     );
                     let call = |f: &str, arg: Expr, t: Type| {
-                        typed(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: f.into(), args: vec![arg], check: false, rust: None }), t)
+                        typed(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: f.into(), args: vec![arg], check: false, rust: None, quiet: None }), t)
                     };
                     let named = call("binary_to_atom", call("iolist_to_binary", parts, Type::String), Type::Atom);
                     // A server, as any child's value, with its node.
@@ -6990,6 +6995,7 @@ impl FnCtx<'_> {
                         args: std::mem::take(args),
                         check: !ext.unchecked,
                         rust: ext.rust.clone(),
+                        quiet: Some(ext.quiet),
                     });
                 }
                 ty
@@ -7046,7 +7052,7 @@ impl FnCtx<'_> {
                 if matches!(&target, Type::Var(v) if bound_of(v).is_some_and(|b| b.json)) {
                     let spec = self.json_spec_whole(&target, "Unknown.to", span)?;
                     let value = args.pop().expect("one argument");
-                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "to".into(), args: vec![value, spec], check: false, rust: None });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "to".into(), args: vec![value, spec], check: false, rust: None, quiet: None });
                     return Ok(ty);
                 }
                 if let Some(why) = not_checkable(&target, &mut Vec::new()) {
@@ -7089,6 +7095,7 @@ impl FnCtx<'_> {
                     args,
                     check: false,
                     rust: None,
+                    quiet: None,
                 });
             }
         }
@@ -7449,7 +7456,7 @@ impl FnCtx<'_> {
             let err = Type::union(vec![err, error]).map_err(|m| CompileError::new(format!("the error of this transaction's work cannot be one with a `SqlError`, which a commit may give: {m}"), span))?;
             let ty = result(ok, err)?;
             let all: Vec<Expr> = [module, recv].into_iter().chain(args).collect();
-            e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: "transaction".into(), args: all, check: false, rust: None });
+            e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: "transaction".into(), args: all, check: false, rust: None, quiet: None });
             e.ty = Some(ty.clone());
             return Ok(ty);
         }
@@ -7512,7 +7519,7 @@ impl FnCtx<'_> {
         let mut all: Vec<Expr> = vec![module, recv];
         all.append(&mut args);
         all.append(&mut extra);
-        e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: f.to_string(), args: all, check: false, rust: None });
+        e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: f.to_string(), args: all, check: false, rust: None, quiet: None });
         e.ty = Some(ty.clone());
         Ok(ty)
     }
@@ -7924,13 +7931,13 @@ impl FnCtx<'_> {
         let call = if needs_hidden(&b, self.others) {
             let list = Expr::new(ExprKind::List(args), span);
             let hidden = Expr { ty: Some(Type::Var(v.to_string())), ..Expr::new(ExprKind::Var(hidden_param(v)), span) };
-            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "apply".into(), args: vec![hidden, name, list], check: false, rust: None }
+            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "apply".into(), args: vec![hidden, name, list], check: false, rust: None, quiet: None }
         } else {
             // Every function of the interface takes a `T` first.
             let first = args.remove(0);
             let _ = short;
             let list = Expr::new(ExprKind::List(args), span);
-            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![first, name, list], check: false, rust: None }
+            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![first, name, list], check: false, rust: None, quiet: None }
         };
         e.kind = ExprKind::ExternCall(call);
         e.ty = Some(ty.clone());
@@ -8119,7 +8126,7 @@ impl FnCtx<'_> {
             None => function.to_string(),
         };
         let args: Vec<Expr> = std::iter::once(pool).chain(key).chain(node).collect();
-        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function, args, check: false, rust: None });
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function, args, check: false, rust: None, quiet: None });
         e.ty = Some(ret.clone());
         Ok(ret)
     }
@@ -8186,7 +8193,7 @@ impl FnCtx<'_> {
             _ => Type::list(Type::pid(m.clone())),
         };
         let args: Vec<Expr> = std::iter::once(recv).chain(args).collect();
-        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None, quiet: None });
         e.ty = Some(ret.clone());
         Ok(ret)
     }
@@ -8526,7 +8533,7 @@ impl FnCtx<'_> {
                 let atom = crate::arity::plain(&f).to_string();
                 let name = Expr { ty: Some(Type::AtomLit(atom.clone())), ..Expr::new(ExprKind::Atom(atom), span) };
                 let list = Expr::new(ExprKind::List(all), span);
-                e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![recv, name, list], check: false, rust: None });
+                e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: crate::codegen::iface_send(&sig.ret).into(), args: vec![recv, name, list], check: false, rust: None, quiet: None });
                 e.ty = Some(ty.clone());
                 return Ok(ty);
             }
@@ -9657,7 +9664,7 @@ impl FnCtx<'_> {
                         let at = src.from.span;
                         let m = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
                         let t = Type::list(Type::Tuple(vec![(*k).clone(), (*v).clone()]));
-                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module: "maps".into(), function: "to_list".into(), args: vec![m], check: false, rust: None }), at);
+                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module: "maps".into(), function: "to_list".into(), args: vec![m], check: false, rust: None, quiet: None }), at);
                         src.from.ty = Some(t);
                         Type::Tuple(vec![*k, *v])
                     }
@@ -9698,7 +9705,7 @@ impl FnCtx<'_> {
                         // The stream its `iterate` gives, once.
                         let at = src.from.span;
                         let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
-                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module, function: "iterate".into(), args: vec![value], check: false, rust: None }), at);
+                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module, function: "iterate".into(), args: vec![value], check: false, rust: None, quiet: None }), at);
                         src.from.ty = Some(Type::Native("stream".into(), vec![item.clone()]));
                         item
                         }
@@ -10172,7 +10179,7 @@ impl FnCtx<'_> {
                 if *swap {
                     args.reverse();
                 }
-                e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: bif.to_string(), args, check: false, rust: None });
+                e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: bif.to_string(), args, check: false, rust: None, quiet: None });
             }
         }
         e.children_mut().into_iter().for_each(|c| self.guard_calls(c));
@@ -11300,7 +11307,7 @@ impl FnCtx<'_> {
                     // Whether a `T: json` may be `null` is known when the
                     // call runs: the JSON runtime checks it there.
                     if json_open(&ts[1], &mut Vec::new()).is_some() {
-                        return Ok(spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "option".into(), args: vec![inner], check: false, rust: None }), span));
+                        return Ok(spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "option".into(), args: vec![inner], check: false, rust: None, quiet: None }), span));
                     }
                     if json_kinds(&ts[1]).contains(&"null") {
                         return none("`null` would mean two things: an `Option` of a type that is already `null`");
@@ -11397,7 +11404,7 @@ impl FnCtx<'_> {
             // `T: number`: what it is, as the JSON runtime describes it.
             Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => {
                 let what_t = spec_term(ExprKind::Var(hidden_param(v)), span);
-                spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "number".into(), args: vec![what_t], check: false, rust: None }), span)
+                spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "number".into(), args: vec![what_t], check: false, rust: None, quiet: None }), span)
             }
             Type::Var(v) => {
                 return Err(CompileError::new(
@@ -13866,6 +13873,7 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
                 args: vec![value],
                 check: false,
                 rust: None,
+                quiet: None,
             }),
             span,
         );

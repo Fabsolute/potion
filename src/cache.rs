@@ -59,6 +59,8 @@ pub struct Entry {
     pub warnings: Vec<Warning>,
     pub outputs: Vec<CompileOutput>,
     pub bodies: Vec<String>,
+    /// What its functions call.
+    pub calls: crate::effects::Summary,
 }
 
 pub fn kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {

@@ -1,10 +1,15 @@
 extern module erlang {
+    @no_side_effects
     unchecked function float_to_binary(x: float, options: list<atom>): string;
+    @no_side_effects
     unchecked function round(x: float): int;
+    @no_side_effects
     unchecked function floor(x: float): int;
+    @no_side_effects
     unchecked function ceil(x: float): int;
 }
 extern module string {
+    @no_side_effects
     unchecked function to_float(s: string): (float, string) | Error(atom);
 }
 

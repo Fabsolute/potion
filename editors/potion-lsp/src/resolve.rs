@@ -2756,7 +2756,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         } else if let Some(&sym) = functions.get(&name) {
             remote.remove(&last);
             refs.insert(last, sym);
-        } else if matches!(name.as_str(), "annotation" | "deprecated" | "validates" | "embed") {
+        } else if matches!(name.as_str(), "annotation" | "deprecated" | "validates" | "embed" | "no_side_effects") {
             refs.remove(&last);
             remote.remove(&last);
             lib_calls.insert(last, ("Core".to_string(), name));

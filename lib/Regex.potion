@@ -3,45 +3,64 @@
 // used, then kept in `persistent_term` (one entry for each literal), so
 // it works on any Erlang/OTP version and node; `parse` compiles at once.
 extern module re {
+    @no_side_effects
     unchecked function compile(pattern: string, options: list<atom>): Ok(regex) | Error((list<int>, int));
+    @no_side_effects
     unchecked function replace(text: string, pattern: regex, with: string, options: [#global, return: #binary]): string;
 }
 extern module re as Test {
+    @no_side_effects
     unchecked function run(text: string, pattern: regex, options: [capture: #none]): #match | #nomatch;
 }
 extern module re as Parts {
+    @no_side_effects
     unchecked function run(text: string, pattern: regex, options: list<(#capture, #first | #all_but_first, #binary)>): (#match, list<string>) | #nomatch;
 }
 extern module re as All {
+    @no_side_effects
     unchecked function run(text: string, pattern: regex, options: list<#global | (#capture, #first, #binary)>): (#match, list<list<string>>) | #nomatch;
 }
 extern module re as Places {
+    @no_side_effects
     unchecked function run(text: string, pattern: regex, options: list<#global | (#capture, #first, #index)>): (#match, list<list<(int, int)>>) | #nomatch;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function element(n: int, value: regex): string;
+    @no_side_effects
     unchecked function byte_size(text: string): int;
+    @no_side_effects
     unchecked function binary_part(text: string, start: int, length: int): string;
+    @no_side_effects
     unchecked function error(reason: (#bad_regex, string, string)): void;
 }
 extern module erlang as Options {
+    @no_side_effects
     unchecked function element(n: int, value: regex): list<atom>;
 }
 extern module erlang as Compiled {
+    @no_side_effects
     unchecked function element(n: int, value: regex): #none | regex;
+    @no_side_effects
     unchecked function hd(values: list<(atom, string, list<atom>, regex)>): regex;
 }
 // A compiled pattern is not a regex value (it is what `re` makes), so the
 // arms below take it as it is.
 extern module erlang as Found {
+    @no_side_effects
     unchecked function hd(values: list<#none | regex>): regex;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_list(text: string): list<int>;
+    @no_side_effects
     unchecked function characters_to_binary(chars: list<int>): string;
 }
+// (What is kept is only a compiled pattern, for the next use.)
 extern module persistent_term {
+    @no_side_effects
     unchecked function get(key: (atom, string, list<atom>), default: #none): #none | regex;
+    @no_side_effects
     unchecked function put(key: (atom, string, list<atom>), value: regex): void;
 }
 

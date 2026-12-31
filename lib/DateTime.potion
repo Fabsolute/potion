@@ -1,14 +1,21 @@
 extern module erlang {
+    @no_side_effects
     unchecked function system_time(unit: atom): int;
+    @no_side_effects
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
 extern module calendar {
+    @no_side_effects
     unchecked function system_time_to_rfc3339(time: int, options: [unit: #millisecond, offset: int | list<int>]): list<int>;
+    @no_side_effects
     unchecked function system_time_to_universal_time(time: int, unit: atom): ((int, int, int), (int, int, int));
+    @no_side_effects
     unchecked function system_time_to_local_time(time: int, unit: atom): ((int, int, int), (int, int, int));
+    @no_side_effects
     unchecked function datetime_to_gregorian_seconds(datetime: ((int, int, int), (int, int, int))): int;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_binary(chars: list<int>): string;
 }
 

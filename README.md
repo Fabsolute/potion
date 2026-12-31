@@ -176,6 +176,7 @@ repository that they were last tested with.
 | [examples/Renderable.potion](examples/Renderable.potion) | `Html.Renderable`: structs with a `render`, written in `html"..."` as they are (`${Euro(450)}`), in lists and as one case of several |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO`: `print` and `println`, `inspect` for any value in the middle of a pipe, `read_line` and `print_error` |
+| [examples/MigrateBlocks.potion](examples/MigrateBlocks.potion) | what a `migrate` block may call, and `@no_side_effects` on an `extern` function |
 | [examples/Sets.potion](examples/Sets.potion) | `Set<T>`: `Set.from`, `add`, `contains`, `union`, `intersection`, `difference`, `==`, a `for` over a set |
 | [examples/WordCount.potion](examples/WordCount.potion) | everyday functions of `String`, `List` and `Map`: `split_once`, `replace`, `pad_end`, `frequencies`, `group_by`, `partition`, `chunk`, `max_by`, `sort_with`, `merge_with` |
 | [examples/Warnings.potion](examples/Warnings.potion) | `@Allow`: silencing a warning at a statement, a function and a `use` line, and `@Allow.unused_result(in_callers: true)` for a function's callers |

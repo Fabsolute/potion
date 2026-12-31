@@ -1,17 +1,25 @@
 extern module string {
+    @no_side_effects
     unchecked function trim(text: string, side: #leading | #trailing | #both, characters: list<int>): string;
+    @no_side_effects
     unchecked function next_codepoint(text: string): list<int>;
 }
 extern module binary {
+    @no_side_effects
     unchecked function match as find(text: string, any: list<string>): (int, int) | #nomatch;
+    @no_side_effects
     unchecked function at(text: string, place: int): int;
 }
 extern module erlang {
+    @no_side_effects
     unchecked function byte_size(text: string): int;
+    @no_side_effects
     unchecked function binary_part(text: string, start: int, length: int): string;
+    @no_side_effects
     unchecked function hd(points: list<int>): int;
 }
 extern module unicode {
+    @no_side_effects
     unchecked function characters_to_binary(text: string): string | (#incomplete, string, bytes);
 }
 

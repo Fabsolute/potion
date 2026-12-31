@@ -3052,7 +3052,9 @@ struct Orders(prefix: string) {
   several. An annotation is written with its module (`@Http.get`), or by
   its name after `use Http.get;` (`@get("/orders")`); `@` with a function
   that is not marked `@annotation<...>` is an error.
-- Core has three: `@annotation<Where>` itself, `@deprecated("text")`,
+- An `extern` function takes one annotation of Core,
+  [`@no_side_effects`](interop.md#functions-without-side-effects).
+- Core has three for other functions: `@annotation<Where>` itself, `@deprecated("text")`,
   which makes each call of the function warn with the text and is shown by
   `potion doc`, and `@validates(...)` (below). They work only after `@`: a
   program may name its own functions `annotation`, `deprecated` or
@@ -5068,8 +5070,23 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
   `downgrade`.
 - A block ends at a version the project has reached: `migrate 0.2 to 0.3`
   with `version = "0.2.0"` is an error. Each pair of versions has one
-  block, and a block cannot call a server: it runs while servers are being
-  updated.
+  block.
+- A block only computes the new values. It runs on copies of the states
+  first, to try the update (`bin/<name> update --check` too), and again when
+  the update is made, while the servers are suspended. So neither the block
+  nor any function it reaches, in the program, a package or the lib, may:
+  - send or wait for a message, call or start a server, or use `spawn`,
+    `sleep`, timers, topics, tasks or a database,
+  - print, log, use files, sockets or commands,
+  - read what may differ where the update is tried: `Env.get`,
+    `Application.get`, `Node.self`, a file. (`DateTime.now` is fine.)
+
+  It is a compile error that says the way there: "cannot call
+  `Money.convert`, which calls `Log.info`". A call through an interface
+  counts as one of each struct that implements it.
+- What an `extern` function does, the compiler cannot see: a block reaches
+  only those marked [`@no_side_effects`](interop.md#functions-without-side-effects).
+  (Rust functions are `pure` and need no mark.)
 - Struct values in the state (in its fields, lists, maps and tuples) are
   converted by their struct's own blocks.
 

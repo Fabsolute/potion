@@ -1,6 +1,9 @@
 extern module uri_string {
+    @no_side_effects
     unchecked function quote(text: string): string;
+    @no_side_effects
     unchecked function percent_decode(text: string): string | (#error, atom, unknown);
+    @no_side_effects
     unchecked function compose_query(pairs: list<(string, string)>): string;
 }
 

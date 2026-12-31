@@ -1737,6 +1737,8 @@ pub struct ExternFunction {
     pub ret: Type,
     /// `unchecked function`: the return value is trusted, not checked at run time.
     pub unchecked: bool,
+    /// `@no_side_effects`: the function only computes its result.
+    pub quiet: bool,
     /// `export function`: callable from other files, which find the declaration
     /// as `<name>.potion` (an extern-only file).
     pub export: bool,
@@ -2830,6 +2832,9 @@ pub struct ExternCall {
     /// A Rust function (`module` is its Rust path): only in pure functions,
     /// compiled into the NIF. (Boxed: every expression has room for one.)
     pub rust: Option<Box<RustDecl>>,
+    /// Whether the declaration says `@no_side_effects`; `None` for a call
+    /// that the compiler wrote (see [`crate::effects`]).
+    pub quiet: Option<bool>,
 }
 
 /// Where an `extern rust` function is declared, for errors from rustc.
