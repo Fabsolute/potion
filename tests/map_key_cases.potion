@@ -84,6 +84,52 @@ module Keys {
             _ -> -1
         };
     }
+    // Keys that may be the same: what every value has stays known, and all of
+    // it where the keys are known to differ.
+    export function shared(a: string, b: string): int {
+        const m = {[a]: {x: 1}, [b]: {x: 2, y: 3}};
+        return m[a].x * 100 + m[b].x * 10 + m[b].y;
+    }
+    export function shared_set(a: string, b: string): int {
+        let m: map<string, map<atom, int>> = {};
+        m[a] = {x: 1, z: 7};
+        m[b] = {x: 2, y: 3};
+        return m[a].x * 100 + m[b].x * 10 + m[b].y;
+    }
+    export function shared_deep(a: string, b: string): int {
+        const m = {[a]: {in: {x: 1, z: 0}}, [b]: {in: {x: 2}}};
+        return m[a].in.x;
+    }
+    export function differ(a: string, b: string): int {
+        if (a == b) {
+            return 0;
+        }
+        let m = {[a]: {x: 1}, [b]: {y: 2}};
+        m[b] = {z: 3};
+        return m[a].x * 10 + m[b].z;
+    }
+    export function differ_literal(n: map<string, map<atom, int>>, a: string): int {
+        if (a != "tea" && a != "milk") {
+            const m = {...n, "tea": {x: 1}, "milk": {z: 5}, [a]: {y: 2}};
+            return m["tea"].x + m["milk"].z + m[a].y;
+        }
+        return 0;
+    }
+    export function differ_atom(a: atom, b: atom, c: atom): int {
+        if (a == #tea || !(b != a) || c == a) {
+            return 0;
+        }
+        const m = {[a]: {x: 1}, tea: {y: 2}, [b]: {z: 3}, [c]: {w: 3}};
+        return m[a].x;
+    }
+    export function differ_type(m: map<string, int | #none>, a: string, b: string): int {
+        if (a == b) {
+            return 0;
+        }
+        m[a] = 1;
+        m[b] = #none;
+        return m[a] + 1;
+    }
     export function piped(m: map<string, int>): string -> unchecked m["tea"] |> Int.to_string();
     export function lambda(m: map<string, int>, ks: list<string>): list<int> -> List.map(ks, (k: string) -> unchecked m[k] * 2);
     export function guard(m: map<string, int>, k: string): int {

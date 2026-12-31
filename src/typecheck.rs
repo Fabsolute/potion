@@ -3363,6 +3363,12 @@ struct Facts {
     places: HashMap<Place, Fact>,
     /// Keys known to be in their map: `m["tea"]` can be read.
     keys: HashSet<Place>,
+    /// Pairs of keys known to differ (`a != b`), each in both orders: what
+    /// is put at one leaves the value at the other as it is.
+    apart: HashSet<(Step, Step)>,
+    /// Keys known to be there until the map around them may have been
+    /// replaced, as the two keys may be the same: only for the error.
+    lost: HashMap<Place, (Step, Step)>,
     /// A check above can never go this way (`port != #none` right after
     /// `port = #none;`): this point says nothing about the code after it.
     never: bool,
@@ -3393,6 +3399,26 @@ impl Step {
     fn apart(&self, other: &Step) -> bool {
         matches!((self, other), (Step::Key(a), Step::Key(b)) if a != b)
     }
+
+    fn is_var(&self, level: usize, name: &str) -> bool {
+        matches!(self, Step::Var(l, n) if *l == level && n == name)
+    }
+
+    /// The key as it is written, `"tea"` or `name`.
+    fn written(&self) -> &str {
+        match self {
+            Step::Key(k) => k,
+            Step::Var(_, n) => n,
+            Step::Any => "...",
+        }
+    }
+}
+
+/// The first keys of two paths that are written differently: the paths lead
+/// to one place only if these are the same.
+fn first_unlike(a: &[Step], b: &[Step]) -> Option<(Step, Step)> {
+    let (x, y) = a.iter().zip(b).find(|(x, y)| x != y)?;
+    (*x != Step::Any && *y != Step::Any).then(|| (x.clone(), y.clone()))
 }
 
 /// What a check or an assignment told about a place of a union type: `now`
@@ -3414,6 +3440,8 @@ fn join_facts(facts: &mut Facts, other: &Facts) {
         return;
     }
     facts.keys.retain(|k| other.keys.contains(k));
+    facts.apart.retain(|k| other.apart.contains(k));
+    facts.lost.extend(other.lost.iter().map(|(p, k)| (p.clone(), k.clone())));
     facts.places.retain(|place, fact| {
         let Some(o) = other.places.get(place) else { return false };
         match Type::union(vec![fact.now.clone(), o.now.clone()]) {
@@ -3521,15 +3549,22 @@ fn given_type(e: &Expr) -> Option<Type> {
 }
 
 /// Whether condition `c` may tell something about a variable: it compares
-/// with an atom, asks for a key, or reads one with `unchecked`.
+/// with an atom, compares two keys, asks for a key, or reads one with
+/// `unchecked`.
 fn compares_atom(c: &Expr) -> bool {
     match &c.kind {
         _ if key_asked(c).is_some() => true,
         ExprKind::Unary(UnOp::Not, x) => compares_atom(x),
         ExprKind::Binary(BinOp::And | BinOp::Or, a, b) => compares_atom(a) || compares_atom(b),
         ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if matches!(a.kind, ExprKind::Atom(_)) != matches!(b.kind, ExprKind::Atom(_)) => true,
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if is_key(a) && is_key(b) => true,
         _ => has_unchecked(c),
     }
+}
+
+/// Whether `e` can be a key that is followed: a variable or a literal.
+fn is_key(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Var(_) | ExprKind::AsConst(_)) || key_text(e).is_some()
 }
 
 /// The map and the key of `Map.has_key(m, key)`, also `m |>
@@ -4122,6 +4157,9 @@ impl Scopes {
         let lives = |p: &Place| p.level < n && !p.steps.iter().any(|s| matches!(s, Step::Var(l, _) if *l >= n));
         self.facts.places.retain(|p, _| lives(p));
         self.facts.keys.retain(lives);
+        self.facts.lost.retain(|p, _| lives(p));
+        let gone = |s: &Step| matches!(s, Step::Var(l, _) if *l >= n);
+        self.facts.apart.retain(|(a, b)| !gone(a) && !gone(b));
     }
 
     /// The type of variable `name` here: the declared one, or what is left
@@ -4191,34 +4229,56 @@ impl Scopes {
         }
     }
 
+    /// Whether keys `a` and `b` are never the same here.
+    fn apart(&self, a: &Step, b: &Step) -> bool {
+        a.apart(b) || (!self.facts.apart.is_empty() && self.facts.apart.contains(&(a.clone(), b.clone())))
+    }
+
     /// Variable `name` gets a new value (its parts at `keys` do, when it
-    /// has some): what was known about it is gone.
-    fn forget(&mut self, name: &str, keys: &[&Expr]) {
-        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
-            return;
-        }
+    /// has some), a map with the keys `known`: what was known about it is
+    /// gone.
+    fn forget(&mut self, name: &str, keys: &[&Expr], known: &[Vec<Step>]) {
         let Some(level) = self.level(name) else { return };
         let steps: Vec<Step> = keys.iter().map(|k| self.step(k)).collect();
-        self.facts.places.retain(|p, _| {
-            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
-                return false;
-            }
-            // A part around the one assigned stays what it is.
-            (p.level, p.name.as_str()) != (level, name) || p.steps.len() < steps.len() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
-        });
-        self.facts.keys.retain(|p| {
-            if p.steps.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name)) {
+        // (A key that is the variable itself has another value now.)
+        self.facts.apart.retain(|(a, b)| !a.is_var(level, name) && !b.is_var(level, name));
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() && self.facts.lost.is_empty() {
+            return;
+        }
+        let mut places = std::mem::take(&mut self.facts.places);
+        let mut there = std::mem::take(&mut self.facts.keys);
+        let mut lost = std::mem::take(&mut self.facts.lost);
+        let by_name = |p: &Place| p.steps.iter().any(|s| s.is_var(level, name));
+        let elsewhere = |p: &Place| (p.level, p.name.as_str()) != (level, name) || p.steps.iter().zip(&steps).any(|(a, b)| self.apart(a, b));
+        // A part around the one assigned stays what it is.
+        places.retain(|p, _| !by_name(p) && (elsewhere(p) || p.steps.len() < steps.len()));
+        lost.retain(|p, _| !by_name(p) && elsewhere(p));
+        there.retain(|p| {
+            if by_name(p) {
                 return false;
             }
             // `m[other] = x` takes no key away, but the map in `m[other]`
-            // is another one.
-            (p.level, p.name.as_str()) != (level, name) || p.steps.len() <= steps.len() && !steps.is_empty() || p.steps.iter().zip(&steps).any(|(a, b)| a.apart(b))
+            // is another one: it has the keys of `x`.
+            if elsewhere(p) || (!steps.is_empty() && (p.steps.len() <= steps.len() || known.iter().any(|k| *k == p.steps[steps.len()..]))) {
+                return true;
+            }
+            if let Some(unlike) = first_unlike(&p.steps, &steps) {
+                lost.insert(p.clone(), unlike);
+            }
+            false
         });
+        (self.facts.places, self.facts.keys, self.facts.lost) = (places, there, lost);
     }
 
     /// Keys known to be in the map that `value` gives, as paths into it: of
     /// a literal, and of a variable (or a part of one).
     fn known_keys(&self, value: &Expr) -> Vec<Vec<Step>> {
+        self.keys_of(value, &mut Vec::new())
+    }
+
+    /// [`Scopes::known_keys`]; `lost` gets the ones that a later entry may
+    /// have replaced, and the two keys that may be the same.
+    fn keys_of(&self, value: &Expr, lost: &mut Vec<(Vec<Step>, (Step, Step))>) -> Vec<Vec<Step>> {
         let mut out = Vec::new();
         let entries = match &value.kind {
             ExprKind::Map(entries) => entries,
@@ -4230,9 +4290,7 @@ impl Scopes {
                 return out;
             }
             ExprKind::MapUpdate(base, entries) => {
-                out = self.known_keys(base);
-                // (A value replaced has keys of its own.)
-                out.retain(|path| path.len() == 1 || entries.iter().all(|(k, _)| path[0].apart(&self.step(k))));
+                out = self.keys_of(base, lost);
                 entries
             }
             _ => {
@@ -4249,8 +4307,23 @@ impl Scopes {
         };
         for (k, v) in entries {
             let step = self.step(k);
+            let mut inner_lost = Vec::new();
+            let inner = self.keys_of(v, &mut inner_lost);
+            // This entry replaces one before it with the same key: then the
+            // value there has the keys of this one.
+            lost.retain(|(path, _)| self.apart(&path[0], &step));
+            out.retain(|path| {
+                let stays = path.len() == 1 || self.apart(&path[0], &step) || inner.iter().any(|k| *k == path[1..]);
+                if !stays {
+                    if let Some(unlike) = first_unlike(&path[..1], std::slice::from_ref(&step)) {
+                        lost.push((path.clone(), unlike));
+                    }
+                }
+                stays
+            });
             if step != Step::Any {
-                out.extend(self.known_keys(v).into_iter().map(|rest| [vec![step.clone()], rest].concat()));
+                lost.extend(inner_lost.into_iter().map(|(rest, unlike)| ([vec![step.clone()], rest].concat(), unlike)));
+                out.extend(inner.into_iter().map(|rest| [vec![step.clone()], rest].concat()));
                 out.push(vec![step]);
             }
         }
@@ -4280,6 +4353,15 @@ impl Scopes {
         }
     }
 
+    /// `place` just got a value whose keys these may be no more.
+    fn learn_lost(&mut self, place: &Place, lost: Vec<(Vec<Step>, (Step, Step))>) {
+        for (path, unlike) in lost {
+            let mut p = place.clone();
+            p.steps.extend(path);
+            self.facts.lost.insert(p, unlike);
+        }
+    }
+
     /// A value taken apart by `pattern`: a map pattern's keys were there.
     fn learn_pattern(&mut self, place: &Place, pattern: &Pattern) {
         match pattern {
@@ -4299,13 +4381,13 @@ impl Scopes {
     /// Before a loop whose rounds run `bodies`: what they assign may have
     /// any value at the start of a round, and after the loop.
     fn before_loop(&mut self, bodies: &[&[Stmt]]) {
-        if self.facts.places.is_empty() && self.facts.keys.is_empty() {
+        if self.facts.places.is_empty() && self.facts.keys.is_empty() && self.facts.apart.is_empty() {
             return;
         }
         let mut all = Vec::new();
         bodies.iter().for_each(|b| assignments(b, &mut all));
         for (name, value) in all {
-            self.forget(name, &value.map(|v| assigned_part(name, v).0).unwrap_or_default());
+            self.forget(name, &value.map(|v| assigned_part(name, v).0).unwrap_or_default(), &[]);
         }
     }
 
@@ -5141,7 +5223,8 @@ impl FnCtx<'_> {
         match stmt {
             Stmt::Let { name, ty, value, constant, span } => {
                 let let_span = *span;
-                let keys = scopes.known_keys(value);
+                let mut lost = Vec::new();
+                let keys = scopes.keys_of(value, &mut lost);
                 let own_pid = matches!(&value.kind, ExprKind::Call(f, args) if f == "self" && args.is_empty());
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 // `const me: pid<void> = self();` says that it is meant.
@@ -5185,6 +5268,7 @@ impl FnCtx<'_> {
                 scopes.declare(name, vt, kind, let_span)?;
                 self.assigned(name, given, scopes);
                 let place = Place { level: scopes.stack.len() - 1, name: name.clone(), steps: Vec::new() };
+                scopes.learn_lost(&place, lost);
                 scopes.learn_keys(place, keys);
                 Ok(false)
             }
@@ -5277,7 +5361,8 @@ impl FnCtx<'_> {
                     }
                 };
                 let want = scopes.stack[level][name.as_str()].clone();
-                let known = scopes.known_keys(if *path { assigned_part(name, value).2 } else { value });
+                let mut lost = Vec::new();
+                let known = scopes.keys_of(if *path { assigned_part(name, value).2 } else { value }, &mut lost);
                 let vt = self.value_expr(value, scopes, Mode::Value(Some(want.clone())))?;
                 coerce(&want, value, &vt).map_err(|e| {
                     let mut lits = Vec::new();
@@ -5295,7 +5380,7 @@ impl FnCtx<'_> {
                 ASSIGNED.with(|a| a.borrow_mut().insert(id));
                 if *path {
                     let (keys, read, part) = assigned_part(name, value);
-                    scopes.forget(name, &keys);
+                    scopes.forget(name, &keys, &known);
                     // The keys on the way were read, the last one is set.
                     let mut at = &read;
                     while let ExprKind::Field(t, _) | ExprKind::Index(t, _) = &at.kind {
@@ -5304,14 +5389,17 @@ impl FnCtx<'_> {
                     }
                     self.assigned_part(&read, given_type(part), scopes);
                     if let Some(place) = scopes.place(&read) {
+                        scopes.learn_lost(&place, lost);
                         scopes.learn_keys(place, known);
                     }
                 } else {
-                    scopes.forget(name, &[]);
+                    scopes.forget(name, &[], &[]);
                     self.assigned(name, given_type(value), scopes);
                     // (A key that is the variable itself was another value.)
                     let known = known.into_iter().filter(|p| !p.iter().any(|s| matches!(s, Step::Var(l, n) if *l == level && n == name))).collect();
-                    scopes.learn_keys(Place { level, name: name.clone(), steps: Vec::new() }, known);
+                    let place = Place { level, name: name.clone(), steps: Vec::new() };
+                    scopes.learn_lost(&place, lost);
+                    scopes.learn_keys(place, known);
                 }
                 Ok(false)
             }
@@ -5516,7 +5604,8 @@ impl FnCtx<'_> {
     }
 
     /// Narrows `scopes` to where condition `c` is `truth`: `==` and `!=`
-    /// with an atom, on a variable, field or key of a union type.
+    /// with an atom, on a variable, field or key of a union type, and two
+    /// keys that differ.
     #[inline(never)]
     fn assume(&self, c: &Expr, truth: bool, scopes: &mut Scopes) {
         if !matches!(c.kind, ExprKind::Unary(UnOp::Not, _) | ExprKind::Binary(BinOp::And | BinOp::Or, ..)) {
@@ -5549,6 +5638,13 @@ impl FnCtx<'_> {
             }
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
                 let equal = (*op == BinOp::Eq) == truth;
+                if !equal && is_key(a) && is_key(b) {
+                    let (x, y) = (scopes.step(a), scopes.step(b));
+                    if x != Step::Any && y != Step::Any && x != y {
+                        scopes.facts.apart.insert((x.clone(), y.clone()));
+                        scopes.facts.apart.insert((y, x));
+                    }
+                }
                 let (x, atom) = match (&a.kind, &b.kind) {
                     (_, ExprKind::Atom(at)) => (a, at),
                     (ExprKind::Atom(at), _) => (b, at),
@@ -7076,15 +7172,26 @@ impl FnCtx<'_> {
             && (scopes.place(target).is_some_and(|mut p| {
                 p.steps.push(step.clone());
                 scopes.facts.keys.contains(&p)
-            }) || scopes.known_keys(target).contains(&vec![step]));
+            }) || scopes.known_keys(target).contains(&vec![step.clone()]));
         if known {
             return Ok(());
         }
         let m = target.written().filter(|m| !m.contains('@')).unwrap_or_else(|| "m".into());
         let k = key.written().filter(|k| !k.contains('@')).unwrap_or_else(|| "key".into());
         let shown = if shown.contains('@') { "[...]" } else { shown };
+        let place = scopes.place(target).map(|mut p| {
+            p.steps.push(step);
+            p
+        });
+        let maybe_same = match place.and_then(|p| scopes.facts.lost.get(&p)) {
+            Some((a, b)) if !a.written().contains('@') && !b.written().contains('@') => {
+                let (a, b) = (a.written(), b.written());
+                format!("; it was there until a value was put at key `{b}`, which may be the same key as `{a}`: a check `{a} != {b}` before that keeps it known")
+            }
+            _ => String::new(),
+        };
         Err(CompileError::new(
-            format!("{UNKNOWN_KEY}, and `{m}{shown}` raises `badkey` without it: check with `Map.has_key({m}, {k})`, use a default, `Map.get({m}, {k}) ?? ...`, or write `unchecked {m}{shown}` if you are sure"),
+            format!("{UNKNOWN_KEY}, and `{m}{shown}` raises `badkey` without it: check with `Map.has_key({m}, {k})`, use a default, `Map.get({m}, {k}) ?? ...`, or write `unchecked {m}{shown}` if you are sure{maybe_same}"),
             span,
         ))
     }

@@ -416,6 +416,30 @@ module Keys {
 - It ends when `m` or `key` is assigned. `m[other] = 3;` ends nothing, as an
   assignment takes no key away. In a loop that assigns `m` or `key`, a round
   starts without it.
+- Two keys may be the same at run time. In `{[a]: {x: 1}, [b]: {y: 2}}` the
+  second value replaces the first when `a == b`, and `m[a]` then has no `x`;
+  `m[b] = {y: 2};` does the same. So `m[a]` stays known, and of the keys
+  inside it the ones that the later value has, too. All of them stay where
+  the two keys are known to differ: two different literals, or a check
+  `a != b` (or `a != "tea"`) before the map is written, in the same places
+  as above, until `a` or `b` is assigned:
+
+  ```potion
+  module TwoKeys {
+      export function either(a: string, b: string): int {
+          const m = {[a]: {x: 1}, [b]: {x: 2, y: 3}};
+          return m[a].x + m[b].y;           // both values have `x`
+      }
+
+      export function price(a: string, b: string): int {
+          if (a == b) {
+              return 0;
+          }
+          const m = {[a]: {x: 1}, [b]: {y: 2}};
+          return m[a].x;                    // `a` and `b` differ here
+      }
+  }
+  ```
 - The map is a variable, a field or a key (`order.lines["tea"]`), and the key
   a literal or a variable. What a call gives is read with `unchecked`, or put
   into a variable first.

@@ -20947,7 +20947,7 @@ fn map_keys() {
     let example = read_example("MapKeys.potion");
     let example_dir = out_dir("map_keys_example");
     build_files(&[("MapKeys.potion", &example)], &potion::Options::default(), &example_dir);
-    assert_erlang(&example_dir, &["'Potion.MapKeys':demo() =:= [25, 0, 3, 30, 26, 19, 0, 60, -1]"]);
+    assert_erlang(&example_dir, &["'Potion.MapKeys':demo() =:= [25, 0, 3, 30, 26, 19, 0, 60, -1, 25, 35, 50, 0]"]);
     assert_erlang(
         &dir,
         &[
@@ -20971,6 +20971,18 @@ fn map_keys() {
             "'Potion.Keys':lambda(#{<<\"tea\">> => 3}, [<<\"tea\">>]) =:= [6]",
             "'Potion.Keys':methods() =:= {3, 3, 3, #{tea => 3}, 5}",
             "'Potion.Keys':guard(#{<<\"tea\">> => 3}, <<\"tea\">>) =:= 3",
+            "'Potion.Keys':shared(<<\"a\">>, <<\"b\">>) =:= 123",
+            "'Potion.Keys':shared(<<\"a\">>, <<\"a\">>) =:= 223",
+            "'Potion.Keys':shared_set(<<\"a\">>, <<\"b\">>) =:= 123",
+            "'Potion.Keys':shared_set(<<\"a\">>, <<\"a\">>) =:= 223",
+            "'Potion.Keys':shared_deep(<<\"a\">>, <<\"a\">>) =:= 2",
+            "'Potion.Keys':differ(<<\"a\">>, <<\"b\">>) =:= 13",
+            "'Potion.Keys':differ(<<\"a\">>, <<\"a\">>) =:= 0",
+            "'Potion.Keys':differ_literal(#{}, <<\"a\">>) =:= 8",
+            "'Potion.Keys':differ_literal(#{}, <<\"tea\">>) =:= 0",
+            "'Potion.Keys':differ_atom(a, b, c) =:= 1",
+            "'Potion.Keys':differ_atom(a, b, a) =:= 0",
+            "'Potion.Keys':differ_type(#{}, <<\"a\">>, <<\"b\">>) =:= 2",
         ],
     );
 }
@@ -21005,6 +21017,19 @@ fn map_key_errors() {
         ("if (Map.has_key(m, k) || j == \"x\") { return m[k]; } return 0;", read("m[k]")),
         ("if (Map.has_key(m, k)) { m[k] = 1; } return m[k];", read("m[k]")),
         ("return match (k) { x if m[x] > 1 -> 1, _ -> 0 };", read("m[x]")),
+        // Two keys that may be the same: a later value may be in its place.
+        ("const n = {[k]: {x: 1}, [j]: {y: 2}}; return n[k].x;", read("n[k].x") + "n[k], #x)`, use a default, `Map.get(n[k], #x) ?? ...`, or write `unchecked n[k].x` if you are sure; it was there until a value was put at key `j`, which may be the same key as `k`: a check `k != j` before that keeps it known"),
+        ("const n = {\"tea\": {x: 1}, [k]: {y: 2}}; return n[\"tea\"].x;", "a check `\"tea\" != k` before that".to_string()),
+        ("const n = {\"tea\": {x: 1}, [next()]: {y: 2}}; return n[\"tea\"].x;", read("n[\"tea\"].x")),
+        ("const n = {\"a\": {x: 1}, \"a\": {y: 2}}; return n[\"a\"].x;", read("n[\"a\"].x")),
+        ("const n = {[k]: {in: {x: 1}}, [j]: {in: {y: 2}}}; return n[k].in.x;", read("n[k].in.x")),
+        ("const n = {...{[k]: {x: 1}}, [j]: {y: 2}}; return n[k].x;", read("n[k].x")),
+        ("let n = {[k]: {x: 1}}; n[j] = {y: 2}; return n[k].x;", "a check `k != j` before that".to_string()),
+        ("if (k != j) { const c = 1; } const n = {[k]: {x: 1}, [j]: {y: 2}}; return n[k].x;", read("n[k].x")),
+        ("if (k == j) { const n = {[k]: {x: 1}, [j]: {y: 2}}; return n[k].x; } return 0;", read("n[k].x")),
+        ("if (k == j && m == {}) { return 0; } const n = {[k]: {x: 1}, [j]: {y: 2}}; return n[k].x;", read("n[k].x")),
+        ("if (k == j) { return 0; } k = j; const n = {[k]: {x: 1}, [j]: {y: 2}}; return n[k].x;", read("n[k].x")),
+        ("if (k == j) { return 0; } let s = 0; for (const i in [1, 2]) { const n = {[k]: {x: i}, [j]: {y: 2}}; s += n[k].x; k = j; } return s;", read("n[k].x")),
         // Reads that may not run tell nothing.
         ("const b = Map.has_key(m, k) && unchecked m[j] > 1; return b ? 0 : m[j];", read("m[j]")),
         ("const f = () -> unchecked m[j]; return f() + m[j];", read("m[j]")),

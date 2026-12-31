@@ -46,6 +46,22 @@ module MapKeys {
         return milk;
     }
 
+    // `a` and `b` may be the same drink, and the second entry then replaces
+    // the first: `price` is known to be there, as both values have it.
+    export function first_price(a: string, b: string): int {
+        const menu = {[a]: {price: 25}, [b]: {price: 35, size: 2}};
+        return menu[a].price;
+    }
+
+    // Where the two keys are known to differ, each value keeps its own keys.
+    export function price_and_size(a: string, b: string): int {
+        if (a == b) {
+            return 0;
+        }
+        const menu = {[a]: {price: 25}, [b]: {size: 2}};
+        return menu[a].price * menu[b].size;
+    }
+
     // The keys that are there, in one go.
     export function total(menu: map<string, int>, drinks: list<string>): int {
         return List.sum([d in drinks if Map.has_key(menu, d) -> menu[d]]);
@@ -64,6 +80,10 @@ module MapKeys {
             milk(stock),
             total(menu, ["tea", "juice", "coffee"]),
             Map.get(menu, "juice") ?? -1,
+            first_price("tea", "coffee"),
+            first_price("tea", "tea"),
+            price_and_size("tea", "coffee"),
+            price_and_size("tea", "tea"),
         ];
     }
 }
