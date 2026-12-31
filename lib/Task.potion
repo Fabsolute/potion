@@ -198,7 +198,7 @@ module "Potion.task@" {
 
     // `Ok(value)`, or `#none` when the time is up; a failure is raised here.
     function ask(t: pid<ToHolder>, time: int | #infinity): unknown {
-        return match (Erl.attempt(() -> gen_server.call(t, (#await, time), #infinity))) {
+        return match (try gen_server.call(t, (#await, time), #infinity)) {
             Ok((#error, (class: atom, reason, stack))) -> Erl.reraise((class, reason, stack)),
             Ok(#noproc) -> erlang.end_with(#noproc),
             Ok(answer) -> answer,
@@ -210,7 +210,7 @@ module "Potion.task@" {
     // The question gets no answer: it waits for the holder's end.
     export function stop(t: pid<ToHolder>): void {
         erlang.exit(t, #kill);
-        Erl.attempt(() -> gen_server.call(t, #stopped, #infinity));
+        const _ = try gen_server.call(t, #stopped, #infinity);
     }
 
     export function map(xs: list<unknown>, f: Fn<unknown, unknown>): unknown -> map_limit(xs, List.length(xs) + 1, f);

@@ -532,11 +532,9 @@ module "Potion.extern@" {
     }
 
     function registered(name: atom, process: pid<void>, started: unknown): unknown {
-        return match (Erl.attempt(() -> erlang.register(name, process))) {
-            (#error, (#error, #badarg, _)) -> started,
-            (#error, failure) -> Erl.reraise(failure),
-            _ -> started,
-        };
+        // (It fails when the name is taken or the process has ended.)
+        const _ = try erlang.register(name, process);
+        return started;
     }
 
     function refused(process: pid<void>, other: unknown): unknown {
@@ -686,8 +684,8 @@ module "Potion.topic@" {
     export function join(name: atom, key: unknown, member: pid<void>): unknown {
         const at = erlang.node_of(member);
         if (at != erlang.node() && everywhere(name)) {
-            return match (Erl.attempt(() -> gen_server.call((name, at), (#join, key, member)))) {
-                (#ok, answer) -> answer,
+            return match (try gen_server.call((name, at), (#join, key, member))) {
+                Ok(answer) -> answer,
                 _ -> erlang.error((#topic_not_running, name, at)),
             };
         }
@@ -703,7 +701,9 @@ module "Potion.topic@" {
             gen_server.cast((name, at), (#leave, key, member));
             return #ok;
         }
-        return quiet(Erl.attempt(() -> left(name, key, member)), #ok);
+        // (It fails when the topic is not running: its tables are gone.)
+        const _ = try left(name, key, member);
+        return #ok;
     }
 
     function left(name: atom, key: unknown, member: pid<void>): unknown {
@@ -737,16 +737,15 @@ module "Potion.topic@" {
     }
 
     function publish_here(name: atom, key: unknown, message: unknown): unknown {
-        const looked = Erl.attempt(() -> ets.lookup(name, key));
-        if (const (#ok, rows: list<unknown>) = looked) {
+        // (It fails when the topic is not running.)
+        if (const Ok((rows: list<unknown>)) = try ets.lookup(name, key)) {
             for (const row in rows) {
                 if (const (_, member) = row) {
                     erlang.send(member, message);
                 }
             }
-            return #ok;
         }
-        return quiet(looked, #ok);
+        return #ok;
     }
 
     // On all nodes: this node's members, then those of each connected node
@@ -772,9 +771,9 @@ module "Potion.topic@" {
     }
 
     export function members_here(name: atom, key: unknown): unknown {
-        return match (Erl.attempt(() -> ets.lookup(name, key))) {
-            (#ok, rows: list<unknown>) -> pids(rows),
-            failed -> quiet(failed, []),
+        return match (try ets.lookup(name, key)) {
+            Ok((rows: list<unknown>)) -> pids(rows),
+            _ -> [],
         };
     }
 
@@ -783,16 +782,6 @@ module "Potion.topic@" {
             [] -> [],
             [(_, member), ...rest] -> [member, ...pids(rest)],
             _ -> raise "not a row of a topic",
-        };
-    }
-
-    // What `attempt` gave: `otherwise` if it was `badarg`, which a table
-    // that is not there gives.
-    function quiet(result: unknown, otherwise: unknown): unknown {
-        return match (result) {
-            (#error, (#error, #badarg, _)) -> otherwise,
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
-            _ -> otherwise,
         };
     }
 }
@@ -949,10 +938,9 @@ module "Potion.keyed@" {
 
     // The pool's entry, or `#none` when the pool is not running.
     function running(pool: atom): unknown {
-        return match (Erl.attempt(() -> ets.lookup(pool, #entry))) {
-            (#ok, [(#entry, found)]) -> found,
-            (#ok, _) -> #none,
-            failed -> quiet(failed, #none),
+        return match (try ets.lookup(pool, #entry)) {
+            Ok([(#entry, found)]) -> found,
+            _ -> #none,
         };
     }
 
@@ -964,21 +952,11 @@ module "Potion.keyed@" {
         };
     }
 
-    // What `attempt` gave: `otherwise` if it was `badarg`, which a table
-    // that is not there gives.
-    function quiet(result: unknown, otherwise: unknown): unknown {
-        return match (result) {
-            (#error, (#error, #badarg, _)) -> otherwise,
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
-            _ -> otherwise,
-        };
-    }
-
     // The key's server now, or `#undefined`; of another node, also
     // `#undefined` when that node cannot be reached.
     export function "lookup@"(name: unknown): unknown {
         return match (name) {
-            (pool: atom, key, at: atom) -> at == erlang.node() ? lookup(pool, key) : asked(Erl.attempt(() -> erpc.call(at, #"Potion.keyed@", #"lookup@", [(pool, key)], 5000))),
+            (pool: atom, key, at: atom) -> at == erlang.node() ? lookup(pool, key) : asked(try erpc.call(at, #"Potion.keyed@", #"lookup@", [(pool, key)], 5000)),
             (pool: atom, key) -> lookup(pool, key),
             _ -> erlang.error(#function_clause),
         };
@@ -992,10 +970,10 @@ module "Potion.keyed@" {
     }
 
     function lookup(pool: atom, key: unknown): unknown {
-        return match (Erl.attempt(() -> ets.lookup(pool, (#key, key)))) {
-            (#ok, [(_, process: pid<void>)]) -> erlang.is_process_alive(process) ? process : #undefined,
-            (#ok, _) -> #undefined,
-            failed -> quiet(failed, #undefined),
+        // (It fails when the pool is not running.)
+        return match (try ets.lookup(pool, (#key, key))) {
+            Ok([(_, process: pid<void>)]) -> erlang.is_process_alive(process) ? process : #undefined,
+            _ -> #undefined,
         };
     }
 
@@ -1024,7 +1002,7 @@ module "Potion.keyed@" {
         const found = lookup(pool, key);
         if (found == #undefined && reopens(pool)) {
             // Opens the key's server, if it can.
-            Erl.attempt(() -> open(pool, key));
+            const _ = try open(pool, key);
             return lookup(pool, key);
         }
         return found;
@@ -1127,9 +1105,9 @@ module "Potion.keyed@" {
     }
 
     function keys_here(pool: atom): unknown {
-        return match (Erl.attempt(() -> ets.tab2list(pool))) {
-            (#ok, rows: list<unknown>) -> lists.sort(alive_keys(rows)),
-            failed -> quiet(failed, []),
+        return match (try ets.tab2list(pool)) {
+            Ok((rows: list<unknown>)) -> lists.sort(alive_keys(rows)),
+            _ -> [],
         };
     }
 
@@ -1146,7 +1124,7 @@ module "Potion.keyed@" {
     }
 
     function stop_here(pool: atom, key: unknown): unknown {
-        Erl.attempt(() -> supervisor.terminate_child(pool, key));
+        const _ = try supervisor.terminate_child(pool, key);
         return #ok;
     }
 
@@ -1366,7 +1344,7 @@ module "Potion.monitor@" {
     // The process registered as `name` on node `at`, or `#undefined` (also
     // when the node cannot be reached).
     function whereis_on(at: atom, name: atom): unknown {
-        return match (Erl.attempt(() -> erpc.call(at, #erlang, #whereis, [name], 5000))) {
+        return match (try erpc.call(at, #erlang, #whereis, [name], 5000)) {
             Ok(found) -> found,
             Error(_) -> #undefined,
         };
@@ -1442,6 +1420,7 @@ module "Potion.monitor@" {
         };
     }
 
+    // (`attempt`, as `try` calls `text` for what fails.)
     function exception_text(exception: unknown): string {
         return match (Erl.attempt(() -> erlang.apply(#"Elixir.Exception", #message, [exception]))) {
             Ok((message: bytes)) -> text(message),
@@ -1864,10 +1843,9 @@ module "Potion.migrate@" {
     }
 
     function id(i: string): unknown {
-        return match (Erl.attempt(() -> erlang.binary_to_integer(i))) {
+        return match (Int.parse(i)) {
             Ok(n) -> (0, n),
-            Error((#error, #badarg, _)) -> (1, i),
-            Error(failure) -> Erl.reraise(failure),
+            #none -> (1, i),
         };
     }
 

@@ -35,13 +35,6 @@ extern module records {
 extern module persistent_term {
     unchecked function get as find(key: unknown, default: atom): atom;
 }
-extern module "Potion.erlang@" as Erl {
-    @no_side_effects
-    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
-    // Never returns: the failure is raised again.
-    @no_side_effects
-    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
-}
 
 /// Queries made with `sql"..."` (see docs/sql.md).
 module Sql {
@@ -183,22 +176,13 @@ module "Potion.db@" {
     function inside(name: unknown, conn: unknown, work: Fn<unknown, Result<unknown, unknown>>): Result<unknown, unknown> {
         const key = (#"$potion_tx", name);
         const before = erlang.put(key, conn);
-        const result = Erl.attempt(() -> work(name));
-        match (before) {
-            #undefined -> erlang.erase(key),
-            _ -> erlang.put(key, before),
-        };
-        return match (result) {
-            Ok(value) -> match (value) {
-                (#ok, v) -> Ok(v),
-                (#error, e) -> Error(e),
-                _ -> raise "not a result",
-            },
-            Error(failure) -> {
-                Erl.reraise(failure);
-                raise "raised again";
+        defer {
+            match (before) {
+                #undefined -> erlang.erase(key),
+                _ -> erlang.put(key, before),
             }
-        };
+        }
+        return work(name);
     }
 
     // How to read each row: a struct's fields by the columns' names, or the
