@@ -6,11 +6,32 @@ extern module io {
 extern module unicode {
     unchecked function characters_to_binary(text: string | list<int>): string;
 }
+extern module erlang {
+    unchecked function is_record(value: unknown): bool;
+    unchecked function is_tuple(value: unknown): bool;
+    unchecked function tuple_to_list(value: unknown): list<unknown>;
+    unchecked function binary_to_list(data: bytes): list<int>;
+}
+extern module io_lib {
+    unchecked function format(text: string, args: list<unknown>): list<int>;
+    unchecked function printable_unicode_list(characters: list<int>): bool;
+}
+extern module records {
+    unchecked function get(field: atom, record: unknown): unknown;
+    unchecked function get_field_names(record: unknown): list<atom>;
+    unchecked function get_name(record: unknown): atom;
+}
+extern module maps {
+    unchecked function to_list(entries: map<unknown, unknown>): list<(unknown, unknown)>;
+}
 
 /// Printing to the standard output, and reading from the standard input.
 /// The functions that print take text; put another value into a string first:
 /// `IO.println("${count} cups")`, or look at any value with `inspect`.
 module IO {
+    // What an atom is written with without quotes.
+    const PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+
     /// Prints `text` as it is.
     export inline function print(text: string): void -> io.put_chars(text);
 
@@ -47,44 +68,14 @@ module IO {
     /// `(#ok, 1)`.
     @Allow.unused_result(in_callers: true)
     export function inspect<T>(value: T, label: string = ""): T {
-        const shown = Show.show(value);
+        const shown = show(value);
         println(label == "" ? shown : "${label}: ${shown}");
         return value;
     }
-}
 
-extern module "Potion.show@" as Show {
-    unchecked function show(value: unknown): string;
-}
-extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: Fn<unknown>): Result<string, (atom, unknown, unknown)>;
-}
-extern module erlang {
-    unchecked function is_record(value: unknown): bool;
-    unchecked function is_tuple(value: unknown): bool;
-    unchecked function tuple_to_list(value: unknown): list<unknown>;
-    unchecked function binary_to_list(data: bytes): list<int>;
-}
-extern module io_lib {
-    unchecked function format(text: string, args: list<unknown>): list<int>;
-    unchecked function printable_unicode_list(characters: list<int>): bool;
-}
-extern module records {
-    unchecked function get(field: atom, record: unknown): unknown;
-    unchecked function get_field_names(record: unknown): list<atom>;
-    unchecked function get_name(record: unknown): atom;
-}
-extern module maps {
-    unchecked function to_list(entries: map<unknown, unknown>): list<(unknown, unknown)>;
-}
-
-// A value as Potion writes it, for `IO.inspect` (src/runtime/test.erl does the
-// same for failed tests): `"text"`, `#ok`, `(1, "a")`, `[1, 2]`, `User(name: "Ada")`.
-module "Potion.show@" {
-    // What an atom is written with without quotes.
-    const PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
-
-    export function show(value: unknown): string -> match (Erl.attempt(() -> text(value))) {
+    // A value as Potion writes it (src/runtime/test.erl does the same for
+    // failed tests): `"text"`, `#ok`, `(1, "a")`, `[1, 2]`, `User(name: "Ada")`.
+    function show(value: unknown): string -> match (try text(value)) {
         Ok(shown) -> shown,
         // (A list with a tail that is no list.)
         _ -> plain(value),

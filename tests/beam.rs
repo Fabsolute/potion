@@ -21695,12 +21695,17 @@ fn reading_and_inspecting() {
         let out = child.wait_with_output().unwrap();
         (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
     };
-    let src = r#"struct User(name: string, tags: list<atom>);
+    let src = r#"extern module lists as Odd {
+    unchecked function append(xs: list<int>, tail: int): unknown;
+}
+struct User(name: string, tags: list<atom>);
 module Look {
     export function shown(): void {
         IO.inspect(User("A\"da", [#ok, #"two words"]), "user");
         IO.inspect([1, 2] |> IO.inspect("list") |> List.first());
         IO.inspect({tea: 1.5, coffee: true});
+        // (A list with a tail that is no list.)
+        IO.inspect(Odd.append([1], 2));
         IO.inspect((bytes[1, 255], "ç☕\n\${x}", {} as map<string, int>));
     }
     export function lines(): void {
@@ -21720,6 +21725,7 @@ module Look {
         "list: [1, 2]",
         "(#ok, 1)",
         "{#coffee: true, #tea: 1.5}",
+        "[1|2]",
         r#"(bytes[1, 255], "ç☕\n\${x}", [1.0])"#,
     ];
     assert!(out.starts_with(&want.join("\n")), "{out}{err}");
