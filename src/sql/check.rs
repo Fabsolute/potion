@@ -1639,7 +1639,7 @@ impl<'a> Checker<'a> {
                     return fail(format!("a subquery used as a value gives one column, not {}", cols.len()), place);
                 }
                 // No row is NULL.
-                Ty::new(cols[0].ty.clone(), true)
+                Ty::new(cols[0].ty.clone(), cols[0].null || !self.gives_one_row(q))
             }
             Expr::Function(f) => self.function(f, want)?,
             Expr::Extract { expr, .. } => {
@@ -2490,7 +2490,26 @@ mod tests {
         assert_eq!(cols("with recent as (select id, name from users) select name from recent", &[]), [col("name", "text", false)]);
         assert_eq!(cols("select id from users union select user_id from orders", &[]), [col("id", "bigint", false)]);
         assert_eq!(cols("select * from top_users(5)", &[]), [col("id", "bigint", true), col("name", "text", true)]);
-        assert_eq!(cols("select (select count(*) from orders o where o.user_id = u.id) as n from users u", &[]), [col("n", "bigint", true)]);
+        assert_eq!(cols("select (select count(*) from orders o where o.user_id = u.id) as n from users u", &[]), [col("n", "bigint", false)]);
+        // An aggregate without a `group by` gives a row always; other
+        // subqueries may give none, which is NULL.
+        for (query, null) in [
+            ("select count(*) + 1 from orders where id = 0", false),
+            ("select coalesce(max(age), 0) from users", false),
+            ("select max(age) from users", true),
+            ("select age from users where id = 1", true),
+            ("select count(*) from orders group by user_id", true),
+            ("select count(*) from orders having count(*) > 1", true),
+            ("select count(*) from orders limit 0", true),
+            ("select count(*) from orders offset 1", true),
+            ("select unnest(array_agg(age)) from users", true),
+            ("select count(o.id) from orders where id = 0", true),
+            ("select 1 from (select count(*) from orders) x where false", true),
+            ("select count(*) from orders union select 1 where false", true),
+        ] {
+            assert_eq!(cols(&format!("select ({query}) as n from orders o{}", if query.contains("(o.id)") { "" } else { " group by o.id" }), &[])[0].2, null, "{query}");
+        }
+        cols("update users set age = (select count(*) from orders)", &[]);
         assert_eq!(cols("select name from users where exists (select 1 from orders o where o.user_id = users.id) order by lower(name)", &[]).len(), 1);
         assert_eq!(cols("select id from users where id in (select user_id from orders)", &[]).len(), 1);
         assert_eq!(cols("with recursive n(k) as (select 1 union all select k + 1 from n where k < 10) select k from n", &[]), [col("k", "integer", false)]);

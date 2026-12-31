@@ -10,7 +10,7 @@
 
 use sqlparser::ast::{
     CastKind, DataType, Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, GroupByExpr, Ident, InTarget,
-    NamedWindowExpr, ObjectName, OrderBy, OrderByKind, Select, SelectItem, SelectItemQualifiedWildcardKind, Subscript, AccessExpr, Value, WindowSpec, WindowType,
+    NamedWindowExpr, ObjectName, OrderBy, OrderByKind, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Subscript, AccessExpr, Value, WindowSpec, WindowType,
 };
 use sqlparser::tokenizer::{Location, Span};
 
@@ -27,6 +27,8 @@ pub(super) struct Groups {
     open: Vec<Open>,
     /// The levels whose query has an aggregate.
     pub(super) seen: Vec<isize>,
+    /// The `select` that was done last has an aggregate of its own.
+    aggregated: bool,
     /// Columns that a subquery reads of a query around it.
     outer: Vec<Outer>,
 }
@@ -516,10 +518,37 @@ impl Checker<'_> {
         self.groups.outer.len()
     }
 
+    /// Whether the subquery that was checked last, `q`, gives a row also
+    /// when its tables have none: it has an aggregate and no `group by`,
+    /// and nothing that leaves the row out.
+    pub(super) fn gives_one_row(&self, q: &Query) -> bool {
+        let SetExpr::Select(s) = &*q.body else { return false };
+        self.groups.aggregated
+            && matches!(&s.group_by, GroupByExpr::Expressions(list, _) if list.is_empty())
+            && s.having.is_none()
+            && q.limit_clause.is_none()
+            && q.fetch.is_none()
+            && self.select_list(s).iter_mut().all(|o| !self.may_give_rows(&mut o.expr))
+    }
+
+    /// Whether `e` calls a function that may give no row, or several, such
+    /// as `unnest`.
+    fn may_give_rows(&self, e: &mut Expr) -> bool {
+        let rows = match e {
+            Expr::Function(f) => {
+                let name = function_name(f);
+                functions::ROWS.contains(&name.as_str()) || !is_builtin(&name)
+            }
+            _ => false,
+        };
+        rows || parts(e).into_iter().any(|p| self.may_give_rows(p))
+    }
+
     /// Forgets what was noted for a `select` that is done, but for the
     /// columns of the queries around it.
     pub(super) fn select_done(&mut self, start: usize) {
         let level = self.level();
+        self.groups.aggregated = self.groups.seen.contains(&level);
         self.groups.seen.retain(|l| *l != level);
         let noted = self.groups.outer.split_off(start);
         self.groups.outer.extend(noted.into_iter().filter(|o| o.level < level));

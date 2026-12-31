@@ -331,9 +331,11 @@ A column of what a query gives can be NULL, and is read as an `Option`:
 
 - if its table's column has no `not null`;
 - if it comes from the far side of an outer join (`left join`, ...);
-- if what makes it can give NULL: a subquery, `case` without `else`, `->`
-  and `->>` of JSON, `nullif`, an aggregate such as `sum` or `max` (over
-  no rows, in a query without `group by`), or a function given a NULL.
+- if what makes it can give NULL: a subquery that may give no row (one
+  with an aggregate and no `group by`, `(select count(*) from orders)`,
+  always gives one), `case` without `else`, `->` and `->>` of JSON,
+  `nullif`, an aggregate such as `sum` or `max` (over no rows, in a query
+  without `group by`), or a function given a NULL.
 
 `coalesce` is NULL only if all its arguments are, and `count` never is. A
 `where` keeps a column from being NULL when one of its top-level `and`s
