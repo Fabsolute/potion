@@ -5,11 +5,11 @@ extern module file {
     unchecked function copy(from: string, to: string): Ok(int) | Error(atom);
     unchecked function rename(from: string, to: string): Result<void, atom>;
     unchecked function list_dir(path: string): Ok(list<list<int>>) | Error(atom);
-    unchecked function open(path: string, modes: list<atom | (atom, int)>): Ok(unknown) | Error(atom);
-    unchecked function read(f: unknown, size: int): Ok(bytes) | #eof | Error(atom);
-    unchecked function read_line(f: unknown): Ok(bytes) | #eof | Error(atom);
-    unchecked function write(f: unknown, data: bytes): Result<void, atom>;
-    unchecked function close(f: unknown): Result<void, atom>;
+    unchecked function open(path: string, modes: list<atom | (atom, int)>): Ok(File.Handle) | Error(atom);
+    unchecked function read(f: File.Handle, size: int): Ok(bytes) | #eof | Error(atom);
+    unchecked function read_line(f: File.Handle): Ok(bytes) | #eof | Error(atom);
+    unchecked function write(f: File.Handle, data: bytes): Result<void, atom>;
+    unchecked function close(f: File.Handle): Result<void, atom>;
     unchecked function read_file_info(path: string): Ok(unknown) | Error(atom);
     unchecked function change_mode(path: string, mode: int): Result<void, atom>;
     unchecked function read_link(path: string): Ok(list<int>) | Error(atom);
@@ -48,6 +48,9 @@ module File {
     /// Why a file operation failed. `(#other, reason)` holds Erlang's reason,
     /// as in `(#other, "eloop")`.
     export type FileError = #not_found | #no_access | #exists | #not_text | #is_directory | #not_directory | #no_space | (#other, string);
+
+    // An open file: a process of Erlang's, or with `#raw` a tuple.
+    type Handle = tagged<#pid> | (#file_descriptor, atom, map<atom, unknown>);
 
     /// The whole file as text; `#not_text` if it is not UTF-8.
     export function read(path: string): Result<string, FileError> {
@@ -197,14 +200,14 @@ module File {
         };
     }
 
-    function open(path: string, modes: list<atom | (atom, int)>): unknown {
+    function open(path: string, modes: list<atom | (atom, int)>): Handle {
         return match (file.open(path, modes)) {
             Ok(f) -> f,
             Error(reason) -> raise "cannot open ${path}: ${Atom.to_string(reason)}",
         };
     }
 
-    function close(f: unknown) {
+    function close(f: Handle) {
         file.close(f);
     }
 
@@ -217,7 +220,7 @@ module File {
     }
 
     // (`read_line` gives `\n` for `\r\n`.)
-    function next_line(path: string, f: unknown): Option<string> {
+    function next_line(path: string, f: Handle): Option<string> {
         const Ok(data) = part(path, file.read_line(f)) else {
             return #none;
         };
@@ -243,9 +246,9 @@ module File {
         return done(file.close(f));
     }
 
-    function found(result: Ok(unknown) | Error(atom)): Result<unknown, FileError> {
+    function found<T>(result: Result<T, atom>): Result<T, FileError> {
         return match (result) {
-            Ok(f) -> Ok(f),
+            Ok(value) -> Ok(value),
             Error(reason) -> Error(error_of(reason)),
         };
     }
