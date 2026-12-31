@@ -11,16 +11,18 @@
 %%    needs a full restart: it is said, and nothing is touched.
 %% 2. The running system gives the states of the servers of the changed
 %%    modules, and the processes still on old code from the update before
-%%    (any of them stops the update).
+%%    (any of them stops the update). A busy server is waited for;
+%%    nothing is touched meanwhile.
 %% 3. Here, with the two versions' code loaded in this VM, each state is
 %%    planned and converted as a copy (`Potion.migrate@`, lib/Core.potion): a server
 %%    that would start from its initial state stops the update, unless
 %%    `--allow-restart`. `--check` stops after showing this.
 %% 4. The appup and relup are written, the release is unpacked, and
-%%    `Potion.watch@:update/1` runs in the system: it suspends the servers,
-%%    lets release_handler load the code, converts each state, restarts a
-%%    server whose conversion fails (logged), resumes them all, and only
-%%    then makes the release permanent.
+%%    `Potion.watch@:update/1` runs in the system: it suspends the servers
+%%    (waiting for busy ones again), has this VM plan their states once
+%%    more, now that they cannot change (3.), lets release_handler load the
+%%    code, converts each state, restarts a server whose conversion fails
+%%    (logged), resumes them all, and only then makes the release permanent.
 %%
 %% Going back is the same command with the older package: the newer code
 %% (the running one) converts the states down before the older is loaded.
@@ -67,22 +69,22 @@ run(Root, Name, _Vsn, Args) ->
                   false -> up
               end,
         Mods = [M || M <- Changed, not internal(M)],
-        #{servers := Servers, old_code := OldCode} = agent(Node, NewEbin, inspect, [Mods]),
+        #{servers := Servers, old_code := OldCode} = agent(Node, NewEbin, inspect, [Mods, #{caller => self(), wait => infinity}]),
         OldCode =:= [] orelse
             fail("these processes still run code from the update before (and would be closed): ~ts; "
                  "nothing was changed", [lists:join(", ", [io_lib:format("~p (~ts)", [P, names(Ms)]) || {P, Ms} <- OldCode])]),
-        Plans = plan(Dir, From, To, Mods, Servers, OldEbin, NewEbin),
+        Plan = planner(Dir, From, To, Mods, OldEbin, NewEbin),
+        Plans = Plan(Servers),
         say("~s ~s -> ~s~n", [Name, Current, New]),
         show(Added, Changed, Removed, Plans),
         Restarts = [{P, Why} || {P, _, {restart, Why}} <- Plans],
         if
             Check -> 0;
-            Restarts =/= [], not AllowRestart ->
-                fail("~b server(s) would start again from the initial state and lose their state; "
-                     "nothing was changed (`--allow-restart` updates anyway)", [length(Restarts)]);
+            Restarts =/= [], not AllowRestart -> lose_state(length(Restarts));
             true ->
                 install(Node, Root, Work, Name, App, Current, New, NewEbin, Added, Changed, Removed),
-                Spec0 = #{mods => Mods, from => From, to => To, release => New, restart => Restarts},
+                Spec0 = #{mods => Mods, from => From, to => To, release => New, wait => infinity,
+                          planner => spawn_link(fun() -> answer(Plan) end), allow_restart => AllowRestart},
                 %% Tests only: an install that fails, after the states went down.
                 Spec = case os:getenv("POTION_TEST_INSTALL_FAILS") of
                            "1" -> Spec0#{install => fail};
@@ -93,6 +95,12 @@ run(Root, Name, _Vsn, Args) ->
                         [say("~ts", [S]) || S <- Said],
                         say("~s is now ~s~n", [Name, New]),
                         0;
+                    {untouched, {restart, Lost}, _} ->
+                        %% Their states changed since they were first read.
+                        show([], [], [], [{none, M, {restart, W}} || {M, W} <- Lost]),
+                        lose_state(length(Lost));
+                    {untouched, Why, _} ->
+                        fail("the update did not start: ~tp; nothing was changed", [Why]);
                     {error, Why, Said} ->
                         [say("~ts", [S]) || S <- Said],
                         fail("the update did not finish: ~tp", [Why]);
@@ -111,6 +119,17 @@ options(["--allow-restart" | Rest], P, C, _) -> options(Rest, P, C, true);
 options(["-" ++ _ = O | _], _, _, _) -> fail("unknown option `~ts`", [O]);
 options([F | Rest], undefined, C, A) -> options(Rest, F, C, A);
 options([F | _], _, _, _) -> fail("one package at a time (`~ts`)", [F]).
+
+lose_state(N) ->
+    fail("~b server(s) would start again from the initial state and lose their state; "
+         "nothing was changed (`--allow-restart` updates anyway)", [N]).
+
+%% The running system asks for the plan of the suspended servers' states.
+answer(Plan) ->
+    receive
+        {plan, From, Ref, States} -> From ! {Ref, [{P, Why} || {P, _, {restart, Why}} <- Plan(States)]}
+    end,
+    answer(Plan).
 
 fail(Format, Args) -> throw({potion, Format, Args}).
 
@@ -223,10 +242,11 @@ agent(Node, NewEbin, F, Args) ->
         R -> R
     end.
 
-%% Each server: {Pid, Module, ok | {restart, Why}}. The older version's
+%% A function from servers with their states to a plan of each:
+%% {Pid, Module, ok | {restart, Why}}. The older version's
 %% code says what its states are, the newer one converts (going down:
 %% back), on copies of the states.
-plan(Dir, From, To, Mods, Servers, OldEbin, NewEbin) ->
+planner(Dir, From, To, Mods, OldEbin, NewEbin) ->
     {OlderEbin, NewerEbin} = case Dir of up -> {OldEbin, NewEbin}; down -> {NewEbin, OldEbin} end,
     %% What the blocks call, from the newer version: the project's other
     %% modules, the Hex packages.
@@ -235,7 +255,7 @@ plan(Dir, From, To, Mods, Servers, OldEbin, NewEbin) ->
     load(Mods, OlderEbin),
     Older = maps:from_list([{M, M:'$potion_state'()} || M <- Mods, erlang:function_exported(M, '$potion_state', 0)]),
     load(Mods, NewerEbin),
-    [{P, M, plan_one(Dir, From, To, M, Older, State)} || {P, M, State} <- Servers].
+    fun(Servers) -> [{P, M, plan_one(Dir, From, To, M, Older, State)} || {P, M, State} <- Servers] end.
 
 load(Mods, Ebin) ->
     [begin

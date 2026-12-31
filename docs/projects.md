@@ -119,8 +119,8 @@ into it, without stopping it:
   cannot be converted (a field's type changed with no `upgrade`, a new field
   without a default, a function value in the state) is restarted by its
   supervisor from its initial state; one with no supervisor
-  (`Cache.start()`) is stopped. Each update says what happened to which
-  servers.
+  (`Cache.start()`) is stopped. So is a server that stays busy for 10
+  seconds. Each update says what happened to which servers.
 - A changed supervisor starts its new children and stops the removed ones;
   the others are untouched.
 - `spawn`ed processes go on running the code they were started with, and
@@ -414,8 +414,13 @@ bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its 
   past a block without a `downgrade`) stops the update, unless
   `--allow-restart`: then its supervisor starts it again (one started with
   `Cache.start()` is stopped). `--check` only shows this plan.
-- In the real step, the servers are suspended, OTP's release_handler loads
-  the new code, each state is converted and the servers resume. A
+- A busy server (one in a long `call` or `cast`) is waited for, by `--check`
+  too: `update` says which, and the system goes on as before until it has
+  answered. Ctrl-C stops waiting, and nothing was changed.
+- In the real step, the servers are suspended (or none, while one of them is
+  busy again), their states are checked once more now that they cannot
+  change, OTP's release_handler loads the new code, each state is converted
+  and the servers resume. A
   conversion that fails there anyway starts only that server again, and is
   logged. A changed supervisor starts its new children and stops the
   removed ones. The new version is made permanent last: `bin/<name> start`

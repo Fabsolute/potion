@@ -454,12 +454,16 @@ case "${{1:-}}" in
     update)
         shift
         sasl="$(ls -d "$root"/lib/sasl-*/ebin | head -n 1)"
+        # What an update stopped with Ctrl-C (`+Bd`) left behind.
+        for work in "$var"/update-*; do
+            kill -0 "${{work##*-}}" 2> /dev/null || rm -rf "$work"
+        done
         # A node started with --name: by that name, with ~/.erlang.cookie.
         if [ -f "$var/node" ]; then
             read -r POTION_NODE < "$var/node"
             export POTION_NODE
             update_ip="${{POTION_NODE#*@}}"
-            exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
+            exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +Bd +pc unicode -kernel standard_io_encoding unicode \
                 -pa "$root/releases/$vsn/potion" -pa "$sasl" \
                 -kernel inet_dist_use_interface "{{$(echo "$update_ip" | tr . ,)}}" \
                 -eval "potion_update:main()" -extra "$root" "$name" "$vsn" "$@"
@@ -470,7 +474,7 @@ case "${{1:-}}" in
         fi
         HOME="$var"
         export HOME
-        exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
+        exec "$BINDIR/erlexec" -boot "$root/releases/$vsn/start_clean" -noshell +Bd +pc unicode -kernel standard_io_encoding unicode \
             -pa "$root/releases/$vsn/potion" -pa "$sasl" \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
             -eval "potion_update:main()" -extra "$root" "$name" "$vsn" "$@"

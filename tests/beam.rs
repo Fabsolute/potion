@@ -12385,6 +12385,7 @@ fn start_watch_loads_changes() {
     let app = "server Counter(n: int = 0) {\n\
                    export call get(c: Counter): int { return c.n; }\n\
                    export cast add(c: Counter, k: int): Counter { return {...c, n: c.n + k}; }\n\
+                   export cast busy(c: Counter): Counter { sleep(600000); return c; }\n\
                }\n\
                supervisor App { Counter(); }\n\
                module Ping {\n\
@@ -12466,6 +12467,14 @@ fn start_watch_loads_changes() {
     std::fs::write(d.join("src/limits.potion"), "module Limits { export const MAX = 6; }\n").unwrap();
     wait_for("updated:", 5);
     assert_eq!(probe(probe_max), "{6,12}");
+
+    // A server that stays busy is restarted, not left suspended.
+    assert_eq!(probe("rpc:call(N, 'Potion.Counter', busy, ['Potion.App.Counter'])"), "ok");
+    std::fs::write(d.join("src/app.potion"), app5.replace("return c.n * 100;", "return c.n * 100 + 7;")).unwrap();
+    wait_for("updated:", 6);
+    assert!(read().contains("waiting for busy servers: Counter (1 server(s))"), "{}", read());
+    assert!(read().contains("restarted 1 server(s) from the initial state (it stayed busy"), "{}", read());
+    assert_eq!(probe("[rpc:call(N, 'Potion.Counter', get, [S]) || S <- ['Potion.App.Counter', 'Potion.App.Second']]"), "[7,7]");
 
     // Stopping `potion` stops the system.
     child.kill().unwrap();
@@ -17350,6 +17359,7 @@ fn release_update() {
                  export function value(): int {{ return App.Counter.value(); }}\n\
                  export function version(): string {{ return \"{tag}\"; }}\n\
                  export function setting(): Option<string> {{ return Env.get(\"UPD_SETTING\"); }}\n\
+                 export function busy(jobs: int): int {{ App.Counter.work(jobs); return 1; }}\n\
                  export function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
              }}\n\
              interface Mailer for M {{ function send(m: M): string; }}\n\
@@ -17368,6 +17378,7 @@ fn release_update() {
                server Cache(n: int = 7) { export call n(c: Cache): int { return c.n; } }\n\
                server Counter(count: int = 0) {\n\
                    export call tag(c: Counter): string { return \"v1\"; }\n\
+                   export cast work(c: Counter, jobs: int): Counter { sleep(4500); if (jobs > 1) { App.Counter.work(jobs - 1); } return c; }\n\
                    export cast add(c: Counter, k: int): Counter { return {...c, count: c.count + k}; }\n\
                    export call value(c: Counter): int { return c.count; }\n\
                }\n\
@@ -17398,6 +17409,7 @@ fn release_update() {
                        downgrade count(total: int): int { return total / 10; }\n\
                    }\n\
                    export call tag(c: Counter): string { return \"v2\"; }\n\
+                   export cast work(c: Counter, jobs: int): Counter { sleep(4500); if (jobs > 1) { App.Counter.work(jobs - 1); } return c; }\n\
                    export cast add(c: Counter, k: int): Counter { return {...c, total: c.total + k}; }\n\
                    export call value(c: Counter): int { return c.total; }\n\
                }\n\
@@ -17535,12 +17547,19 @@ fn release_update() {
     assert!(out.contains("Cache: 1 server(s) would start again from the initial state (field `n`: its type changed from `int` to `string`"), "{out}");
     assert!(out.contains("Meter: 1 server(s) would start again from the initial state (its conversion failed when tried on a copy"), "{out}");
     assert_eq!(tree(), before);
+    // A busy server is waited for, and shown as an idle one.
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', busy, [1])"), "1");
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--check"]);
+    assert!(ok && out.contains("waiting for busy servers: Counter (1 server(s))") && out.contains("Counter: state kept (1 server(s))"), "{out}");
+    assert_eq!(tree(), before);
     // A server that would lose its state stops the update.
     let (ok, out) = update(&[v2.to_str().unwrap()]);
     assert!(!ok && out.contains("would start again from the initial state and lose their state; nothing was changed"), "{out}");
     assert_eq!(tree(), before);
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
-    // With --allow-restart: the states are converted, Cache stops.
+    // With --allow-restart: the states are converted, Cache stops. Counter
+    // is busy again each time it answered, also when it should be suspended.
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', busy, [3])"), "1");
     let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
     assert!(ok, "{out}");
     assert!(out.contains(&format!("{name} is now 0.2.0")) && out.contains("Cache") && out.contains("stopped"), "{out}");
