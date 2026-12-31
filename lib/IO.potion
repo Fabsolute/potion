@@ -104,8 +104,10 @@ module "Potion.show@" {
             name: atom -> atom_text(Atom.to_string(name)),
             n: int -> "${n}",
             x: float -> "${x}",
-            s: string -> string_text(s),
-            data: bytes -> "bytes[${all([b in erlang.binary_to_list(data) -> b])}]",
+            data: bytes -> match (Bytes.to_string(data)) {
+                Ok(s) -> string_text(s),
+                #none -> "bytes[${all([b in erlang.binary_to_list(data) -> b])}]",
+            },
             items: list<unknown> -> "[${all(items)}]",
             {__struct__: name, ...entries} -> elixir_text(name, List.sort(maps.to_list(entries))),
             entries: map<unknown, unknown> -> "{${String.join([(k, v) in List.sort(maps.to_list(entries)) -> "${text(k)}: ${text(v)}"], ", ")}}",

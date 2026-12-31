@@ -185,14 +185,17 @@ module "Potion.log@" {
 
     // `green` as it is, `"green tea"` in quotes, a list or a map as JSON.
     function short(value: unknown): string -> match (value) {
-        text: string -> Regex.matches(text, r"^[^\s\"=]+$") ? text : encoded(text),
+        b: bytes -> {
+            const text = Bytes.to_string_lossy(b);
+            return Regex.matches(text, r"^[^\s\"=]+$") ? text : encoded(text);
+        },
         other -> encoded(other),
     };
 
     // `value` as JSON has it. What JSON has no form for (a struct, a tuple, a
     // pid) is Erlang's text of it.
     function plain(value: unknown): unknown -> match (value) {
-        text: string -> Bytes.to_string_lossy(String.to_bytes(text)),
+        text: bytes -> Bytes.to_string_lossy(text),
         n: int -> n,
         x: float -> x,
         flag: bool -> flag,
@@ -204,7 +207,7 @@ module "Potion.log@" {
     };
 
     function key(name: unknown): string -> match (name) {
-        text: string -> Bytes.to_string_lossy(String.to_bytes(text)),
+        text: bytes -> Bytes.to_string_lossy(text),
         other -> shown(other),
     };
 

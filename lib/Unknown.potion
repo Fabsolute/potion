@@ -3,8 +3,8 @@
 /// `match` takes one apart; `Unknown.to<T>(value)` checks that it is a `T`.
 module Unknown {
     /// `Ok(value)` if `value` is a `T`, checked whole when the program runs
-    /// (each element of a list, each field of a generic struct), else an
-    /// `Error` that names the type. Nothing is converted: `1` is not a
+    /// (a `string` for being valid UTF-8, each element of a list, each field
+    /// of a generic struct), else an `Error` that names the type. Nothing is converted: `1` is not a
     /// `float`. `T` is a concrete type, and not a function, a process, a
     /// `ref`, a `task` or a `stream`, which a value does not show; or the `T`
     /// of a function with `<T: json>`.

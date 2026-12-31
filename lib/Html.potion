@@ -11,6 +11,9 @@ extern module "Potion.iface@" as Renderables {
 extern module erlang {
     unchecked function is_record(value: unknown): bool;
     unchecked function iolist_to_binary(pieces: unknown): string;
+    // The same bytes. Only for a value of `html"..."`, which the compiler
+    // knows to be a `string`.
+    unchecked function iolist_to_binary as text_of(text: bytes): string;
     unchecked function binary_part(text: string, start: int, length: int): string;
 }
 extern module binary {
@@ -43,7 +46,7 @@ module Html {
             (#"$potion_html", texts: list<unknown>, values: list<unknown>) -> woven(texts, values),
             items: list<unknown> -> [item in items -> pieces(item)],
             #none -> "",
-            text: string -> text,
+            text: bytes -> text,
             _ -> raise "not a `Html`",
         };
     }
@@ -139,7 +142,7 @@ module "Potion.html@" {
     function written(value: unknown): string {
         return match (value) {
             #none -> "",
-            text: string -> text,
+            text: bytes -> erlang.text_of(text),
             n: int -> "${n}",
             x: float -> "${x}",
             a: atom -> "${a}",

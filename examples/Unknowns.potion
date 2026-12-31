@@ -19,7 +19,11 @@ module Unknowns {
         return match (message) {
             #stop -> "stop",
             n: int -> "the int ${n}",
-            text: string -> "the string ${text}",
+            // Text and other bytes look the same: only UTF-8 is a `string`.
+            b: bytes -> match (Bytes.to_string(b)) {
+                Ok(text) -> "the string ${text}",
+                #none -> "${Bytes.size(b)} bytes that are not text",
+            },
             Point(x, y) -> "a point at ${x}, ${y}",
             (#add, a, b) -> "an addition of two values",
             items: list<unknown> -> "a list of ${List.length(items)}",
@@ -47,7 +51,7 @@ module Unknowns {
     export function demo(): (list<string>, Result<list<int>, string>, Result<list<int>, string>, Result<Tagged<float>, string>) receives list<string> {
         const me = self();
         const collector = spawn collect(me, []);
-        const messages: list<unknown> = [7, "tea", Point(1, 2), (#add, 1, 2.5), [1, 2, 3], 4.5];
+        const messages: list<unknown> = [7, "tea", Point(1, 2), (#add, 1, 2.5), [1, 2, 3], 4.5, bytes[0xFF, 0xFE]];
         for (const m in messages) {
             send(collector, m);
         }

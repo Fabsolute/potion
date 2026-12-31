@@ -570,8 +570,9 @@ module Shapes {
 - A list or map literal is a recursive type only where one is expected:
   `let doc: Json = [...]`. A recursive type that is a list (or tuple, ...)
   is used as one: `for` goes over a `type Deep = list<Deep>;`.
-- What an `extern` function returns is checked all the way down (no check
-  with `unchecked`); a struct inside is checked only for being that struct.
+- What an `extern` function returns is checked all the way down, a `string`
+  for being valid UTF-8 (no check with `unchecked`); a struct inside is
+  checked only for being that struct.
 - Values on the BEAM are the same as without the name. Pure functions do not
   take recursive types yet.
 
@@ -670,7 +671,10 @@ module Inbox {
         return match (v) {
             0 -> "zero",
             n: int -> "the int ${n}",
-            s: string -> "the string ${s}",
+            b: bytes -> match (Bytes.to_string(b)) {
+                Ok(text) -> "the string ${text}",
+                #none -> "${Bytes.size(b)} bytes",
+            },
             Point(x, y) -> "a point",
             (#ok, inner) -> "ok and something",
             items: list<unknown> -> "a list of ${List.length(items)}",
@@ -700,13 +704,16 @@ module Inbox {
   a list's elements and a map's values too. A struct pattern gives its
   fields their types, for a struct that is not generic.
 - A typed pattern names a type that a guard checks whole when the program
-  runs: `int`, `float`, `bool`, `atom`, `string`, `bytes` (a `string`
-  pattern takes any binary), a struct that is not generic, `list<unknown>`,
-  `map<unknown, unknown>` and `pid<void>`, or a union of these. `xs:
+  runs: `int`, `float`, `bool`, `atom`, `bytes`, a struct that is not
+  generic, `list<unknown>`, `map<unknown, unknown>` and `pid<void>`, or a union of these. `xs:
   list<int>` is an error: the elements would not be checked.
+- `s: string` is an error too, and so is `"GET " + path`: a string is a
+  binary of valid UTF-8, and a guard sees only that it is a binary. Match
+  `b: bytes`, and `Bytes.to_string(b)` gives the text, or `#none`. A fixed
+  text (`"tea"`) is a pattern as on any value.
 - `Unknown.to<T>(value)` of the lib gives `Ok(value)` if the value is a
-  `T`, checked all the way down (each element of a list, the fields of a
-  generic struct, a recursive type), else an `Error` that names `T`.
+  `T`, checked all the way down (a `string` for being valid UTF-8, each
+  element of a list, the fields of a generic struct, a recursive type), else an `Error` that names `T`.
   Nothing is converted: `1` is not a `float`. `T` must be known where it
   is called (in a generic function, it may be a type parameter with the
   constraint `json`, by itself: `Unknown.to<T>(value)`), and cannot be a function, a `pid`, a server, a `ref`, a
@@ -738,6 +745,18 @@ module Wrong {
         return match (v) {
             xs: list<int> -> List.sum(xs),
             _ -> 0,
+        };
+    }
+}
+```
+
+```potion
+// error: a `match` on an `unknown` cannot tell a `string` from other `bytes`: match `b: bytes` and get the text with `Bytes.to_string(b)`, which is `#none` when it is not valid UTF-8
+module Wrong {
+    export function f(v: unknown): string {
+        return match (v) {
+            s: string -> s,
+            _ -> "",
         };
     }
 }

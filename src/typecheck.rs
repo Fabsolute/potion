@@ -9028,13 +9028,16 @@ impl FnCtx<'_> {
                 }
                 Ok(Some(vec![]))
             }
-            Pattern::Prefix(_, rest, _) => self.bind_pat(rest, &Type::String, scopes),
+            Pattern::Prefix(_, _, s) => Err(string_of_unknown(*s)),
             Pattern::Bytes(..) => self.bind_pat(pattern, &Type::Bytes, scopes),
             Pattern::Typed(inner, want, s) => {
+                if holds_string(want) {
+                    return Err(string_of_unknown(*s));
+                }
                 if let Some(bad) = unchecked_whole(want) {
                     return Err(CompileError::new(
                         format!(
-                            "a typed pattern on an `unknown` names a type that can be checked whole when the program runs, and `{want}` cannot ({bad}): match `int`, `float`, `bool`, `atom`, `string`, `bytes`, a struct, `list<unknown>`, `map<unknown, unknown>` or `pid<void>`, or check it with `Unknown.to<{want}>(value)`"
+                            "a typed pattern on an `unknown` names a type that can be checked whole when the program runs, and `{want}` cannot ({bad}): match `int`, `float`, `bool`, `atom`, `bytes`, a struct, `list<unknown>`, `map<unknown, unknown>` or `pid<void>`, or check it with `Unknown.to<{want}>(value)`"
                         ),
                         *s,
                     ));
@@ -14052,13 +14055,32 @@ fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
     }
 }
 
+/// Whether a typed pattern for `t` would take a value for a `string`.
+fn holds_string(t: &Type) -> bool {
+    match t {
+        Type::String => true,
+        Type::Union(ms) => ms.iter().any(holds_string),
+        _ => false,
+    }
+}
+
+/// The error of a pattern that takes an `unknown` for a `string`: a guard
+/// sees a binary, not whether it is valid UTF-8.
+fn string_of_unknown(span: Span) -> CompileError {
+    CompileError::new(
+        "a `match` on an `unknown` cannot tell a `string` from other `bytes`: match `b: bytes` and get the text with `Bytes.to_string(b)`, which is `#none` when it is not valid UTF-8",
+        span,
+    )
+}
+
 /// Why a value of type `t` cannot be told from an `unknown` by a guard,
 /// if it cannot: only numbers, `bool`, atoms, `string`, `bytes`, structs
 /// that are not generic, `list<unknown>`, `map<unknown, unknown>` and
 /// `pid<void>` (or unions of them) can.
 fn unchecked_whole(t: &Type) -> Option<String> {
     match t {
-        Type::Int | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) | Type::String | Type::Bytes => None,
+        Type::Int | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Bytes => None,
+        Type::String => Some("a guard cannot tell it from other `bytes`".into()),
         Type::Int64 => Some("a guard does not check its range: match `int`".into()),
         Type::Union(ms) => ms.iter().find_map(unchecked_whole),
         Type::List(e) if e.is_unknown() => None,

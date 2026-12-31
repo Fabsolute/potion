@@ -1,12 +1,14 @@
 extern module erlang {
     unchecked function iolist_to_binary(pieces: list<string>): string;
+    // The same bytes. Only for names and texts the compiler wrote.
+    unchecked function iolist_to_binary as text_of(text: bytes): string;
     // A database package's functions, called by the module the server is.
     unchecked function apply as call_query(server: atom, name: atom, args: list<unknown>): Result<SqlRows, SqlError>;
     unchecked function apply as call_transaction(server: atom, name: atom, args: list<unknown>): Result<unknown, unknown>;
     unchecked function apply as call_from_sql(struct_module: atom, name: atom, args: list<unknown>): Result<unknown, string>;
     unchecked function apply as new_struct(struct_module: atom, name: atom, fields: list<unknown>): unknown;
     unchecked function apply as call_start(supervisor: atom, name: atom, args: list<unknown>): unknown;
-    function md5(data: string): string;
+    function md5(data: string): bytes;
     unchecked function get(key: unknown): unknown;
     unchecked function put(key: unknown, value: unknown): unknown;
     unchecked function erase(key: unknown): unknown;
@@ -57,7 +59,7 @@ module Sql {
         return match (parts) {
             [] -> [],
             [(#param, _), ...rest] -> ["$${n}", ...pieces(rest, n + 1)],
-            [(text: string), ...rest] -> [text, ...pieces(rest, n)],
+            [(text: bytes), ...rest] -> [erlang.text_of(text), ...pieces(rest, n)],
             _ -> raise "not a query",
         };
     }
@@ -208,7 +210,8 @@ module "Potion.db@" {
     function find_fields(fields: list<unknown>, columns: list<string>): Result<list<unknown>, SqlError> {
         return match (fields) {
             [] -> Ok([]),
-            [(column: string, value, default), ...rest] -> {
+            [(name: bytes, value, default), ...rest] -> {
+                const column = erlang.text_of(name);
                 const here = match ((position(column, columns, 1), default)) {
                     (Ok(i), _) -> (#at, i),
                     (#none, (#default, v)) -> (#default, v),
@@ -242,8 +245,8 @@ module "Potion.db@" {
 
     function read_row(read: unknown, row: list<unknown>): Result<unknown, SqlError> {
         return match (read) {
-            (#one, value, column: string) -> match (row) {
-                [v] -> in_column(column, read_value(value, v)),
+            (#one, value, column: bytes) -> match (row) {
+                [v] -> in_column(erlang.text_of(column), read_value(value, v)),
                 _ -> Error((#read, "a row of one column is read here, and the query gave ${List.length(row)} values")),
             },
             (#fields, struct_module: atom, fields: list<unknown>) -> {
@@ -261,8 +264,8 @@ module "Potion.db@" {
                 const others = read_fields(rest, values)?;
                 return Ok([v, ...others]);
             },
-            [((#at, i: int), value, column: string), ...rest] -> {
-                const v = in_column(column, read_value(value, erlang.element(i, values)))?;
+            [((#at, i: int), value, column: bytes), ...rest] -> {
+                const v = in_column(erlang.text_of(column), read_value(value, erlang.element(i, values)))?;
                 const others = read_fields(rest, values)?;
                 return Ok([v, ...others]);
             },
@@ -288,12 +291,15 @@ module "Potion.db@" {
             (_, #none) -> Error("it is NULL, and its field is not an `Option`"),
             (#int, (n: int)) -> Ok(n),
             (#float, (x: float)) -> Ok(x),
-            (#string, (text: string)) -> Ok(text),
+            (#string, (b: bytes)) -> match (Bytes.to_string(b)) {
+                Ok(text) -> Ok(text),
+                #none -> Error("it is not text: its bytes are not valid UTF-8"),
+            },
             (#bytes, (b: bytes)) -> Ok(b),
             (#bool, (b: bool)) -> Ok(b),
             (#json, _) -> Ok(v),
             ((#record, struct_module), _) -> erlang.is_record(v) && records.get_module(v) == struct_module ? Ok(v) : Error("it is not a `${short(struct_module)}`"),
-            ((#atoms, labels: list<unknown>), (text: string)) -> label(labels, text),
+            ((#atoms, labels: list<unknown>), (text: bytes)) -> label(labels, text),
             ((#atoms, labels: list<unknown>), (a: atom)) -> label_atom(labels, a),
             ((#list, inner), (items: list<unknown>)) -> read_list(inner, items, []),
             ((#from_sql, struct_module: atom, raw), _) -> {
@@ -314,10 +320,10 @@ module "Potion.db@" {
         };
     }
 
-    function label(labels: list<unknown>, text: string): Result<unknown, string> {
+    function label(labels: list<unknown>, text: bytes): Result<unknown, string> {
         return match (labels) {
-            [] -> Error("`${text}` is not one of its field's atoms"),
-            [(t: string, a), ...rest] -> t == text ? Ok(a) : label(rest, text),
+            [] -> Error("`${Bytes.to_string_lossy(text)}` is not one of its field's atoms"),
+            [(t: bytes, a), ...rest] -> t == text ? Ok(a) : label(rest, text),
             _ -> raise "not a label",
         };
     }
@@ -352,7 +358,7 @@ module "Potion.db@" {
 }
 
 extern module binary {
-    function encode_hex(data: string, case_: #lowercase): string;
+    function encode_hex(data: bytes, case_: #lowercase): string;
 }
 extern module "Potion.monitor@" as Monitor {
     function text(why: unknown): string;
@@ -440,9 +446,9 @@ module "Potion.dbmigrate@" {
         }]);
         return match (result) {
             Ok(done) -> Ok(done == true),
-            Error((why: string)) -> Error(why),
+            Error((why: bytes)) -> Error(Bytes.to_string_lossy(why)),
             // A deferred constraint fails at the commit.
-            Error(((kind: atom), (constraint: string))) -> Error("${file_name}: ${failed((kind, constraint))} at the commit. Nothing of ${file_name} was applied"),
+            Error(((kind: atom), (constraint: bytes))) -> Error("${file_name}: ${failed((kind, Bytes.to_string_lossy(constraint)))} at the commit. Nothing of ${file_name} was applied"),
             Error(other) -> Error("${file_name}: ${Monitor.text(other)}"),
         };
     }
@@ -487,7 +493,7 @@ module "Potion.dbmigrate@" {
 
     function text(row: list<unknown>, n: int): string {
         return match (List.nth(row, n)) {
-            Ok((value: string)) -> value,
+            Ok((value: bytes)) -> Bytes.to_string_lossy(value),
             _ -> raise "potion_migrations holds a row that is not text",
         };
     }

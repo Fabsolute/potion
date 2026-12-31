@@ -7,6 +7,9 @@ extern module json {
 }
 extern module erlang {
     unchecked function iolist_to_binary(text: unknown): string;
+    // The same bytes. Only for what is known to be text: what `json.decode`
+    // gave, and names the compiler wrote.
+    unchecked function iolist_to_binary as text_of(text: bytes): string;
     unchecked function integer_to_binary(n: int): string;
     unchecked function binary_to_integer(text: unknown): int;
     unchecked function binary_to_list(text: string): unknown;
@@ -35,6 +38,7 @@ extern module lists {
     unchecked function keymember(key: unknown, n: int, items: list<unknown>): bool;
     unchecked function duplicate(n: int, item: unknown): list<unknown>;
     unchecked function append(items: list<unknown>, more: list<unknown>): list<unknown>;
+    unchecked function append as append_texts(items: list<unknown>, more: list<unknown>): list<string>;
 }
 extern module re {
     unchecked function run(text: unknown, pattern: string, options: list<unknown>): unknown;
@@ -230,11 +234,12 @@ module "Potion.json@" {
     function fits(v: unknown, d: unknown, env: map<unknown, unknown>): bool {
         return match ((v, d)) {
             (_, (#direct, modules: list<unknown>, inner)) -> erlang.is_record(v) && lists.member(records.get_module(v), modules) || inner != #none && fits(v, inner, env),
+            (b: bytes, #string) -> Bytes.to_string(b) != #none,
             (n: int, #int64) -> n >= -9_223_372_036_854_775_808 && n <= 9_223_372_036_854_775_807,
             (_, #json) -> fits_json(v),
             (items: list<unknown>, (#list, inner)) -> all(items, x -> fits(x, inner, env)),
             (entries: map<unknown, unknown>, (#map, inner)) -> all(maps.to_list(entries), pair -> match (pair) {
-                (k: string, x) -> fits(x, inner, env),
+                (k: bytes, x) -> Bytes.to_string(k) != #none && fits(x, inner, env),
                 _ -> false,
             }),
             ((#ok, x), (#option, inner)) -> fits(x, inner, env),
@@ -259,10 +264,11 @@ module "Potion.json@" {
     function fits_json(v: unknown): bool {
         return match (v) {
             #null -> true,
-            _: int | float | bool | string -> true,
+            _: int | float | bool -> true,
+            b: bytes -> Bytes.to_string(b) != #none,
             items: list<unknown> -> all(items, x -> fits_json(x)),
             entries: map<unknown, unknown> -> all(maps.to_list(entries), pair -> match (pair) {
-                (k: string, x) -> fits_json(x),
+                (k: bytes, x) -> Bytes.to_string(k) != #none && fits_json(x),
                 _ -> false,
             }),
             _ -> false,
@@ -323,7 +329,8 @@ module "Potion.json@" {
             // (A form does not say which struct it is for.)
             [(_, (#tag, _), _, _), ...rest] -> struct_from_texts(rest, texts, struct_module, acc, errors),
             [] -> errors == {} ? (#ok, erlang.apply(struct_module, #"$potion_new", lists.reverse(acc))) : (#error, errors),
-            [((key: string), _, d, default), ...rest] -> {
+            [((name: bytes), _, d, default), ...rest] -> {
+                const key = erlang.text_of(name);
                 if (!takes_text(d)) {
                     raise "Json.decode_texts cannot read the field `${key}`: its type is not one that a text gives";
                 }
@@ -509,7 +516,7 @@ module "Potion.json@" {
 
     function segment(key: unknown, dot: bool): unknown {
         return match (key) {
-            k: string -> key_text(k, dot),
+            k: bytes -> key_text(erlang.text_of(k), dot),
             i: int -> ["[", erlang.integer_to_binary(i), "]"],
             _ -> erlang.error(#function_clause),
         };
@@ -528,7 +535,7 @@ module "Potion.json@" {
             b: bool -> "bool",
             n: int -> "int",
             f: float -> "float",
-            s: string -> "string",
+            b: bytes -> "string",
             items: list<unknown> -> "array",
             entries: map<unknown, unknown> -> "object",
             _ -> erlang.error(#function_clause),
@@ -587,24 +594,24 @@ module "Potion.json@" {
             (x: float, #float) -> (#ok, x),
             (n: int, #float) -> (#ok, erlang.float(n)),
             (b: bool, #bool) -> (#ok, b),
-            (s: string, #string) -> (#ok, s),
+            (b: bytes, #string) -> (#ok, b),
             (#null, #null) -> (#ok, #null),
             (_, #json) -> (#ok, v),
-            (s: string, #date) -> match (parse_date(s)) {
-                #error -> (#error, path, expected(#date, {}), ["\"", s, "\""]),
+            (b: bytes, #date) -> match (parse_date(erlang.text_of(b))) {
+                #error -> (#error, path, expected(#date, {}), ["\"", erlang.text_of(b), "\""]),
                 date -> date,
             },
-            (s: string, #datetime) -> match (parse_datetime(s)) {
+            (b: bytes, #datetime) -> match (parse_datetime(erlang.text_of(b))) {
                 (#ok, ms) -> (#ok, erlang.apply(#"Potion.DateTime", #"$potion_new", [ms])),
-                _ -> (#error, path, expected(#datetime, {}), ["\"", s, "\""]),
+                _ -> (#error, path, expected(#datetime, {}), ["\"", erlang.text_of(b), "\""]),
             },
             (items: list<unknown>, (#list, inner)) -> read_list(items, inner, env, path, 0, []),
             (entries: map<unknown, unknown>, (#map, inner)) -> read_map(maps.to_list(entries), inner, env, path, {}),
             (#null, (#option, _)) -> (#ok, #none),
             (_, (#option, inner)) -> read_option(v, inner, env, path),
-            (s: string, (#atoms, pairs: list<unknown>)) -> match (lists.keyfind(s, 1, pairs)) {
+            (b: bytes, (#atoms, pairs: list<unknown>)) -> match (lists.keyfind(b, 1, pairs)) {
                 (_, name) -> (#ok, name),
-                _ -> (#error, path, expected(d, {}), ["\"", s, "\""]),
+                _ -> (#error, path, expected(d, {}), ["\"", erlang.text_of(b), "\""]),
             },
             (object: map<unknown, unknown>, (#struct, struct_module, fields: list<unknown>)) -> read_fields(fields, object, env, path, struct_module, []),
             (object: map<unknown, unknown>, (#tagged, key, members: list<unknown>)) -> read_tagged(object, key, members, env, path),
@@ -648,9 +655,9 @@ module "Potion.json@" {
     function read_tagged(object: map<unknown, unknown>, key: unknown, members: list<unknown>, env: map<unknown, unknown>, path: list<unknown>): unknown {
         const wrong = (found: unknown) -> (#error, [key, ...path], lists.join(" or ", texts(members)), found);
         return match (maps.find(key, object)) {
-            (#ok, (tag: string)) -> match (lists.keyfind(tag, 1, members)) {
+            (#ok, (tag: bytes)) -> match (lists.keyfind(tag, 1, members)) {
                 (_, d) -> read(object, d, env, path),
-                _ -> wrong(["\"", tag, "\""]),
+                _ -> wrong(["\"", erlang.text_of(tag), "\""]),
             },
             (#ok, v) -> wrong(found(v)),
             _ -> wrong("nothing (the field is missing)"),
@@ -791,7 +798,7 @@ module "Potion.json@" {
             b: bool -> #bool,
             n: int -> #integer,
             f: float -> #float,
-            s: string -> #string,
+            b: bytes -> #string,
             items: list<unknown> -> #array,
             entries: map<unknown, unknown> -> #object,
             _ -> raise "not a JSON value",
@@ -848,14 +855,14 @@ module "Potion.json@" {
     function parse_datetime(text: string): unknown {
         const pattern = "^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(?:([Zz])|([+-])(\\d{2})(?::?(\\d{2}))?)$";
         return match (re.run(text, pattern, [(#capture, #all_but_first, #binary)])) {
-            (#match, found_parts: list<unknown>) -> at(lists.append(found_parts, lists.duplicate(11 - List.length(found_parts), ""))),
+            (#match, found_parts: list<unknown>) -> at(lists.append_texts(found_parts, lists.duplicate(11 - List.length(found_parts), ""))),
             _ -> #error,
         };
     }
 
-    function at(parts: list<unknown>): unknown {
+    function at(parts: list<string>): unknown {
         return match (parts) {
-            [(y: string), (mo: string), (d: string), (h: string), (mi: string), (sec: string), (fraction: string), (z: string), (sign: string), (oh: string), (om: string)] -> {
+            [y, mo, d, h, mi, sec, fraction, z, sign, oh, om] -> {
                 const year = erlang.binary_to_integer(y);
                 const month = erlang.binary_to_integer(mo);
                 const day = erlang.binary_to_integer(d);
@@ -951,7 +958,7 @@ module "Potion.json@" {
             (n: int, #int64) -> true,
             (f: float, #float) -> true,
             (b: bool, #bool) -> true,
-            (s: string, #string) -> true,
+            (b: bytes, #string) -> true,
             (#null, #null) -> true,
             (_, #json) -> true,
             (_, #date) -> erlang.is_record_of(v, #"Potion.Date", #Date),

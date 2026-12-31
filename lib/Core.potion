@@ -440,6 +440,7 @@ extern module binary {
 }
 extern module unicode {
     unchecked function characters_to_binary(text: unknown): string;
+    unchecked function characters_to_binary as text_in(b: bytes): string | (#error, string, bytes) | (#incomplete, string, bytes);
 }
 extern module io_lib {
     unchecked function format(text: string, args: list<unknown>): unknown;
@@ -1417,7 +1418,10 @@ module "Potion.monitor@" {
     // it too.
     export function text(why: unknown): string {
         return match (why) {
-            s: string -> s,
+            b: bytes -> match (unicode.text_in(b)) {
+                (_, _, _) -> format(why),
+                s: string -> s,
+            },
             {__exception__: true} -> exception_text(why),
             (inner, (#gen_server, #call, _)) -> text(inner),
             // An error with its stack trace (a server's crash): the error
@@ -1429,7 +1433,7 @@ module "Potion.monitor@" {
 
     function exception_text(exception: unknown): string {
         return match (Erl.attempt(() -> erlang.apply(#"Elixir.Exception", #message, [exception]))) {
-            Ok((message: string)) -> message,
+            Ok((message: bytes)) -> text(message),
             _ -> format(exception),
         };
     }
@@ -1828,10 +1832,13 @@ module "Potion.migrate@" {
     // A version as a term that compares as Semantic Versioning does.
     export function key(v: unknown): unknown {
         return match (v) {
-            text: string -> match (binary.split(text, "-")) {
-                [core] -> numbered(core, 1, [], text),
-                [core, pre] -> numbered(core, 0, [i in binary.split_all(pre, ".", [#global]) -> id(i)], text),
-                other -> erlang.error((#case_clause, other)),
+            b: bytes -> {
+                const text = unicode.characters_to_binary(b);
+                return match (binary.split(text, "-")) {
+                    [core] -> numbered(core, 1, [], text),
+                    [core, pre] -> numbered(core, 0, [i in binary.split_all(pre, ".", [#global]) -> id(i)], text),
+                    other -> erlang.error((#case_clause, other)),
+                };
             },
             _ -> erlang.error(#function_clause),
         };

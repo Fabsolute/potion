@@ -955,7 +955,10 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Float => bif("is_float"),
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
-        Type::String | Type::Bytes => bif("is_binary"),
+        // A string is a binary of valid UTF-8, which no guard can tell:
+        // this test runs outside of guards (as `Bytes.to_string` checks it).
+        Type::String => op2(l, "andalso", bif("is_binary"), remote(l, "erlang", "is_binary", &[remote(l, "unicode", "characters_to_binary", &[var_v.clone()])])),
+        Type::Bytes => bif("is_binary"),
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),

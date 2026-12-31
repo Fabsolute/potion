@@ -45,6 +45,7 @@ module Interop {
 - Return values are checked at run time. If an extern function returns a
   value of the wrong type, the call raises
   `{bad_return_type, {Module, Function, Arity}, <<"expected type">>, Value}`.
+  A `string` is checked for being valid UTF-8 (other binaries are `bytes`).
   For lists and maps every element is checked (for maps every key and
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by

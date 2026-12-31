@@ -4345,10 +4345,10 @@ module Store {
     // Whether the transaction applied a file named `..._late.sql`.
     export function late(): bool {
         for (const p in pending()) {
-            const [(name: string), ..._] = p else {
+            const [(name: bytes), ..._] = p else {
                 continue;
             };
-            if (String.contains(name, "late")) {
+            if (String.contains(Bytes.to_string_lossy(name), "late")) {
                 return true;
             }
         }
@@ -4357,10 +4357,10 @@ module Store {
 
     export function commit() {
         for (const p in List.reverse(pending())) {
-            const [(name: string), (sum: string)] = p else {
+            const [(name: bytes), (sum: bytes)] = p else {
                 raise "not a row";
             };
-            File.append("${dir()}/applied", "${name} ${sum}\n");
+            File.append("${dir()}/applied", "${Bytes.to_string_lossy(name)} ${Bytes.to_string_lossy(sum)}\n");
         }
     }
 
@@ -11754,15 +11754,15 @@ fn recursive_types() {
         module N { export function n(): Nest<int> { return Nest(1, next: Nest((2, 3))); } }\n";
     // What an extern function returns is checked all the way down.
     let ext = r#"extern module erlang {
-        function binary_to_term(b: string): Z.Tree;
-        function term_to_binary(t: Z.Tree): string;
+        function binary_to_term(b: bytes): Z.Tree;
+        function term_to_binary(t: Z.Tree): bytes;
     }
     module Z {
         export type Tree = (#node, Tree, int, Tree) | #leaf;
         export function sum(t: Tree): int {
             return match (t) { #leaf -> 0, (#node, l, v, r) -> sum(l) + v + sum(r) };
         }
-        export function read(b: string): int { return sum(erlang.binary_to_term(b)); }
+        export function read(b: bytes): int { return sum(erlang.binary_to_term(b)); }
         export function round(): int { return read(erlang.term_to_binary((#node, #leaf, 4, (#node, #leaf, 5, #leaf)))); }
     }"#;
     let dir = out_dir("recursive_types");
@@ -19069,11 +19069,11 @@ module K {
         return match (v) {
             1 | 2 -> #small,
             3..9 -> #digit,
-            "GET " + path -> #get,
+            "GET /" -> #get,
             f: float -> #float,
             b: bool -> #bool,
             a: atom -> #atom,
-            s: string -> #string,
+            b: bytes -> Bytes.to_string(b) != #none ? #string : #bytes,
             Pair(a, _) -> #pair,
             [] -> #empty,
             [x, ...rest] -> #list,
@@ -19109,6 +19109,14 @@ module K {
     export function to_tree(v: unknown): Result<Tree, string> -> Unknown.to<Tree>(v);
     export function to_map(v: unknown): Result<map<string, Option<int>>, string> -> Unknown.to<map<string, Option<int>>>(v);
     export function to_json(v: unknown): Result<Json, string> -> Unknown.to<Json>(v);
+    export function to_string(v: unknown): Result<string, string> -> Unknown.to<string>(v);
+    export function to_bytes(v: unknown): Result<bytes, string> -> Unknown.to<bytes>(v);
+    export function to_strings(v: unknown): Result<list<string>, string> -> Unknown.to<list<string>>(v);
+    export function to_text_or_int(v: unknown): Result<int | string, string> -> Unknown.to<int | string>(v);
+    function read<T: json>(v: unknown): Result<T, string> -> Unknown.to<T>(v);
+    export function read_string(v: unknown): Result<string, string> -> read<string>(v);
+    export function read_map(v: unknown): Result<map<string, string>, string> -> read<map<string, string>>(v);
+    export function read_json(v: unknown): Result<Json, string> -> read<Json>(v);
     export function to_any(v: unknown): Result<unknown, string> -> Unknown.to<unknown>(v);
     export function generic<T>(x: T): unknown -> x;
     export function box(n: int): Box<int> -> Box(n);
@@ -19120,11 +19128,11 @@ module K {
     assert_erlang(
         &dir,
         &[
-            "'Potion.Unknowns':demo() =:= {[<<\"the int 7\">>, <<\"the string tea\">>, <<\"a point at 1, 2\">>, <<\"an addition of two values\">>, <<\"a list of 3\">>, <<\"something else\">>], {ok, [1, 2, 3]}, {error, <<\"the value is not of type `list<int>`\">>}, {ok, #'Potion.Tagged':'Tagged'{tag = <<\"price\">>, value = 2.5}}}",
+            "'Potion.Unknowns':demo() =:= {[<<\"the int 7\">>, <<\"the string tea\">>, <<\"a point at 1, 2\">>, <<\"an addition of two values\">>, <<\"a list of 3\">>, <<\"something else\">>, <<\"2 bytes that are not text\">>], {ok, [1, 2, 3]}, {error, <<\"the value is not of type `list<int>`\">>}, {ok, #'Potion.Tagged':'Tagged'{tag = <<\"price\">>, value = 2.5}}}",
             "'Potion.K':wrap(1, [2], #{<<\"a\">> => 3}) =:= {1, [2], #{<<\"a\">> => 3}, {1, <<\"x\">>}}",
             "'Potion.K':same([1, {a}], [1, {a}]) andalso not 'Potion.K':same(1, 1.0)",
             "'Potion.K':pick(true, x) =:= 1 andalso 'Potion.K':pick(false, x) =:= x",
-            "[small, digit, get, float, bool, atom, string, pair, empty, list, map, pid, two, other] =:= [ 'Potion.K':kind(V) || V <- [2, 5, <<\"GET /\">>, 1.5, true, ok, <<\"tea\">>, 'Potion.K':pair(), [], [1], #{}, self(), {1, 2}, {1, 2, 3}]]",
+            "[small, digit, get, float, bool, atom, string, bytes, pair, empty, list, map, pid, two, other] =:= [ 'Potion.K':kind(V) || V <- [2, 5, <<\"GET /\">>, 1.5, true, ok, <<\"tea\">>, <<255>>, 'Potion.K':pair(), [], [1], #{}, self(), {1, 2}, {1, 2, 3}]]",
             "'Potion.K':parts({ok, 5}) =:= 5 andalso 'Potion.K':parts([a, b]) =:= a andalso 'Potion.K':parts(7) =:= none",
             "[1, 2, 0, 0] =:= [ 'Potion.K':size(V) || V <- [<<1>>, <<1, 2>>, <<>>, 1]]",
             "'Potion.K':to_int(5) =:= {ok, 5} andalso 'Potion.K':to_int(5.0) =:= {error, <<\"the value is not of type `int`\">>}",
@@ -19137,13 +19145,27 @@ module K {
             "'Potion.K':to_map(#{<<\"a\">> => {ok, 1}, <<\"b\">> => none}) =:= {ok, #{<<\"a\">> => {ok, 1}, <<\"b\">> => none}}",
             "element(1, 'Potion.K':to_map(#{<<\"a\">> => 1})) =:= error",
             "element(1, 'Potion.K':to_json(#{<<\"a\">> => [1, true, null]})) =:= ok",
+            // A string is valid UTF-8, wherever it is in the value.
+            "[ok, ok, ok, error, error, error] =:= [element(1, 'Potion.K':to_string(V)) || V <- [<<>>, <<\"tea\">>, <<\"çay ☕\"/utf8>>, <<255>>, <<\"tea\", 195>>, tea]]",
+            "'Potion.K':to_bytes(<<255>>) =:= {ok, <<255>>}",
+            "'Potion.K':to_strings([<<\"tea\">>]) =:= {ok, [<<\"tea\">>]} andalso element(1, 'Potion.K':to_strings([<<\"tea\">>, <<255>>])) =:= error",
+            "'Potion.K':to_text_or_int(1) =:= {ok, 1} andalso element(1, 'Potion.K':to_text_or_int(<<255>>)) =:= error",
+            "'Potion.K':read_string(<<\"tea\">>) =:= {ok, <<\"tea\">>} andalso element(1, 'Potion.K':read_string(<<255>>)) =:= error",
+            "[ok, error, error] =:= [element(1, 'Potion.K':read_map(V)) || V <- [#{<<\"a\">> => <<\"b\">>}, #{<<255>> => <<\"b\">>}, #{<<\"a\">> => <<255>>}]]",
+            "[ok, error, error] =:= [element(1, F([V])) || F <- [fun 'Potion.K':read_json/1], V <- [<<\"b\">>, <<255>>, #{<<255>> => 1}]]",
+            "[ok, error] =:= [element(1, 'Potion.K':to_json([V])) || V <- [<<\"b\">>, <<255>>]]",
             "'Potion.K':to_any(self()) =:= {ok, self()}",
         ],
     );
+    let no_text = "cannot tell a `string` from other `bytes`: match `b: bytes` and get the text with `Bytes.to_string(b)`";
     let lost = "a typed pattern on an `unknown` names a type that can be checked whole when the program runs";
     let cases: &[(&str, &str)] = &[
         ("module U { export function f(v: unknown): int -> match (v) { n: int -> n }; }", "this `match` does not cover every `unknown`: add a `_ -> ...` arm"),
         ("module U { export function f(v: unknown): int -> match (v) { xs: list<int> -> 1, _ -> 0 }; }", lost),
+        ("module U { export function f(v: unknown): string -> match (v) { s: string -> s, _ -> \"\" }; }", no_text),
+        ("module U { export function f(v: unknown): int -> match (v) { x: int | string -> 1, _ -> 0 }; }", no_text),
+        ("module U { export function f(v: unknown): string -> match (v) { (#ok, [(s: string), ..._]) -> s, _ -> \"\" }; }", no_text),
+        ("module U { export function f(v: unknown): string -> match (v) { \"GET \" + path -> path, _ -> \"\" }; }", no_text),
         ("module U { export function f(v: unknown): int -> match (v) { n: int64 -> 1, _ -> 0 }; }", "a guard does not check its range"),
         ("module U { export function f(v: unknown): int -> match (v) { t: (int, int) -> 1, _ -> 0 }; }", lost),
         ("module U { export function f(v: unknown): int -> match (v) { p: pid<int> -> 1, _ -> 0 }; }", "the messages a process takes cannot be checked"),
@@ -19175,6 +19197,43 @@ module K {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
+}
+
+/// A `string` that comes from outside is valid UTF-8, unless it comes
+/// through an `unchecked` function.
+#[test]
+fn strings_from_outside_are_utf8() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let source = r#"extern module binary {
+    function copy(b: bytes): string;
+    function copy as copy_bytes(b: bytes): bytes;
+    unchecked function copy as copy_fast(b: bytes): string;
+}
+extern module lists {
+    function duplicate(n: int, b: bytes): list<string>;
+}
+
+module Outside {
+    export function one(b: bytes): string -> binary.copy(b);
+    export function same(b: bytes): bytes -> binary.copy_bytes(b);
+    export function fast(b: bytes): string -> binary.copy_fast(b);
+    export function twice(b: bytes): list<string> -> lists.duplicate(2, b);
+}
+"#;
+    let dir = out_dir("strings_from_outside");
+    build_files(&[("Outside.potion", source)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Outside':one(<<\"çay\"/utf8>>) =:= <<\"çay\"/utf8>>",
+            "try 'Potion.Outside':one(<<255>>) of _ -> false catch error:{bad_return_type, {binary, copy, 1}, <<\"string\">>, <<255>>} -> true end",
+            "try 'Potion.Outside':twice(<<255>>) of _ -> false catch error:{bad_return_type, {lists, duplicate, 2}, <<\"list<string>\">>, _} -> true end",
+            "'Potion.Outside':same(<<255>>) =:= <<255>> andalso 'Potion.Outside':fast(<<255>>) =:= <<255>>",
+        ],
+    );
 }
 
 #[test]
