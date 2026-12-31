@@ -51,6 +51,7 @@ kinds! {
     TopicOrder "topic_order",
     PreferConst "prefer_const",
     GrowingList "growing_list",
+    UnreachableArm "unreachable_arm",
     TooComplex "too_complex",
     StrayDoc "stray_doc",
     Deprecated "deprecated",

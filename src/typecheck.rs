@@ -1205,9 +1205,11 @@ thread_local! {
     /// Json.decode;`): (file, name in the file, module, function), and
     /// whether each was used.
     static FN_USES: std::cell::RefCell<Vec<(u32, String, String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The calls of `@deprecated` functions in the module being checked.
+    /// The calls whose result may stay unused, in the module being checked.
     static QUIET_CALLS: std::cell::RefCell<Vec<Span>> = const { std::cell::RefCell::new(Vec::new()) };
-    static DEPRECATED_CALLS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Warnings found while checking the module's expressions: calls of
+    /// `@deprecated` functions, arms that can never run.
+    static FOUND: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The function `name`, written in file `file`, stands for through a `use`
@@ -1931,7 +1933,7 @@ fn private_struct_leaks(module: &Module) -> Result<()> {
 }
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
-    DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
+    FOUND.with(|d| d.borrow_mut().clear());
     QUIET_CALLS.with(|q| q.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
@@ -2373,7 +2375,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
         BOUNDS.with(|b| b.borrow_mut().clear());
     }
-    lints.extend(DEPRECATED_CALLS.with(|d| std::mem::take(&mut *d.borrow_mut())));
+    lints.extend(FOUND.with(|d| std::mem::take(&mut *d.borrow_mut())));
     module.lints = lints;
     module.quiet = QUIET_CALLS.with(|q| std::mem::take(&mut *q.borrow_mut()));
     Ok(())
@@ -4540,12 +4542,12 @@ fn quietly<R>(f: impl FnOnce() -> R) -> R {
     let bindings = BINDINGS.with(|b| b.take());
     let picks = PICKS.with(|p| p.take());
     let narrowed = NARROWED.with(|n| n.take());
-    let deprecated = DEPRECATED_CALLS.with(|d| d.borrow().clone());
+    let deprecated = FOUND.with(|d| d.borrow().clone());
     let r = f();
     BINDINGS.with(|b| b.replace(bindings));
     PICKS.with(|p| p.replace(picks));
     NARROWED.with(|n| n.replace(narrowed));
-    DEPRECATED_CALLS.with(|d| d.replace(deprecated));
+    FOUND.with(|d| d.replace(deprecated));
     r
 }
 
@@ -10105,6 +10107,19 @@ impl FnCtx<'_> {
                 };
                 return Err(CompileError::new(message, arm.span));
             }
+            if never_useful(&rows, &p, &vt) {
+                let message = match clauses {
+                    Some(_) => format!("this clause of `{}` can never run: the clauses before it match every value it matches (put it above them, or leave it out)", self.name),
+                    None => "this arm can never run: the arms before it match every value it matches (put it above them, or leave it out)".to_string(),
+                };
+                FOUND.with(|f| {
+                    let mut f = f.borrow_mut();
+                    // (A lambda's body may be checked more than once.)
+                    if !f.iter().any(|w| w.span == arm.span && w.kind == Lint::UnreachableArm) {
+                        f.push(Warning::new(Lint::UnreachableArm, message, arm.span));
+                    }
+                });
+            }
             if arm.guard.is_none() {
                 rows.push(vec![p]);
             }
@@ -10291,9 +10306,9 @@ impl FnCtx<'_> {
         }
         if let Some(text) = &sig.deprecated {
             let message = if text.is_empty() { format!("`{name}` is deprecated") } else { format!("`{name}` is deprecated: {text}") };
-            DEPRECATED_CALLS.with(|d| {
+            FOUND.with(|d| {
                 let mut d = d.borrow_mut();
-                if !d.iter().any(|w| w.span == span) {
+                if !d.iter().any(|w| w.span == span && w.kind == Lint::Deprecated) {
                     d.push(Warning::new(Lint::Deprecated, message, span));
                 }
             });
@@ -13033,12 +13048,132 @@ enum P {
     Nil,
     Cons(Box<P>, Box<P>),
     /// A map, range or string prefix pattern: matches some values of the kind
-    /// (by `tag`: 0 number, 3 string, 6 map), never all of them.
-    Some(u8),
+    /// (by `tag`: 0 number, 3 string, 6 map, 9 any, 12 bytes), never all of
+    /// them. Which ones only matters to [`never_useful`].
+    Some(u8, Part),
     /// `p1 | p2`.
     Or(Vec<P>),
     /// `User(...)`: the struct's full name and a pattern for each field.
     Struct(String, Vec<P>),
+}
+
+/// The values a [`P::Some`] matches, as far as they are compared.
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    /// Not known: covers nothing, and only `_` covers it.
+    Other,
+    /// `1..9`, both ends included.
+    Range(Num, Num),
+    /// `"user:" + id`
+    Prefix(String),
+    /// `{tea: 1, [key]: _}`: the keys, each different, and their patterns.
+    Map(Vec<(String, P)>),
+    /// `bytes[...]`: each segment.
+    Bytes(Vec<BytesPart>),
+    /// `==id`: the variable's name.
+    Equal(String),
+}
+
+/// A number written in a pattern.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+impl Num {
+    /// Of the text after `i:` or `f:` in a [`lit_key`].
+    fn read(text: &str) -> Option<Num> {
+        text.parse().map(Num::Int).ok().or_else(|| text.parse().ok().filter(|n: &f64| n.is_finite()).map(Num::Float))
+    }
+
+    /// As a float, unless that would be another number.
+    fn float(self) -> Option<f64> {
+        match self {
+            Num::Int(n) => (n.unsigned_abs() <= 1 << 53).then_some(n as f64),
+            Num::Float(n) => Some(n),
+        }
+    }
+}
+
+/// A segment of a `bytes[...]` pattern: its kind and size, and the value it
+/// must have (`None`: any).
+#[derive(Debug, Clone, PartialEq)]
+enum BytesPart {
+    Rest,
+    One(String, Option<i128>),
+}
+
+/// The segments of a `bytes[...]` pattern, texts byte by byte; `None` if one
+/// cannot be compared.
+fn bytes_parts(segs: &[Segment<Pattern>]) -> Option<Vec<BytesPart>> {
+    let byte = |b: i128| BytesPart::One(format!("{:?}", SegKind::Int { signed: false, bits: 8, little: false }), Some(b));
+    let mut out = Vec::new();
+    // The names bound so far, for sizes: the same name may stand elsewhere in
+    // another pattern.
+    let mut names: Vec<(&str, usize)> = Vec::new();
+    for seg in segs {
+        let value = match (&seg.kind, &seg.value) {
+            (SegKind::Text, Pattern::Literal(Expr { kind: ExprKind::Str(text), .. })) => {
+                out.extend(text.bytes().map(|b| byte(b.into())));
+                continue;
+            }
+            (SegKind::Byte | SegKind::Int { .. }, Pattern::Literal(e)) => Some(lit_int(e)?),
+            (_, Pattern::Name(n, _)) => {
+                names.push((n, out.len()));
+                None
+            }
+            (_, Pattern::Skip) => None,
+            _ => return None,
+        };
+        out.push(match &seg.kind {
+            SegKind::Byte => byte(value?),
+            SegKind::Rest => BytesPart::Rest,
+            SegKind::Int { .. } | SegKind::Float { .. } => BytesPart::One(format!("{:?}", seg.kind), value),
+            SegKind::Bytes(Some(size)) => {
+                let size = match &size.kind {
+                    // (Not the name this segment binds itself.)
+                    ExprKind::Var(n) => match names.iter().rev().find(|(m, at)| m == n && *at < out.len()) {
+                        Some((_, at)) => format!("segment {at}"),
+                        None => format!("variable {n}"),
+                    },
+                    _ => lit_int(size)?.to_string(),
+                };
+                BytesPart::One(format!("bytes of {size}"), None)
+            }
+            SegKind::Bytes(None) | SegKind::Text | SegKind::Raw(_) => return None,
+        });
+    }
+    Some(out)
+}
+
+/// What a pattern that matches some values of a kind matches.
+fn part_of(p: &Pattern) -> Part {
+    let part = match p {
+        Pattern::Range(lo, hi, _) => {
+            let num = |e: &Expr| Num::read(lit_key(e).get(2..)?);
+            num(lo).zip(num(hi)).map(|(lo, hi)| Part::Range(lo, hi))
+        }
+        Pattern::Prefix(text, rest, _) => (to_p(rest) == P::Any).then(|| Part::Prefix(text.clone())),
+        Pattern::Map(entries, rest, _) => {
+            let mut keys: Vec<(String, P)> = Vec::new();
+            for (k, p) in entries {
+                let key = match &k.kind {
+                    ExprKind::Var(n) => format!("v:{n}"),
+                    _ => lit_key(k),
+                };
+                if key == "?" || keys.iter().any(|(k, _)| *k == key) {
+                    return Part::Other;
+                }
+                keys.push((key, to_p(p)));
+            }
+            rest.as_ref().is_none_or(|r| to_p(r) == P::Any).then_some(Part::Map(keys))
+        }
+        Pattern::Bytes(segs, _) => bytes_parts(segs).map(Part::Bytes),
+        Pattern::Equal(Expr { kind: ExprKind::Var(n), .. }) => Some(Part::Equal(n.clone())),
+        _ => None,
+    };
+    part.unwrap_or(Part::Other)
 }
 
 fn to_p(p: &Pattern) -> P {
@@ -13052,11 +13187,11 @@ fn to_p(p: &Pattern) -> P {
             let tail = rest.as_deref().map(to_p).unwrap_or(P::Nil);
             items.iter().rev().fold(tail, |t, h| P::Cons(Box::new(to_p(h)), Box::new(t)))
         }
-        Pattern::Map(..) => P::Some(6),
-        Pattern::Range(..) => P::Some(0),
-        Pattern::Prefix(..) => P::Some(3),
-        Pattern::Bytes(..) => P::Some(12),
-        Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
+        Pattern::Map(..) => P::Some(6, part_of(p)),
+        Pattern::Range(..) => P::Some(0, part_of(p)),
+        Pattern::Prefix(..) => P::Some(3, part_of(p)),
+        Pattern::Bytes(..) => P::Some(12, part_of(p)),
+        Pattern::Equal(_) | Pattern::After(_) => P::Some(9, part_of(p)),
         Pattern::Or(alts, _) => P::Or(alts.iter().map(to_p).collect()),
         Pattern::Struct(name, fields, _) => P::Struct(name.clone(), fields.iter().map(|(_, p)| to_p(p)).collect()),
     }
@@ -13073,6 +13208,8 @@ fn lit_key(e: &Expr) -> String {
             let k = lit_key(inner);
             format!("{}-{}", &k[..2], &k[2..])
         }
+        // `1` where a `float` is matched.
+        ExprKind::ToFloat(inner) => lit_key(inner).replacen("i:", "f:", 1),
         _ => "?".into(),
     }
 }
@@ -13102,11 +13239,11 @@ fn compatible(p: &P, m: &Type) -> bool {
         P::Tuple(items) => matches!(m, Type::Tuple(ts) if ts.len() == items.len()),
         P::Struct(n, _) => matches!(m, Type::Struct(s, _) if s == n),
         P::Nil | P::Cons(..) => matches!(m, Type::List(_)),
-        P::Some(0) => matches!(m, Type::Int | Type::Int64 | Type::Float),
-        P::Some(3) => *m == Type::String,
-        P::Some(12) => *m == Type::Bytes,
-        P::Some(9) => true,
-        P::Some(_) => matches!(m, Type::Map(..)),
+        P::Some(0, _) => matches!(m, Type::Int | Type::Int64 | Type::Float),
+        P::Some(3, _) => *m == Type::String,
+        P::Some(12, _) => *m == Type::Bytes,
+        P::Some(9, _) => true,
+        P::Some(..) => matches!(m, Type::Map(..)),
         P::Or(alts) => alts.iter().any(|p| compatible(p, m)),
     }
 }
@@ -13164,7 +13301,189 @@ impl std::fmt::Display for W {
 /// `tys`) that `q` matches and no row matches, or `None`. With `q` all `_` it
 /// finds a value no arm covers; with an arm's pattern it tells whether the arm
 /// can ever run.
+///
+/// Ranges, prefixes, maps, `bytes[...]` and `==id` cover nothing here, so that
+/// a `match` needs a `_` next to them; see [`never_useful`].
 fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
+    search(false, rows, q, tys)
+}
+
+/// Whether an arm that [`useful`] lets pass can never run after all, once
+/// ranges, prefixes, maps, `bytes[...]` and `==id` are compared too (a
+/// warning, not an error). When in doubt, it can run.
+fn never_useful(rows: &[Vec<P>], p: &P, t: &Type) -> bool {
+    search(true, rows, std::slice::from_ref(p), std::slice::from_ref(t)).is_none()
+}
+
+/// The kinds of values of an `unknown` that `p` matches some of; none if
+/// that cannot be told.
+fn kinds_of_unknown(p: &P) -> Vec<Type> {
+    let any = Type::unknown;
+    match p {
+        P::Typed(t) => t.members(),
+        P::Lit(k) => vec![match &k[..2] {
+            "i:" => Type::Int,
+            "f:" => Type::Float,
+            "s:" => Type::String,
+            _ => Type::AtomLit(k[2..].to_string()),
+        }],
+        P::Tuple(items) => vec![Type::Tuple(vec![any(); items.len()])],
+        P::Nil | P::Cons(..) => vec![Type::List(Box::new(any()))],
+        P::Struct(n, _) => vec![Type::Struct(n.clone(), Vec::new())],
+        P::Some(0, _) => vec![Type::Int, Type::Float],
+        P::Some(6, _) => vec![Type::map(any(), any())],
+        P::Some(12, _) => vec![Type::Bytes],
+        P::Any | P::Some(..) | P::Or(_) => Vec::new(),
+    }
+}
+
+/// An arm's pattern `p` for an `unknown`, for the values of kind `t` only.
+fn of_kind(p: &P, t: &Type) -> Option<P> {
+    match p {
+        P::Typed(want) => {
+            let whole = want.members().iter().any(|w| match (w, t) {
+                (Type::Atom, Type::AtomLit(_) | Type::Bool) => true,
+                (Type::Bool, Type::AtomLit(a)) => a == "true" || a == "false",
+                _ => w == t,
+            });
+            whole.then_some(P::Any)
+        }
+        p => compatible(p, t).then(|| p.clone()),
+    }
+}
+
+/// The numbers to try for the range `lo..hi` of type `t` (`int`, `int64` or
+/// `float`): one between any two places where a row's pattern starts or
+/// ends, so that the rows cover the range if they match each of these.
+fn samples(lo: Num, hi: Num, rows: &[Vec<P>], t: &Type) -> Option<Vec<Num>> {
+    let ends = rows.iter().filter_map(|r| match &r[0] {
+        P::Some(0, Part::Range(a, b)) => Some((*a, *b)),
+        P::Lit(k) => Num::read(&k[2..]).map(|n| (n, n)),
+        _ => None,
+    });
+    if *t == Type::Float {
+        let (lo, hi) = (lo.float()?, hi.float()?);
+        let mut at = vec![lo, hi];
+        for (a, b) in ends {
+            at.extend([a.float()?, b.float()?].into_iter().filter(|n| lo < *n && *n < hi));
+        }
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let between: Vec<f64> = at.windows(2).map(|w| w[0] + (w[1] - w[0]) / 2.0).collect();
+        return Some(at.into_iter().chain(between).map(Num::Float).collect());
+    }
+    let whole = |n: Num, up: bool| match n {
+        Num::Int(n) => Some(n),
+        Num::Float(n) => (n.abs() < 1e30).then(|| if up { n.ceil() } else { n.floor() } as i128),
+    };
+    let (lo, hi) = (whole(lo, true)?, whole(hi, false)?);
+    let mut at = vec![lo];
+    for (a, b) in ends {
+        at.extend([whole(a, true)?, whole(b, false)?.checked_add(1)?].into_iter().filter(|n| lo < *n && *n <= hi));
+    }
+    at.sort();
+    at.dedup();
+    (lo <= hi).then(|| at.into_iter().map(Num::Int).collect())
+}
+
+/// Whether `p` matches the number `n`.
+fn has_number(p: &P, n: Num) -> bool {
+    let order = |a: Num, b: Num| match (a, b) {
+        (Num::Int(a), Num::Int(b)) => Some(a.cmp(&b)),
+        _ => a.float()?.partial_cmp(&b.float()?),
+    };
+    match p {
+        P::Any => true,
+        P::Some(0, Part::Range(lo, hi)) => order(*lo, n).is_some_and(|o| o.is_le()) && order(n, *hi).is_some_and(|o| o.is_le()),
+        // (`0.0` and `-0.0` are two values that compare as equal.)
+        P::Lit(k) => Num::read(&k[2..]).is_some_and(|m| order(m, n).is_some_and(|o| o.is_eq()) && n != Num::Float(0.0)),
+        _ => false,
+    }
+}
+
+/// Whether the `bytes[...]` pattern `row` matches all that `q` matches.
+fn covers_bytes(row: &[BytesPart], q: &[BytesPart]) -> bool {
+    for (i, r) in row.iter().enumerate() {
+        match (r, q.get(i)) {
+            (BytesPart::Rest, _) => return true,
+            (BytesPart::One(k, want), Some(BytesPart::One(l, value))) if k == l && (want.is_none() || want == value) => {}
+            _ => return false,
+        }
+    }
+    row.len() == q.len()
+}
+
+/// [`search`] for a `q` that starts with a literal, range, prefix, map,
+/// `bytes[...]` or `==id`, comparing it with the rows. The outer `None`: this
+/// says nothing about it.
+fn search_part(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Option<Vec<W>>> {
+    let any = |p: &P| matches!(p, P::Any | P::Typed(_));
+    let rows: Vec<Vec<P>> = rows
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            if any(&r[0]) {
+                r[0] = P::Any;
+            }
+            r
+        })
+        .collect();
+    // The rows whose first pattern matches what `q`'s first one stands for.
+    let with = |covers: &dyn Fn(&P) -> bool| {
+        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| covers(&r[0])).map(|r| r[1..].to_vec()).collect();
+        let w = search(true, &rows2, &q[1..], &tys[1..])?;
+        Some(std::iter::once(W::Any).chain(w).collect::<Vec<W>>())
+    };
+    let t = &tys[0];
+    Some(match &q[0] {
+        P::Lit(k) if matches!(t, Type::Int | Type::Int64 | Type::Float) => {
+            let n = Num::read(&k[2..])?;
+            with(&|p| *p == q[0] || has_number(p, n))
+        }
+        P::Lit(k) if *t == Type::String => with(&|p| match p {
+            P::Some(3, Part::Prefix(start)) => k[2..].starts_with(start.as_str()),
+            p => *p == P::Any || *p == q[0],
+        }),
+        P::Some(_, part) => match part {
+            Part::Other => return None,
+            Part::Range(lo, hi) => samples(*lo, *hi, &rows, t)?.into_iter().find_map(|n| with(&|p| has_number(p, n))),
+            Part::Prefix(text) => with(&|p| match p {
+                P::Some(3, Part::Prefix(start)) => text.starts_with(start.as_str()),
+                p => *p == P::Any,
+            }),
+            Part::Bytes(segs) => with(&|p| match p {
+                P::Some(12, Part::Bytes(row)) => covers_bytes(row, segs),
+                p => *p == P::Any,
+            }),
+            Part::Equal(_) => with(&|p| *p == P::Any || *p == q[0]),
+            // A map with only the keys of `q`: a column for each.
+            Part::Map(keys) => {
+                let Type::Map(_, value) = t else { return None };
+                let rows2: Vec<Vec<P>> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let mut row = match &r[0] {
+                            P::Any => vec![P::Any; keys.len()],
+                            P::Some(6, Part::Map(has)) if has.iter().all(|(k, _)| keys.iter().any(|(l, _)| k == l)) => {
+                                keys.iter().map(|(k, _)| has.iter().find(|(l, _)| k == l).map_or(P::Any, |(_, p)| p.clone())).collect()
+                            }
+                            _ => return None,
+                        };
+                        row.extend_from_slice(&r[1..]);
+                        Some(row)
+                    })
+                    .collect();
+                let q2: Vec<P> = keys.iter().map(|(_, p)| p.clone()).chain(q[1..].iter().cloned()).collect();
+                let tys2: Vec<Type> = keys.iter().map(|_| (**value).clone()).chain(tys[1..].iter().cloned()).collect();
+                search(true, &rows2, &q2, &tys2).map(|w| std::iter::once(W::Any).chain(w.into_iter().skip(keys.len())).collect())
+            }
+        },
+        _ => return None,
+    })
+}
+
+/// [`useful`]; `fine`: for [`never_useful`].
+fn search(fine: bool, rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     if q.is_empty() {
         return rows.is_empty().then(Vec::new);
     }
@@ -13178,21 +13497,21 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                 _ => vec![r.clone()],
             })
             .collect();
-        return useful(&rows2, q, tys);
+        return search(fine, &rows2, q, tys);
     }
     if let P::Or(alts) = &q[0] {
-        return alts.iter().find_map(|a| useful(rows, &[vec![a.clone()], q[1..].to_vec()].concat(), tys));
+        return alts.iter().find_map(|a| search(fine, rows, &[vec![a.clone()], q[1..].to_vec()].concat(), tys));
     }
     if let Type::Rec(..) = &tys[0] {
         // Nothing looks inside: no need to open it (which never ends).
         if q[0] == P::Any && rows.iter().all(|r| r[0] == P::Any) {
             let rows2: Vec<Vec<P>> = rows.iter().map(|r| r[1..].to_vec()).collect();
-            let w = useful(&rows2, &q[1..], &tys[1..])?;
+            let w = search(fine, &rows2, &q[1..], &tys[1..])?;
             return Some(std::iter::once(W::Any).chain(w).collect());
         }
         let mut tys2 = tys.to_vec();
         tys2[0] = tys[0].unfold();
-        return useful(rows, q, &tys2);
+        return search(fine, rows, q, &tys2);
     }
     let t = &tys[0];
     if let Type::Union(_) = t {
@@ -13204,7 +13523,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             let rows2: Vec<Vec<P>> = rows.iter().filter(|r| compatible(&r[0], m)).cloned().collect();
             let mut tys2 = tys.to_vec();
             tys2[0] = m.clone();
-            if let Some(mut w) = useful(&rows2, q, &tys2) {
+            if let Some(mut w) = search(fine, &rows2, q, &tys2) {
                 if matches!(w[0], W::Any) {
                     w[0] = W::TypeAny(m.clone());
                 }
@@ -13218,8 +13537,17 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     // pattern matches some, and is covered by the same pattern before it
     // (two map, range, prefix or `bytes[...]` patterns are not compared).
     if t.is_unknown() {
-        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || (r[0] == q[0] && !matches!(q[0], P::Some(_)))).map(|r| rest_of(r)).collect();
-        let w = useful(&rows2, &q[1..], &tys[1..])?;
+        let kinds = if fine { kinds_of_unknown(&q[0]) } else { Vec::new() };
+        if !kinds.is_empty() {
+            return kinds.iter().find_map(|kind| {
+                let rows2: Vec<Vec<P>> = rows.iter().filter_map(|r| Some([vec![of_kind(&r[0], kind)?], r[1..].to_vec()].concat())).collect();
+                let mut tys2 = tys.to_vec();
+                tys2[0] = kind.clone();
+                search(fine, &rows2, q, &tys2)
+            });
+        }
+        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || (r[0] == q[0] && !matches!(q[0], P::Some(..)))).map(|r| rest_of(r)).collect();
+        let w = search(fine, &rows2, &q[1..], &tys[1..])?;
         return Some(std::iter::once(W::Any).chain(w).collect());
     }
     // An interface: the structs that implement it are not all known, so
@@ -13249,11 +13577,11 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                 let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || pick(&r[0]).is_some_and(|(m, _)| m == n)).cloned().collect();
                 let mut tys2 = tys.to_vec();
                 tys2[0] = st;
-                useful(&rows2, q, &tys2)
+                search(fine, &rows2, q, &tys2)
             }
             None => {
                 let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any).map(|r| rest_of(r)).collect();
-                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                let w = search(fine, &rows2, &q[1..], &tys[1..])?;
                 Some(std::iter::once(W::TypeAny(t.clone())).chain(w).collect())
             }
         };
@@ -13265,17 +13593,22 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     // Rows whose first pattern is `_` (or covers the whole column type), without it.
     let defaults = |rows: &[Vec<P>]| -> Vec<Vec<P>> { rows.iter().filter(|r| norm(&r[0]) == P::Any).map(|r| rest_of(r)).collect() };
     let head = norm(&q[0]);
+    if fine {
+        if let Some(found) = search_part(rows, q, tys) {
+            return found;
+        }
+    }
     // `[k]` (equal to a value) matches some values of any type, never all:
     // like `_` for the arm itself, and covering nothing for the arms after.
-    if let P::Some(_) = head {
-        let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+    if let P::Some(..) = head {
+        let w = search(fine, &defaults(rows), &q[1..], &tys[1..])?;
         return Some(std::iter::once(W::Any).chain(w).collect());
     }
     match t {
         Type::Tuple(ts) => {
             let n = ts.len();
             if head == P::Any && rows.iter().all(|r| norm(&r[0]) == P::Any) {
-                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                let w = search(fine, &defaults(rows), &q[1..], &tys[1..])?;
                 return Some(std::iter::once(W::Tuple(vec![W::Any; n])).chain(w).collect());
             }
             let spec = |p: &P| match norm(p) {
@@ -13296,7 +13629,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             q2.extend_from_slice(&q[1..]);
             let mut tys2 = ts.clone();
             tys2.extend_from_slice(&tys[1..]);
-            let w = useful(&rows2, &q2, &tys2)?;
+            let w = search(fine, &rows2, &q2, &tys2)?;
             let (items, rest) = w.split_at(n);
             Some(std::iter::once(W::Tuple(items.to_vec())).chain(rest.iter().cloned()).collect())
         }
@@ -13307,7 +13640,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             // Nothing looks inside: the fields need no expanding (which would
             // never end for a struct that holds itself).
             if head == P::Any && rows.iter().all(|r| norm(&r[0]) == P::Any) {
-                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                let w = search(fine, &defaults(rows), &q[1..], &tys[1..])?;
                 return Some(std::iter::once(W::Struct(short, vec![W::Any; k])).chain(w).collect());
             }
             let spec = |p: &P| match norm(p) {
@@ -13328,14 +13661,14 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             q2.extend_from_slice(&q[1..]);
             let mut tys2 = ts.clone();
             tys2.extend_from_slice(&tys[1..]);
-            let w = useful(&rows2, &q2, &tys2)?;
+            let w = search(fine, &rows2, &q2, &tys2)?;
             let (items, rest) = w.split_at(k);
             Some(std::iter::once(W::Struct(short, items.to_vec())).chain(rest.iter().cloned()).collect())
         }
         Type::List(elem) => {
             let try_nil = || {
                 let rows2: Vec<Vec<P>> = rows.iter().filter(|r| matches!(norm(&r[0]), P::Any | P::Nil)).map(|r| rest_of(r)).collect();
-                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                let w = search(fine, &rows2, &q[1..], &tys[1..])?;
                 Some(std::iter::once(W::Nil).chain(w).collect::<Vec<W>>())
             };
             let try_cons = |qh: P, qt: P| {
@@ -13357,7 +13690,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                 q2.extend_from_slice(&q[1..]);
                 let mut tys2 = vec![(**elem).clone(), t.clone()];
                 tys2.extend_from_slice(&tys[1..]);
-                let w = useful(&rows2, &q2, &tys2)?;
+                let w = search(fine, &rows2, &q2, &tys2)?;
                 let cons = W::Cons(Box::new(w[0].clone()), Box::new(w[1].clone()));
                 Some(std::iter::once(cons).chain(w[2..].iter().cloned()).collect::<Vec<W>>())
             };
@@ -13378,7 +13711,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                     if has(true) && has(false) {
                         try_nil().or_else(|| try_cons(P::Any, P::Any))
                     } else {
-                        let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                        let w = search(fine, &defaults(rows), &q[1..], &tys[1..])?;
                         let missing = if has(true) { W::Cons(Box::new(W::Any), Box::new(W::Any)) } else if has(false) { W::Nil } else { W::Any };
                         Some(std::iter::once(missing).chain(w).collect())
                     }
@@ -13400,7 +13733,7 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                     .filter(|r| matches!(norm(&r[0]), P::Any) || norm(&r[0]) == P::Lit(c.clone()))
                     .map(|r| rest_of(r))
                     .collect();
-                if let Some(w) = useful(&rows2, &q[1..], &tys[1..]) {
+                if let Some(w) = search(fine, &rows2, &q[1..], &tys[1..]) {
                     return Some(std::iter::once(W::Lit(c)).chain(w).collect());
                 }
             }
@@ -13414,11 +13747,11 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                     .filter(|r| matches!(norm(&r[0]), P::Any) || norm(&r[0]) == P::Lit(k.clone()))
                     .map(|r| rest_of(r))
                     .collect();
-                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                let w = search(fine, &rows2, &q[1..], &tys[1..])?;
                 Some(std::iter::once(W::Lit(k)).chain(w).collect())
             }
             _ => {
-                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                let w = search(fine, &defaults(rows), &q[1..], &tys[1..])?;
                 Some(std::iter::once(W::Any).chain(w).collect())
             }
         },

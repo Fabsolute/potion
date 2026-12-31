@@ -2588,6 +2588,9 @@ fn const_code(l: usize, e: &Expr) -> String {
         ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
         ExprKind::ToFloat(inner) => match &inner.kind {
             ExprKind::Int(s) => format!("{{float,{l},{s}.0}}"),
+            ExprKind::Unary(UnOp::Neg, x) if matches!(x.kind, ExprKind::Int(_)) => {
+                format!("{{op,{l},'-',{}}}", const_code(l, &Expr::new(ExprKind::ToFloat(x.clone()), x.span)))
+            }
             _ => const_code(l, inner),
         },
         ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
@@ -5580,7 +5583,12 @@ impl FnGen {
                 )
             }
             ExprKind::Var(name) => var(l, env.get(name).expect("type checker resolved variable")),
-            ExprKind::ToFloat(inner) if matches!(inner.kind, ExprKind::Int(_)) => const_code(l, e),
+            // `-1` too: it may be a pattern.
+            ExprKind::ToFloat(inner)
+                if matches!(&inner.kind, ExprKind::Int(_)) || matches!(&inner.kind, ExprKind::Unary(UnOp::Neg, x) if matches!(x.kind, ExprKind::Int(_))) =>
+            {
+                const_code(l, e)
+            }
             ExprKind::ToFloat(inner) => {
                 let a = self.expr(inner, env);
                 remote(l, "erlang", "float", &[a])

@@ -84,6 +84,10 @@ module Allow {
     @annotation<Fn<..., unknown>>
     export function growing_list(): bool -> true;
 
+    /// An arm of a `match` whose values the arms before it all take.
+    @annotation<Fn<..., unknown>>
+    export function unreachable_arm(): bool -> true;
+
     /// Code nested very deep.
     @annotation<Fn<..., unknown>>
     export function too_complex(): bool -> true;

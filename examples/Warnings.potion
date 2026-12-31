@@ -25,6 +25,14 @@ module Warnings {
     function save(c: Counter): Result<int, string> ->
         c.count > 0 ? Ok(c.count) : Error("nothing to save");
 
+    // The narrow pattern goes first: a `5` below `1..9` could never run, which
+    // is the warning `unreachable_arm`.
+    export function kind(n: int): string -> match (n) {
+        5 -> "five",
+        1..9 -> "digit",
+        _ -> "other",
+    };
+
     export function demo(): int {
         @Allow.prefer_const
         let c = Counter(1).add();

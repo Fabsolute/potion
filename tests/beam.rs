@@ -11352,6 +11352,95 @@ fn nesting_limits() {
 }
 
 #[test]
+fn integers_in_float_patterns() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"module FloatPatterns {
+    const LOW: float = -1;
+    export function low(): float -> LOW;
+    export function f(n: float): int -> match (n) { -1 -> 1, 2 -> 2, 3 -> 3, _ -> 0 };
+    export pure function g(n: float): int -> match (n) { -1 -> 1, 2 -> 2, 3 -> 3, _ -> 0 };
+}"#;
+    let dir = out_dir("float_patterns");
+    build_bodies(&[("FloatPatterns.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "['Potion.FloatPatterns':f(N) || N <- [-1.0, 2.0, 3.0, 1.0]] =:= [1, 2, 3, 0]",
+            "['Potion.FloatPatterns':g(N) || N <- [-1.0, 2.0, 3.0, 1.0]] =:= [1, 2, 3, 0]",
+            "'Potion.FloatPatterns':low() =:= -1.0",
+        ],
+    );
+}
+
+#[test]
+fn unreachable_arm_warning() {
+    // The type, the arms, and the numbers of those (from 1) with the warning.
+    let cases: &[(&str, &str, &[usize])] = &[
+        ("int", "1..9 ; 5 ; _", &[2]),
+        ("int", "5 ; 1..9 ; _", &[]),
+        ("int", "1..5 ; 6..9 ; 2..8 ; 2..10 ; _", &[3]),
+        ("int", "1..5 ; 7..9 ; 2..8 ; 6 ; 1..9 ; _", &[4, 5]),
+        ("int", "-3..3 ; -2 ; -4 ; 0..3 if k > 1 ; _", &[2, 4]),
+        ("int", "n if n > 0 ; 1..9 if k > 0 ; 5 ; _", &[]),
+        ("int64", "1..9 ; 5 ; _", &[2]),
+        ("int", "==k ; ==j ; ==k ; 1 ; _", &[3]),
+        ("float", "1..9 ; 5 ; 5.5 ; 9.5 ; 0.5..2.0 ; _", &[2, 3]),
+        ("float", "1 ; 2 ; 1.0..2.0 ; _", &[]),
+        ("float", "1..2 ; 3..4 ; 1..4 ; _", &[]),
+        ("int | float", "1..2 ; 3..4 ; 1..4 ; 2 ; 1.5 ; _", &[4, 5]),
+        ("string", "\"user:\" + id ; \"user:1\" ; \"user:a\" + _ ; \"user\" + _ ; \"use\" ; _", &[2, 3]),
+        ("map<atom, int>", "{a: _} ; {a: 2} ; {a: 1, b: 2} ; {b: 2} ; _", &[2, 3]),
+        ("map<atom, int>", "{a: 2} ; {a: _} ; {a: 2, ...r} ; {b: 1} ; _", &[3]),
+        ("map<atom, int>", "{a: 1..9, b: _} ; {b: 2, a: 5} ; {a: 5} ; _", &[2]),
+        ("map<int, int>", "{[k]: _} ; {[j]: 1} ; {[k]: 1} ; {1: 1} ; _", &[3]),
+        ("map<atom, bool>", "{a: true} ; {a: false} ; {a: _} ; _", &[3]),
+        ("(int, bool)", "(1..9, true) ; (5, _) ; (1..9, false) ; (3, _) ; _", &[4]),
+        ("list<int>", "[1..9, ..._] ; [5, 6] ; [0, 6] ; _", &[2]),
+        ("P", "P(1..9, {a: _}) ; P(2, {a: 1}) ; P(2, _) ; _", &[2]),
+        ("(#ok, int) | #none", "(#ok, 1..9) ; (#ok, 4) ; (#ok, _) ; #none", &[2]),
+        ("int", "1..5 | 7..9 ; 2 | 8 ; 2 | 6 ; _", &[2]),
+        ("bytes", "bytes[1, ...r] ; bytes[1, 2] ; bytes[u8(1), u8(n), bytes(b, n)] ; bytes[u8(n), bytes(b, n)] ; bytes[u8(m), bytes(_, m)] ; bytes[u8(m), bytes(_, k)] ; _", &[2, 3, 5]),
+        ("bytes", "bytes[\"PNG\", ...r] ; bytes[\"PN\", ...r] ; bytes[\"PNGs\", ...r] ; bytes[u16(_)] ; bytes[u16le(_)] ; bytes[u16(3)] ; _", &[3, 6]),
+        ("unknown", "n: int ; 5 ; 1..9 ; 5.5 ; a: atom ; #tea ; true ; _", &[2, 4, 6, 7]),
+        ("unknown", "(#ok, n: int) ; (#ok, 5) ; (#ok, _) ; {a: _} ; {a: 1} ; m: map<unknown, unknown> ; {b: 1} ; _", &[2, 5, 7]),
+    ];
+    // Each function starts at line 100 * (its place + 1).
+    let mut src = "struct P(x: int, m: map<atom, int>); module U {".to_string();
+    for (n, (ty, arms, _)) in cases.iter().enumerate() {
+        src += &"\n".repeat(100 * (n + 1) - 1 - src.matches('\n').count());
+        src += &format!("export function f{n}(v: {ty}, k: int, j: int): int -> match (v) {{");
+        for (i, arm) in arms.split(" ; ").enumerate() {
+            src += &format!("\n{arm} -> {i},");
+        }
+        src += "\n};";
+    }
+    src += "\n}";
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let warned: Vec<usize> = outs.iter().flat_map(|o| &o.warnings).filter(|w| w.message.starts_with("this arm can never run")).map(|w| w.span.line as usize).collect();
+    let mut wrong = Vec::new();
+    for (n, (ty, arms, want)) in cases.iter().enumerate() {
+        let got: Vec<usize> = warned.iter().filter(|l| **l / 100 == n + 1).map(|l| l % 100).collect();
+        if got != *want {
+            wrong.push(format!("{ty}: {arms}: {got:?}, not {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    let all = |src: &str| -> Vec<String> {
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{src}: {}", e.render()));
+        outs.iter().flat_map(|o| &o.warnings).map(|w| w.message.clone()).collect()
+    };
+    let clauses = all("module U { export function f(n: int): int;\nfunction f(1..9) -> 1;\nfunction f(5) -> 2;\nfunction f(_) -> 0; }");
+    assert!(clauses.len() == 1 && clauses[0].starts_with("this clause of `f` can never run"), "{clauses:?}");
+    let once = all("module U { export function f(xs: list<int>): list<int> -> List.map(xs, n -> match (n) { 1..9 -> 1, 5 -> 2, _ -> 0 }); }");
+    assert_eq!(once.len(), 1, "{once:?}");
+    assert_eq!(all("module U { @Allow.unreachable_arm\nexport function f(n: int): int -> match (n) { 1..9 -> 1, 5 -> 2, _ -> 0 }; }"), Vec::<String>::new());
+}
+
+#[test]
 fn growing_list_warning() {
     let warned = |body: &str| -> Vec<(usize, usize)> {
         let src = format!("module U {{ export function f(n: int, xs: list<int>): list<int> {{ let out: list<int> = [];\n{body}\nreturn out; }} }}");

@@ -905,7 +905,10 @@ module Matching {
   ``this `match` does not cover `(#error, _)` ``. `_` covers the rest. An arm
   with a guard does not count as covering its pattern. Numbers, strings and
   maps need a `_` (or a name) to be covered. An arm that can never run
-  (earlier arms match everything it matches) is an error too.
+  (earlier arms match everything it matches) is an error too. When that
+  takes comparing ranges, prefixes, maps, `bytes[...]` or `==id`, it is the
+  warning `unreachable_arm`: `5` after `1..9`, `"user:1"` after
+  `"user:" + id`, `{tea: 2}` after `{tea: _}`.
 - Guards may compare, compute and read map keys (`if unchecked m.tea > 1`). The BEAM
   runs guards without side effects, so the only functions they can call are
   these lib functions, which become the matching BEAM guard functions with
@@ -6698,6 +6701,7 @@ module Main {
 | `topic_order` | a topic listed where its end can stop its supervisor |
 | `prefer_const` | a `let` that is never assigned again |
 | `growing_list` | `out = [...out, x]` in a loop |
+| `unreachable_arm` | an arm or clause after ones that match all its numbers, texts, maps or bytes |
 | `too_complex` | code nested very deep |
 | `stray_doc` | a `///` comment with no declaration below it |
 | `deprecated` | a call of a function marked `@deprecated` |
