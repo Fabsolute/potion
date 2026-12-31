@@ -1196,7 +1196,7 @@ pub fn run(mut setup: Setup) -> Result<(), String> {
                 "quit" | "q" => break,
                 "help" | "h" => print!("{HELP}"),
                 "type" | "t" if !rest.trim().is_empty() => match setup.session.type_of(rest) {
-                    Ok(t) => println!("{}", dim(&plain(&t.to_string()))),
+                    Ok(t) => println!("{}", dim(&plain(&crate::builtin::short_names(&t.to_string())))),
                     Err(e) => eprint!("{e}"),
                 },
                 "type" | "t" => eprintln!("error: `/type` takes an expression: `/type List.map`"),
@@ -1250,7 +1250,7 @@ pub fn run(mut setup: Setup) -> Result<(), String> {
         }
         if let (Some(value), Some(ty)) = (answer.get("value").and_then(|v| v.as_str()), &run.value) {
             let shown = if value.chars().count() > LONGEST { format!("{}...", value.chars().take(LONGEST).collect::<String>()) } else { value.to_string() };
-            println!("{shown} {}", dim(&format!(": {}", plain(&ty.to_string()))));
+            println!("{shown} {}", dim(&format!(": {}", plain(&crate::builtin::short_names(&ty.to_string())))));
         }
         setup.session.commit(plan);
     }

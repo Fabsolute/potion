@@ -5309,6 +5309,15 @@ impl FnGen {
             ExprKind::AsConst(name) => var(l, env.get(name).expect("type checker resolved variable")),
             ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
             ExprKind::For(f) => self.for_code(l, f, env),
+            // A `Failure`: erlang:raise(Class, Reason, Stack), which gives
+            // `badarg` for a stack that is none.
+            ExprKind::Raise(f) if f.ty.as_ref().is_some_and(|t| matches!(t, Type::Struct(n, _) if n == crate::builtin::FAILURE)) => {
+                let v = var(l, &self.fresh_tmp());
+                let code = self.expr(f, env);
+                let get = |field: &str| remote(l, "records", "get", &[format!("{{atom,{l},{field}}}"), v.clone()]);
+                let raised = remote(l, "erlang", "raise", &[get("class"), get("reason"), get("stack")]);
+                block(l, vec![format!("{{match,{l},{v},{code}}}"), remote(l, "erlang", "error", &[raised])])
+            }
             ExprKind::Raise(text) => remote(l, "erlang", "error", &[self.expr(text, env)]),
             // <<V:16/integer-unsigned-big, ...>>; a number that does not fit
             // its segment raises instead of being cut.
@@ -5335,7 +5344,7 @@ impl FnGen {
                 }
                 format!("{{bin,{l},[{}]}}", parts.join(","))
             }
-            // try <inner> of V -> {ok, V} catch Class:Reason -> {error, {Class, Text}} end
+            // try <inner> of V -> {ok, V} catch Class:Reason:Stack -> {error, <a `Failure`>} end
             ExprKind::TryCatch(inner) => {
                 let code = self.expr(inner, env);
                 let v = var(l, &self.fresh_tmp());
@@ -5344,10 +5353,10 @@ impl FnGen {
                 } else {
                     clause(l, &[v.clone()], &[format!("{{tuple,{l},[{{atom,{l},ok}},{v}]}}")])
                 };
-                let (class, reason) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
-                let text = remote(l, MONITOR_MODULE, "text", &[reason.clone()]);
-                let failed = format!("{{tuple,{l},[{{atom,{l},error}},{{tuple,{l},[{class},{text}]}}]}}");
-                let catch = clause(l, &[format!("{{tuple,{l},[{class},{reason},{{var,{l},'_'}}]}}")], &[failed]);
+                let (class, reason, stack) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+                let failure = struct_new(l, crate::builtin::FAILURE, &[("class".into(), class.clone()), ("reason".into(), reason.clone()), ("stack".into(), stack.clone())]);
+                let failed = format!("{{tuple,{l},[{{atom,{l},error}},{failure}]}}");
+                let catch = clause(l, &[format!("{{tuple,{l},[{class},{reason},{stack}]}}")], &[failed]);
                 if self.in_tests {
                     // error:{'$potion_assert', ...} = E:Stack -> erlang:raise(error, E, Stack)
                     let (e, stack) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));

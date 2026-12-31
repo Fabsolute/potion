@@ -22,10 +22,10 @@ module Tasks {
         return (early, Task.await(slow));
     }
 
-    // The error of the work, as `try` gives it.
-    export function divided(n: int): Result<int, Failure> {
+    // The error of the work, as `try` gives it: its text.
+    export function divided(n: int): Result<int, string> {
         const t = Task.start(() -> 100 / n);
-        return try Task.await(t);
+        return Result.map_error(try Task.await(t), f -> f.text());
     }
 
     // All in parallel, the results in order; at most two at once.
@@ -34,12 +34,12 @@ module Tasks {
     }
 
     // A task with no result: `done_within` says whether it is done.
-    export function stopped(): (bool, Result<int, Failure>) {
+    export function stopped(): (bool, Result<int, string>) {
         const quick = Task.start(() -> {
             sleep(1);
         });
         const slow = Task.start(() -> price_of("a very long name"));
         Task.stop(slow);
-        return (Task.done_within(quick, 1000), try Task.await(slow));
+        return (Task.done_within(quick, 1000), Result.map_error(try Task.await(slow), f -> f.text()));
     }
 }

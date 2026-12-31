@@ -26,11 +26,6 @@ extern module gen_server {
 extern module logger {
     unchecked function error(text: string, args: list<unknown>): #ok;
 }
-extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
-    // Never returns: the failure is raised again.
-    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
-}
 
 /// Tasks: work run in another process, whose result is asked for later.
 ///
@@ -39,7 +34,7 @@ extern module "Potion.erlang@" as Erl {
 ///     const n = Task.await(total);
 ///
 /// An error in the work is raised where the task is awaited, with the same
-/// class and text (so `try Task.await(t)` gives a `Result<T, Failure>`),
+/// class, reason and stack (so `try Task.await(t)` gives a `Result<T, Failure>`),
 /// never in the starter by itself. When the process that started a task
 /// ends, also normally, the task is stopped; an error in a finished task
 /// nobody awaited is logged then. The result waits in the task until it is
@@ -90,7 +85,7 @@ module Task {
 // is left behind. The holder is no `server`, as a `call` of one has a time
 // limit and starting one waits for its `init`.
 module "Potion.task@" {
-    type Outcome = Result<unknown, (atom, unknown, unknown)>;
+    type Outcome = Result<unknown, Failure>;
 
     // `gen_server.call(process, request)`: who asks, and for what.
     type Asker = (tagged<#pid>, unknown);
@@ -128,7 +123,7 @@ module "Potion.task@" {
         for (const (key, value) in values) {
             erlang.put(key, value);
         }
-        return Erl.attempt(work);
+        return try work();
     }
 
     // The work is running, then its result waits to be taken, once: the
@@ -171,8 +166,8 @@ module "Potion.task@" {
                 },
                 (#DOWN, _, _, _, _) -> {
                     erlang.exit(worker, #kill);
-                    if (const Ok((#error, (class, reason, stack))) = result) {
-                        logger.error("a task failed and nobody awaited it: ~p:~p~n~p", [class, reason, stack]);
+                    if (const Ok((#error, f: Failure)) = result) {
+                        logger.error("a task failed and nobody awaited it: ~p:~p~n~p", [f.class, f.reason, f.stack]);
                     }
                     return;
                 },
@@ -184,7 +179,7 @@ module "Potion.task@" {
     // How the worker ended: with its result, or by an exit from outside.
     function ended(reason: unknown): unknown -> match (reason) {
         (#"Potion.task@", outcome) -> outcome,
-        _ -> (#error, (#exit, reason, [])),
+        _ -> Error(Failure(#exit, reason, [])),
     };
 
     export function await(t: pid<ToHolder>): unknown -> match (ask(t, #infinity)) {
@@ -199,7 +194,7 @@ module "Potion.task@" {
     // `Ok(value)`, or `#none` when the time is up; a failure is raised here.
     function ask(t: pid<ToHolder>, time: int | #infinity): unknown {
         return match (try gen_server.call(t, (#await, time), #infinity)) {
-            Ok((#error, (class: atom, reason, stack))) -> Erl.reraise((class, reason, stack)),
+            Ok((#error, f: Failure)) -> raise f,
             Ok(#noproc) -> erlang.end_with(#noproc),
             Ok(answer) -> answer,
             // The holder is gone: its result was taken, or it was stopped.
@@ -234,7 +229,7 @@ module "Potion.task@" {
             }
         };
         return match (gen_server.call(crew, #results, #infinity)) {
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+            (#error, f: Failure) -> raise f,
             (#ok, results) -> results,
             other -> other,
         };
@@ -275,7 +270,7 @@ module "Potion.task@" {
                 (#EXIT, worker, reason) -> {
                     if (const Ok(index) = Map.get(running, worker)) {
                         running = Map.remove(running, worker);
-                        early[index] = Error((#exit, reason, []));
+                        early[index] = Error(Failure(#exit, reason, []));
                     }
                 },
                 (#DOWN, _, _, _, _) -> { return stopped(running, Ok(#none)); },

@@ -79,7 +79,7 @@ module Office {
         orders.take();
         return match (try orders.count()) {
             Ok(n) -> Ok(n),
-            Error((_, why)) -> Error(why),
+            Error(f) -> Error(f.text()),
         };
     }
 }

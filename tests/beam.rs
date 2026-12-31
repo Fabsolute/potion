@@ -128,11 +128,23 @@ fn remote_calls(forms: &str) -> Vec<(String, String)> {
 }
 
 /// Each check is an Erlang expression that must evaluate to `true`.
+const FAILED: &str = "(fun Plain(V) -> case V of \
+    _ when is_tuple(V) -> list_to_tuple([Plain(E) || E <- tuple_to_list(V)]); \
+    [H | T] -> [Plain(H) | Plain(T)]; \
+    _ when is_record(V, 'Potion.Core.Failure', 'Failure') -> \
+        [Class, Reason, Stack] = [records:get(F, V) || F <- [class, reason, stack]], \
+        true = is_list(Stack), {Class, 'Potion.Core.Failure':text(V)}; \
+    _ -> V end end)(";
+
 fn assert_erlang(out_dir: &Path, checks: &[&str]) {
     let body = checks
         .iter()
         // `PARAMS(Q)`: the parameters' values of a `Sql`.
-        .map(|c| format!("true = ({})", c.replace("PARAMS(", "(fun({'$potion_sql', Ps}) -> [V || {param, V} <- Ps] end)(")))
+        // `FAILED(V)`: `V` with each `Failure` in it as `{Class, Text}`.
+        .map(|c| {
+            let c = c.replace("PARAMS(", "(fun({'$potion_sql', Ps}) -> [V || {param, V} <- Ps] end)(");
+            format!("true = ({})", c.replace("FAILED(", FAILED))
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let script = format!("{}, {body}, halt(0).", load_modules(out_dir));
@@ -483,10 +495,10 @@ fn pure_text_native_and_beam_agree() {
         "'Potion.Text2':build(1, 2, 1.0e300, <<>>, 0) =:= <<16#89, \"PNG\", 1, 2:16, 1:24/little, 1:64, 2:64/little, 16#7F800000:32, 1.0e300:64/little-float>>",
         "'Potion.Text2':sorted([<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<>>, <<255>>]) =:= {[<<>>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<\"b\">>, <<255>>], [<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<>>, <<255>>], true}",
         "{'Potion.Text2':route(<<\"GET /a\">>), 'Potion.Text2':route(<<\"GET\">>), 'Potion.Text2':route(<<\"PUT /b\">>)} =:= {{get, <<\"/a\">>}, {get, <<\"/\">>}, {put, <<\"/b\">>}}",
-        "'Potion.Text2':safe(<<\"PUT /\">>) =:= {error, {error, <<\"bad request: PUT /\">>}}",
+        "FAILED('Potion.Text2':safe(<<\"PUT /\">>)) =:= {error, {error, <<\"bad request: PUT /\">>}}",
         "{'Potion.Text2':route(<<\"POST /c\">>), 'Potion.Text2':route(<<\"PATCH /d\">>), 'Potion.Text2':route(<<\"DELETE /e\">>)} =:= {{write, <<\"/c\">>}, {write, <<\"/d\">>}, {delete, <<\"DELETE /e\">>}}",
-        "'Potion.Text2':safe(<<\"POSTX\">>) =:= {error, {error, <<\"bad request: POSTX\">>}}",
-        "'Potion.Text2':safe(<<>>) =:= {error, {error, <<\"empty request\">>}}",
+        "FAILED('Potion.Text2':safe(<<\"POSTX\">>)) =:= {error, {error, <<\"bad request: POSTX\">>}}",
+        "FAILED('Potion.Text2':safe(<<>>)) =:= {error, {error, <<\"empty request\">>}}",
         "begin {W, B} = 'Potion.Text2':wrap(binary:copy(<<\"ab\">>, 1000000), binary:copy(<<7>>, 2000000)), {byte_size(W), byte_size(B)} end =:= {2000002, 2000001}",
         "'Potion.Text2':walk({node, {node, leaf, <<\"a\">>, leaf}, <<\"b\">>, leaf}, {ok, <<\"GET /c\">>}) =:= <<\"ab/c\">>",
         // Byte by byte: `e` is found before a combining accent.
@@ -1450,7 +1462,7 @@ module Edges {
 }
 "#;
     let checks = [
-        "'Potion.PureInt':demo() =:= {111, 862, 15511210043330985984000000, 2436153495176484763, 9223372036854775807, {error, {error, <<\"int_overflow\">>}}}",
+        "'Potion.PureInt':demo() =:= {111, 862, 15511210043330985984000000, 2436153495176484763, 9223372036854775807, {error, <<\"int_overflow\">>}}",
         // A bignum argument and result.
         "'Potion.PureInt':fact(30) =:= 265252859812191058636308480000000",
         "'Potion.PureInt':collatz(100000000000000000000000) =:= 454",
@@ -4652,7 +4664,7 @@ module Shop {
         IO.println("${why}, rolled back: ${Log.rolled_back()}");
         match (try App.Db.one<User>(sql"select id, name, email, tier from users")) {
             Ok(_) -> IO.println("one row"),
-            Error((_, text)) -> IO.println(text),
+            Error(f) -> IO.println(f.text()),
         };
         const boom = try App.Db.transaction((tx): Result<int, SqlError> -> {
             tx.run(sql"update users set age = age + 1");
@@ -4660,7 +4672,7 @@ module Shop {
         });
         App.Db.run(sql"update users set age = age + 1");
         const raised = match (boom) {
-            Error((_, text)) -> text,
+            Error(f) -> f.text(),
             Ok(_) -> "no raise",
         };
         IO.println("${raised}, then: ${Log.through()}");
@@ -4783,7 +4795,7 @@ module AnyDb {
 
     export function early(): string -> match (try Names(App.Db).count()) {
         Ok(_) -> "ran",
-        Error((_, text)) -> text,
+        Error(f) -> f.text(),
     };
 }
 "#;
@@ -7956,7 +7968,7 @@ module Use {
     function raised(work: Fn<int>): string {
         return match (try work()) {
             Ok(_) -> "answered",
-            Error((_, why)) -> String.contains(why, "nodedown") ? "nodedown" : why,
+            Error(f) -> String.contains(f.text(), "nodedown") ? "nodedown" : f.text(),
         };
     }
 }
@@ -10056,7 +10068,7 @@ module R {
         &dir,
         &[
             "'Potion.R':runs() =:= [{6, <<\"+a -a \">>}, {7, <<\"+b -b \">>}, {1, <<\"+c +C1 -C1 +C2 -C2 -c \">>}, {3, <<\"+d -d +e -e +e -e +e -e \">>}, {1, <<\"+f -f \">>}, {2, <<\"+g -g \">>}, {3, <<\"+h -h \">>}, {0, <<\"+i -i \">>}, {1, <<\"+j -j \">>}]",
-            "'Potion.R':errors() =:= {[{error, {error, <<\"in the loop\">>}}, {error, {error, <<\"badarith\">>}}, {error, {error, <<\"cannot close\">>}}], <<\"+k -k +l -l +m +n -m \">>}",
+            "FAILED('Potion.R':errors()) =:= {[{error, {error, <<\"in the loop\">>}}, {error, {error, <<\"badarith\">>}}, {error, {error, <<\"cannot close\">>}}], <<\"+k -k +l -l +m +n -m \">>}",
             "get('Potion.stream@') =:= undefined",
         ],
     );
@@ -10095,14 +10107,14 @@ fn file_streams() {
             // Longer than what is read at a time, with letters of two bytes.
             "begin Long = binary:copy(<<195, 167>>, 100000), ok = file:write_file(\"long\", [<<\"x\">>, Long, \"\\nend\\n\"]), 'Potion.L':lines(<<\"long\">>) =:= {ok, {ok, [<<\"x\", Long/binary>>, <<\"end\">>]}} end",
             "'Potion.L':chunks(<<\"a\">>, 6) =:= {ok, [<<\"one\\r\\n\\n\">>, <<\"two\\nla\">>, <<\"st\">>]}",
-            "'Potion.L':no_size(<<\"a\">>) =:= {error, {error, <<\"badarg\">>}}",
+            "FAILED('Potion.L':no_size(<<\"a\">>)) =:= {error, {error, <<\"badarg\">>}}",
             "'Potion.L':lines(<<\"missing\">>) =:= {ok, {error, not_found}} andalso 'Potion.L':lines(<<\".\">>) =:= {ok, {error, is_directory}}",
-            "ok =:= file:write_file(\"bad\", <<\"a\\n\", 255, \"\\n\">>) andalso 'Potion.L':lines(<<\"bad\">>) =:= {error, {error, <<\"cannot read bad: a line is not UTF-8 text\">>}}",
+            "ok =:= file:write_file(\"bad\", <<\"a\\n\", 255, \"\\n\">>) andalso FAILED('Potion.L':lines(<<\"bad\">>)) =:= {error, {error, <<\"cannot read bad: a line is not UTF-8 text\">>}}",
             // A new file, one with permissions of its own, and one behind a link.
             "'Potion.L':write(<<\"new\">>, [<<\"x\">>, <<\"y\">>]) =:= ok andalso file:read_file(\"new\") =:= {ok, <<\"x\\ny\\n\">>}",
             "begin _ = file:delete(\"link\"), ok = file:make_symlink(\"new\", \"link\"), ok = file:change_mode(\"new\", 8#600), ok = 'Potion.L':write(<<\"link\">>, [<<\"z\">>]), {ok, I} = file:read_file_info(\"new\"), {file:read_file(\"new\"), element(8, I) band 8#777, file:read_link(\"link\")} =:= {{ok, <<\"z\\n\">>}, 8#600, {ok, \"new\"}} end",
             // An error on the way: the old file is as it was, the new one gone.
-            "'Potion.L':broken(<<\"new\">>) =:= {error, {error, <<\"stop\">>}} andalso file:read_file(\"new\") =:= {ok, <<\"z\\n\">>} andalso filelib:wildcard(\"*.new\") =:= []",
+            "FAILED('Potion.L':broken(<<\"new\">>)) =:= {error, {error, <<\"stop\">>}} andalso file:read_file(\"new\") =:= {ok, <<\"z\\n\">>} andalso filelib:wildcard(\"*.new\") =:= []",
             "'Potion.L':copy(<<\"long\">>, <<\"long2\">>) =:= ok andalso file:read_file(\"long\") =:= file:read_file(\"long2\")",
             "'Potion.L':write(<<\"no/such\">>, []) =:= {error, not_found} andalso 'Potion.L':write(<<\".\">>, []) =:= {error, is_directory}",
         ],
@@ -10267,8 +10279,8 @@ fn streams() {
             "'Potion.T':shapes() =:= {[5, 6], [1, 2, 3, 4, 5, 6], [], [1, 2], [5, 6], [1, 10, 2, 20, 3, 30], [], [[1, 2], [3, 4]]}",
             "'Potion.T':long(2000000) =:= {2000001000000, 2000001000000, 2000000, 1}",
             // Built without error; the error comes when it runs.
-            "is_function(element(2, element(1, 'Potion.T':late())), 0) andalso element(2, 'Potion.T':late()) =:= {error, {error, <<\"badarith\">>}}",
-            "'Potion.T':bad_chunk() =:= {error, {error, <<\"badarg\">>}}",
+            "is_function(element(2, element(1, 'Potion.T':late())), 0) andalso FAILED(element(2, 'Potion.T':late())) =:= {error, {error, <<\"badarith\">>}}",
+            "FAILED('Potion.T':bad_chunk()) =:= {error, {error, <<\"badarg\">>}}",
             "'Potion.T':total_of('Potion.Stream':range(1, 4)) =:= 10 andalso 'Potion.T':total_of(none) =:= 0",
             "'Potion.T':sources() =:= {[{1, 1}, {2, 1}, {3, 1}, {3, 3}, {3, 4}], [2, 1, 4, 2, 6, 3], #{1 => 1, 2 => 4, 3 => 9}, 3}",
             "'Potion.T':stopped() =:= {error, <<\"five\">>}",
@@ -10572,20 +10584,20 @@ module T {
         &[
             "begin {Us1, V1} = timer:tc(fun() -> 'Potion.Tasks':total(<<\"tea\">>, <<\"coffee\">>) end), {V1, Us1 < 90000} end =:= {900, true}",
             "'Potion.Tasks':patient() =:= {none, 300}",
-            "'Potion.Tasks':divided(4) =:= {ok, 25} andalso 'Potion.Tasks':divided(0) =:= {error, {error, <<\"badarith\">>}}",
+            "'Potion.Tasks':divided(4) =:= {ok, 25} andalso 'Potion.Tasks':divided(0) =:= {error, <<\"badarith\">>}",
             "'Potion.Tasks':prices([<<\"a\">>, <<\"bb\">>, <<\"ccc\">>]) =:= {[100, 200, 300], [100, 200, 300]}",
-            "'Potion.Tasks':stopped() =:= {true, {error, {exit, <<\"noproc\">>}}}",
-            "begin R2 = 'Potion.T':failing(self()), timer:sleep(300), {R2, [receive X2 -> X2 after 0 -> none end || _ <- [1, 2, 3]]} end =:= {{error, {error, <<\"three\">>}}, [1, 2, none]}",
+            "'Potion.Tasks':stopped() =:= {true, {error, <<\"noproc\">>}}",
+            "begin R2 = FAILED('Potion.T':failing(self())), timer:sleep(300), {R2, [receive X2 -> X2 after 0 -> none end || _ <- [1, 2, 3]]} end =:= {{error, {error, <<\"three\">>}}, [1, 2, none]}",
             "begin {Us3, V3} = timer:tc(fun() -> 'Potion.T':limited() end), {V3, Us3 >= 110000, Us3 < 230000} end =:= {[60, 60, 60, 60], true, true}",
-            "'Potion.T':bad_limit() =:= {error, {error, <<\"badarg\">>}}",
+            "FAILED('Potion.T':bad_limit()) =:= {error, {error, <<\"badarg\">>}}",
             "'Potion.T':empty() =:= []",
-            "'Potion.T':twice() =:= {5, {error, {exit, <<\"noproc\">>}}}",
+            "FAILED('Potion.T':twice()) =:= {5, {error, {exit, <<\"noproc\">>}}}",
             // Also where exits are trapped (a server): nothing is left in the mailbox.
             "begin process_flag(trap_exit, true), R4 = {'Potion.T':late(), 'Potion.T':limited()}, process_flag(trap_exit, false), {messages, Ms4} = process_info(self(), messages), {R4, Ms4} end =:= {{{none, 7}, [60, 60, 60, 60]}, []}",
-            "begin R7 = 'Potion.T':divided(), timer:sleep(20), {messages, Ms7} = process_info(self(), messages), {R7, Ms7} end =:= {{error, {error, <<\"badarith\">>}}, []}",
+            "begin R7 = FAILED('Potion.T':divided()), timer:sleep(20), {messages, Ms7} = process_info(self(), messages), {R7, Ms7} end =:= {{error, {error, <<\"badarith\">>}}, []}",
             // Another monitor's DOWN is not taken.
             "begin {_, M8} = spawn_monitor(fun() -> timer:sleep(10), exit(boom) end), R8 = 'Potion.T':limited(), {R8, receive {'DOWN', M8, _, _, W8} -> W8 after 0 -> none end} end =:= {[60, 60, 60, 60], boom}",
-            "'Potion.T':stopped() =:= {{error, {exit, <<\"noproc\">>}}, {error, {exit, <<\"noproc\">>}}}",
+            "FAILED('Potion.T':stopped()) =:= {{error, {exit, <<\"noproc\">>}}, {error, {exit, <<\"noproc\">>}}}",
             "'Potion.T':nothing() =:= ok",
             "begin R9 = 'Potion.T':raced(), {messages, Ms9} = process_info(self(), messages), {R9, Ms9} end =:= {true, []}",
             // `map`'s processes end with a caller that is killed.
@@ -10774,7 +10786,7 @@ extern module io {
         "{stdout}"
     );
     assert!(stdout.contains("PASS  Counter: starts App again\n"), "{stdout}");
-    assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (#error, (#error, \"boom\"))\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (#error, Failure(class: #error, reason: \"boom\", stack: ...))\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: raises\n  --> src/counter.test.potion:64\n") && stdout.contains("  error: boom\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: linked crash\n  --> src/counter.test.potion:22:5\n") && stdout.contains("  a linked process ended: boom\n"), "{stdout}");
     assert!(stdout.contains("PASS  Counter: starts App once more\n"), "{stdout}");
@@ -11491,12 +11503,22 @@ fn try_and_raise() {
         return;
     }
     let example = read_example("Try.potion");
-    let extra = "extern module erlang { unchecked function throw(x: string): int; }\n\
+    let extra = "extern module erlang { unchecked function throw(x: string): int; unchecked function exit(why: unknown): int; }\n\
     module TryUse {\n\
         function boom() { raise \"boom\"; }\n\
         export function nothing(): #ok | (#error, Failure) { return try boom(); }\n\
         export function fine(): Result<int, Failure> { return try List.length([1]); }\n\
         export function thrown(): Result<int, Failure> { return try erlang.throw(\"x\"); }\n\
+        function divide(n: int): int { const x = 100 / n; return x; }\n\
+        function fails(n: int): int { return match (n) { 0 -> divide(n), 1 -> erlang.throw(\"x\"), _ -> erlang.exit((#gone, 1)) }; }\n\
+        export function again(n: int): int { const Error(f) = try fails(n) else { return 0; }; raise f; }\n\
+        export function arm(n: int): int -> match (try divide(n)) { Ok(x) -> x, Error(f) -> raise f };\n\
+        export function made(stack: unknown) { raise Failure(#exit, #tired, stack); }\n\
+        export function parts(): (atom, unknown, bool, string, int) {\n\
+            const Error(f) = try divide(0) else { raise \"divided\"; };\n\
+            const n = match (try fails(2)) { Error(Failure(#exit, (#gone, _), _)) -> 7, _ -> 0 };\n\
+            return (f.class, f.reason, f.stack != [], Failure(#exit, #gone, []).text(), n);\n\
+        }\n\
         export function down(): Option<ExitReason> receives Down<string> {\n\
             monitor(spawn boom(), \"b\");\n\
             return receive { (#down, _, reason) -> (#ok, reason), after 1000 -> #none };\n\
@@ -11509,22 +11531,31 @@ fn try_and_raise() {
     assert_erlang(
         &dir,
         &[
-            "'Potion.Try':demo() =:= {{ok, 70}, {error, {error, <<\"amount can't be negative\">>}}, {error, {error, <<\"badarith\">>}}, \
-             {error, {exit, <<\"a counter only goes up\">>}}, {error, {error, <<\"unknown plan: gold\">>}}}",
+            "'Potion.Try':demo() =:= [<<\"5 0\">>, <<\"70\">>, <<\"error: amount can't be negative\">>, <<\"error: badarith\">>, \
+             <<\"exit: a counter only goes up\">>, <<\"error: unknown plan: gold\">>]",
             "'Potion.Try':total([<<\"basic\">>, <<\"pro\">>]) =:= {ok, 35}",
-            "{'Potion.TryUse':nothing(), 'Potion.TryUse':fine()} =:= {{error, {error, <<\"boom\">>}}, {ok, 1}}",
+            "FAILED({'Potion.TryUse':nothing(), 'Potion.TryUse':fine()}) =:= {{error, {error, <<\"boom\">>}}, {ok, 1}}",
             // Erlang sees `raise` as an ordinary error.
             "try 'Potion.Try':withdraw(1, -1) catch error:<<\"amount can't be negative\">> -> caught end =:= caught",
-            "'Potion.TryUse':thrown() =:= {error, {throw, <<\"x\">>}}",
+            "FAILED('Potion.TryUse':thrown()) =:= {error, {throw, <<\"x\">>}}",
+            // A `Failure` is raised again as it was: class, reason and stack.
+            "FAILED([try 'Potion.TryUse':again(N) catch C:R -> {C, R} end || N <- [0, 1, 2]]) =:= [{error, badarith}, {throw, <<\"x\">>}, {exit, {gone, 1}}]",
+            "try 'Potion.TryUse':again(0) catch _:_:S -> lists:sublist([{element(1, F), element(2, F)} || F <- S], 2) end =:= [{erlang, 'div'}, {'Potion.TryUse', divide}]",
+            "'Potion.TryUse':parts() =:= {error, badarith, true, <<\"gone\">>, 7}",
+            // One made by hand, and a stack that is none.
+            "try 'Potion.TryUse':made([]) catch exit:tired -> caught end =:= caught",
+            "try 'Potion.TryUse':made(5) catch error:badarg -> caught end =:= caught",
+            // The arm of a `match` that raises has any type.
+            "{'Potion.TryUse':arm(2), try 'Potion.TryUse':arm(0) catch error:badarith -> caught end} =:= {50, caught}",
             // `Down` carries the text itself.
             "'Potion.TryUse':down() =:= {ok, {crash, <<\"boom\">>}}",
-            "'Potion.TryUse':in_lambda() =:= {error, {error, <<\"amount can't be negative\">>}}",
+            "FAILED('Potion.TryUse':in_lambda()) =:= {error, {error, <<\"amount can't be negative\">>}}",
             "'Potion.TryUse':head() =:= 3",
         ],
     );
     let errors: &[(&str, &str)] = &[
         ("module U { function g(): Result<int, string> { return (#ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
-        ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
+        ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text, or a `Failure` that `try` gave; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
         ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` in a pure function yet"),
     ];
@@ -11552,7 +11583,7 @@ fn binary_data() {
         &dir,
         &[
             "'Potion.Packet':demo() =:= {<<1,0,5,\"hello\">>, [{1, <<\"hello\">>}, {2, <<\"cafe\">>}], [png, gif, unknown], {1, 15, 1000, 0.5}, \
-             {error, {error, <<\"256 does not fit in u8\">>}}}",
+             {error, <<\"256 does not fit in u8\">>}}",
             "'Potion.Packet':decode(<<1,0,9,7>>) =:= {error, bad_packet}",
             "'Potion.Packet':read_header(<<1,2>>) =:= none",
             "'Potion.ByteCases':sum(<<1,2,3>>) =:= 6",
@@ -11675,7 +11706,7 @@ fn values_in_strings() {
              <<\"Hello GUEST! Visit 1, a weekday, costs $5 (${not a value})\">>}",
             "'Potion.Strs':kinds(<<\"Ada\">>, 3, -9223372036854775808, 1.5) =:= <<\"Ada|4|-9223372036854775808|1.5|true|ok|sun|inner|$5|${no}|ada|\", 195, 169, \"3\">>",
             "{'Potion.Strs':q(4), 'Potion.Strs':q(3)} =:= {{ok, <<\"half: 2\">>}, {error, <<\"odd\">>}}",
-            "'Potion.Strs':t(1) =:= {error, {error, <<\"badarith\">>}}",
+            "FAILED('Potion.Strs':t(1)) =:= {error, {error, <<\"badarith\">>}}",
             // Left to right, once each.
             "begin <<\"12\">> = 'Potion.Strs':order(self()), [1, 2] =:= [receive N1 -> N1 end, receive N2 -> N2 end] end",
         ],
@@ -13303,7 +13334,7 @@ fn defer_cleanup() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir,
-        &["'Potion.Defer':demo() =:= {{ok, 42}, {error, <<\"not a number: tea\">>}, {error, <<\"no path\">>}, 2, 3, {error, {error, <<\"something broke\">>}}, \
+        &["'Potion.Defer':demo() =:= {{ok, 42}, {error, <<\"not a number: tea\">>}, {error, <<\"no path\">>}, 2, 3, {error, <<\"something broke\">>}, \
             [<<\"open 21\">>, <<\"close 21\">>, <<\"open tea\">>, <<\"close tea\">>, <<\"open 1\">>, <<\"close 1\">>, <<\"round done\">>, \
              <<\"open 2\">>, <<\"close 2\">>, <<\"round done\">>, <<\"open stop\">>, <<\"close stop\">>, <<\"round done\">>, \
              <<\"second, step 2\">>, <<\"first, step 1\">>, <<\"cleaned up after the error\">>]}"],
@@ -13381,7 +13412,7 @@ fn defer_cleanup() {
         export function raises(): list<string> {\n\
             erlang.put(#log, []);\n\
             const r = try boom();\n\
-            const tag = match (r) { (#error, (_, text)) -> text, _ -> \"none\" };\n\
+            const tag = match (r) { Error(f) -> f.text(), _ -> \"none\" };\n\
             return [...logged(), tag];\n\
         }\n\
         function boom(): int {\n\
@@ -18347,6 +18378,7 @@ let u = User(name: "Ada")
 u.age = u.age + 1
 u
 List.map([1, 2, 3], (x) -> x * 10)
+try sq(1 / 0)
 let f = () -> u.age
 1 / 0
 f()
@@ -18387,6 +18419,7 @@ Task.await(t)
         "User(name: \"Ada\", age: 36) : User",
         "User(name: \"Ada\", age: 37) : User",
         "[10, 20, 30] : list<int>",
+        "(#error, Failure(class: #error, reason: #badarith, stack: ...)) : Result<int, Failure>",
         "<function> : Fn<int>",
         "37 : int",
         "line\nline",
@@ -18642,7 +18675,7 @@ fn config_function() {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(
         root.join("test/settings.test.potion"),
-        "module SettingsTest {\n    test \"reads the config\" {\n        assert Application.get<int>(#shop, #pool_size) == Ok(5);\n        assert Application.get<#eur | #usd>(#shop, #currency) == Ok(#eur);\n        assert Application.get<string>(#shop, #nothing) == #none;\n        assert Application.get<string>(#nothing, #pool_size) == #none;\n        const Error((_, why)) = try Application.get<string>(#shop, #pool_size) else { raise \"not an error\"; };\n        assert String.contains(why, \"the setting `pool_size` of `shop`: the value is not of the type asked for\");\n        provide { ShopSettings: ShopSettings(#usd, \"u\", 1) }\n        const (currency, _, _, _) = Shop.settings();\n        assert currency == #usd;\n    }\n}\n",
+        "module SettingsTest {\n    test \"reads the config\" {\n        assert Application.get<int>(#shop, #pool_size) == Ok(5);\n        assert Application.get<#eur | #usd>(#shop, #currency) == Ok(#eur);\n        assert Application.get<string>(#shop, #nothing) == #none;\n        assert Application.get<string>(#nothing, #pool_size) == #none;\n        const Error(f) = try Application.get<string>(#shop, #pool_size) else { raise \"not an error\"; };\n        assert String.contains(f.text(), \"the setting `pool_size` of `shop`: the value is not of the type asked for\");\n        provide { ShopSettings: ShopSettings(#usd, \"u\", 1) }\n        const (currency, _, _, _) = Shop.settings();\n        assert currency == #usd;\n    }\n}\n",
     )
     .unwrap();
     let (ok, out, err) = potion(&root, &["test"], &[]);
@@ -18676,8 +18709,8 @@ fn config_function() {
     test "a string is a binary, Erlang's string a list" {
         assert Application.get<string>(#shop, #name) == Ok("çay");
         assert Application.get<list<int>>(#shop, #title) == Ok(String.to_charlist("tea"));
-        const Error((_, why)) = try Application.get<string>(#shop, #title) else { raise "read"; };
-        assert String.contains(why, "the setting `title` of `shop`");
+        const Error(f) = try Application.get<string>(#shop, #title) else { raise "read"; };
+        assert String.contains(f.text(), "the setting `title` of `shop`");
     }
 
     test "Erlang's strings and back" {
@@ -18685,8 +18718,8 @@ fn config_function() {
         assert String.from_charlist([231, 97, 121, 32, 0x1F375]) == "çay 🍵";
         assert String.to_charlist("") == [] && String.from_charlist([]) == "";
         for (const wrong in [[-1], [0xD800], [97, 0x110000]]) {
-            const Error((_, why)) = try String.from_charlist(wrong) else { raise "converted"; };
-            assert why == "the list does not hold characters";
+            const Error(f) = try String.from_charlist(wrong) else { raise "converted"; };
+            assert f.text() == "the list does not hold characters";
         }
     }
 }
@@ -19342,7 +19375,7 @@ fn runtime_modules_compile_alone() {
     let outputs = potion::runtime_modules(&["monitor@"]).unwrap();
     let mut names: Vec<String> = outputs.iter().map(|o| o.beam()).collect();
     names.sort();
-    assert_eq!(names, ["Potion.erlang@", "Potion.monitor@"]);
+    assert_eq!(names, ["Potion.Core.Failure", "Potion.erlang@", "Potion.monitor@"]);
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
@@ -20927,7 +20960,7 @@ module T {
             r##"'Potion.T':empty() =:= <<"{\"item\":\"\",\"n\":-1,\"m\":7,\"big\":1,\"price\":1.5,\"gift\":false,\"note\":null,\"max\":null,\"tags\":[],\"nums\":[1],\"day\":null,\"at\":null,\"kind-of\":\"red\"}">>"##,
             r##"'Potion.T':wrong() =:= {error, #{<<"item">> => <<"is required">>, <<"n">> => <<"must be a whole number">>, <<"m">> => <<"must be a whole number">>, <<"big">> => <<"is out of range">>, <<"price">> => <<"must be a number">>, <<"gift">> => <<"must be true or false">>, <<"max">> => <<"must be a whole number">>, <<"nums">> => <<"must be a whole number">>, <<"day">> => <<"must be a date, such as 2026-12-24">>, <<"at">> => <<"must be a date and time with its zone, such as 2026-12-24T09:30:00Z">>, <<"kind-of">> => <<"must be one of: green, red">>}}"##,
             r##"'Potion.T':missing() =:= <<"{\"item\":\"is required\",\"n\":\"is required\"}">>"##,
-            r##"case 'Potion.T':bad() of {error, {error, <<"Json.decode_texts cannot read the field `n`", _/binary>>}} -> true end"##,
+            r##"case FAILED('Potion.T':bad()) of {error, {error, <<"Json.decode_texts cannot read the field `n`", _/binary>>}} -> true end"##,
         ],
     );
     let error = |code: &str| compile_error(&[("M.potion", &format!("struct Bad(n: map<string, int>);\nmodule M {{ export {code} }}"))], &potion::Options::default());
@@ -21706,6 +21739,7 @@ module Look {
         IO.inspect({tea: 1.5, coffee: true});
         // (A list with a tail that is no list.)
         IO.inspect(Odd.append([1], 2));
+        IO.inspect(try (1 / List.length([])));
         IO.inspect((bytes[1, 255], "ç☕\n\${x}", {} as map<string, int>));
     }
     export function lines(): void {
@@ -21726,6 +21760,8 @@ module Look {
         "(#ok, 1)",
         "{#coffee: true, #tea: 1.5}",
         "[1|2]",
+        // (Without the stack trace.)
+        "(#error, Failure(class: #error, reason: #badarith, stack: ...))",
         r#"(bytes[1, 255], "ç☕\n\${x}", [1.0])"#,
     ];
     assert!(out.starts_with(&want.join("\n")), "{out}{err}");

@@ -59,7 +59,7 @@ module Office {
         };
         return match (try App.on(there).Orders.summary()) {
             Ok((count, _)) -> Ok(count),
-            Error((_, why)) -> Error(why),
+            Error(f) -> Error(f.text()),
         };
     }
 }

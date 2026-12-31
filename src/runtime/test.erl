@@ -204,7 +204,12 @@ text(B) when is_binary(B) ->
 text(T) when is_tuple(T) -> ["(", lists:join(", ", [text(E) || E <- tuple_to_list(T)]), ")"];
 text(L) when is_list(L) -> ["[", lists:join(", ", [text(E) || E <- L]), "]"];
 text(V) when is_record(V) ->
-    Fields = [[atom_to_list(F), ": ", text(records:get(F, V))] || F <- records:get_field_names(V)],
+    %% (A `Failure`'s stack trace would hide the rest.)
+    Failure = records:get_module(V) =:= 'Potion.Core.Failure',
+    Fields = [
+        [atom_to_list(F), ": ", case Failure andalso F =:= stack of true -> "..."; false -> text(records:get(F, V)) end]
+     || F <- records:get_field_names(V)
+    ],
     [atom_to_list(records:get_name(V)), "(", lists:join(", ", Fields), ")"];
 text(#{'__struct__' := S} = M) ->
     Name = lists:last(string:split(atom_to_list(S), ".", all)),

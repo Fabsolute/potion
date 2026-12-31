@@ -71,12 +71,12 @@ module Packet {
         return (high, low, count, scale);
     }
 
-    export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | #none, Result<bytes, Failure>) {
+    export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | #none, Result<bytes, string>) {
         const hello = encode(1, String.to_bytes("hello"));
         const stream = Bytes.concat([hello, encode(2, bytes[0xCA, 0xFE]), bytes[9]]);
         const kinds = [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[])];
         // A number that does not fit its segment raises.
-        const too_big = try encode(256, bytes[]);
+        const too_big = Result.map_error(try encode(256, bytes[]), f -> f.text());
         return (hello, all(stream), kinds, read_header(header(1, 15, 1000, 0.5)), too_big);
     }
 }

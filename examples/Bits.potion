@@ -85,7 +85,7 @@ module Bits {
         const hello = [104, 101, 108, 108, 111];
         const big = match (try shifted(1, 63)) {
             Ok(n) -> "${n}",
-            Error((_, text)) -> text,
+            Error(f) -> f.text(),
         };
         return [
             "color ${Int.to_string(color, base: 16)}: ${r} ${g} ${b}, darker ${Int.to_string(darker(color), base: 16)}",

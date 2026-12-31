@@ -1,27 +1,12 @@
 %% What the run-time modules written in Potion (`module "Potion.num@"` in
 %% lib/) cannot write themselves, called through `extern module
-%% "Potion.erlang@"`: a failure taken whole (class, reason and stack, which
-%% `try` turns into text) and raised again as it was, an exit message
-%% taken out of the mailbox, and the order of any two values.
-%%
-%% Keep attempt/1 and reraise/1 as they are: database packages
-%% (potion_postgres) call them through `erlang:apply`.
+%% "Potion.erlang@"`: an exit message taken out of the mailbox, and the
+%% order of any two values.
 %%
 %% The compiler embeds this module as abstract format (erlang.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.erlang@').
--export([attempt/1, reraise/1, take_exit/1, less/2, send_after/3, relay/0, relay_loop/0]).
-
-%% `{ok, Value}` of `Work()`, or `{error, {Class, Reason, Stack}}`.
-attempt(Work) ->
-    try Work() of
-        Value -> {ok, Value}
-    catch
-        Class:Reason:Stack -> {error, {Class, Reason, Stack}}
-    end.
-
-%% A failure of attempt/1, raised again with its own stack.
-reraise({Class, Reason, Stack}) -> erlang:raise(Class, Reason, Stack).
+-export([take_exit/1, less/2, send_after/3, relay/0, relay_loop/0]).
 
 %% Takes `{'EXIT', Pid, _}` out of the mailbox, if it is there.
 take_exit(Pid) ->

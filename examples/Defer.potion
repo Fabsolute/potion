@@ -79,14 +79,14 @@ module Defer {
         raise "something broke";
     }
 
-    export function demo(): (Result<int, string>, Result<int, string>, Result<int, string>, int, int, Result<int, Failure>, list<string>) {
+    export function demo(): (Result<int, string>, Result<int, string>, Result<int, string>, int, int, Result<int, string>, list<string>) {
         erlang.put(#log, []);
         const a = first_number("21");
         const b = first_number("tea");
         const c = first_number("");
         const d = rounds(["1", "", "2", "stop", "3"]);
         const e = order();
-        const f = try failing();
+        const f = Result.map_error(try failing(), f -> f.text());
         return (a, b, c, d, e, f, erlang.get(#log));
     }
 }

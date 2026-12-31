@@ -17,6 +17,7 @@ use crate::ast::{Module, TypeDecl};
 /// The lib files: their names in `lib/` and their text, built into the binary.
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
+    ("Core/Failure.potion", include_str!("../lib/Core/Failure.potion")),
     ("Core/Field.potion", include_str!("../lib/Core/Field.potion")),
     ("Core/Caller.potion", include_str!("../lib/Core/Caller.potion")),
     ("Core/Param.potion", include_str!("../lib/Core/Param.potion")),
@@ -92,6 +93,7 @@ pub const FILES: &[(&str, &str)] = &[
 pub const ANNOTATED: &str = "Core.Annotated";
 pub const FIELD: &str = "Core.Field";
 pub const CALLER: &str = "Core.Caller";
+pub const FAILURE: &str = "Core.Failure";
 pub const PARAM: &str = "Core.Param";
 pub const TEMPLATE: &str = "Core.Template";
 
@@ -340,7 +342,7 @@ mod tests {
             assert_eq!(m.name.replace('.', "/") + ".potion", *file);
         }
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["number", "atom", "Fn", "pid", "Ordering", "ref", "ref", "regex", "Sql", "Html", "task", "Failure", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
+        assert_eq!(names, ["number", "atom", "Fn", "pid", "Ordering", "ref", "ref", "regex", "Sql", "Html", "task", "ExitReason", "Down", "Topic", "node", "Result", "Option", "CommandError", "FileError", "IpAddress", "Json", "SqlError", "SocketError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

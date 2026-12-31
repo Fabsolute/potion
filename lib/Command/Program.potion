@@ -25,7 +25,7 @@ server Program(args: list<string>, dir: string, env: map<string, string>, input:
                     erlang.port_command(port, state.input);
                 }
             },
-            Error((_, why)) -> { return answer(state, Error((#other, why))); },
+            Error(f) -> { return answer(state, Error((#other, f.text()))); },
         }
         return state;
     }

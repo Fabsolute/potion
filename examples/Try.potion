@@ -1,6 +1,7 @@
 // `raise` and `try`: `raise "text"` stops the function with an error, for
 // things that should never happen; `try f(x)` turns an error into a value,
-// `(#error, (class, text))`. Failures a caller should handle belong in
+// `Error(f)` with a `Failure`: its text (`f.text()`), its class, reason and
+// stack trace. `raise f` raises it again as it was. Failures a caller should handle belong in
 // `Result` and `Option`, which show in the type; `raise` does not.
 // Run: potion run examples/Try.potion demo
 
@@ -43,15 +44,35 @@ module Try {
         return a / b;
     }
 
-    export function demo(): (Result<int, Failure>, Result<int, Failure>, Result<int, Failure>, Result<int, Failure>, Result<int, Failure>) {
+    // The reason of a failure can be matched, not only its text: a counter
+    // that is gone counts as 0. Any other failure goes on as it was, with
+    // its own stack trace.
+    export function add(counter: server<Counter>, by: int): int {
+        return match (try counter.add(by)) {
+            Ok(n) -> n,
+            Error(Failure(#exit, (#noproc, _), _)) -> 0,
+            Error(f) -> raise f,
+        };
+    }
+
+    // `f.text()` is the error in words.
+    function shown(result: Result<int, Failure>): string -> match (result) {
+        Ok(n) -> "${n}",
+        Error(f) -> "${f.class}: ${f.text()}",
+    };
+
+    export function demo(): list<string> {
         // Not linked: its crash does not end this process.
         const counter = Counter.start_detached();
+        const five = add(counter, 5);
         const fine = try withdraw(100, 30);
         const negative = try withdraw(100, -5);
         // An error of the BEAM: its text.
         const zero = try divide(1, 0);
         // A `call` whose server raised: an exit, with the server's text.
-        const failed_call = try counter.add(-1);
-        return (fine, negative, zero, failed_call, total(["basic", "gold"]));
+        const failed_call = try add(counter, -1);
+        // The counter has crashed.
+        const gone = add(counter, 1);
+        return ["${five} ${gone}", shown(fine), shown(negative), shown(zero), shown(failed_call), shown(total(["basic", "gold"]))];
     }
 }

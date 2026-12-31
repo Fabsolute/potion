@@ -5684,12 +5684,14 @@ impl FnCtx<'_> {
         }
     }
 
-    /// `raise text`: the text is a `string`.
+    /// `raise text`: the text is a `string`, or a `Failure` of `try`, which
+    /// is raised again as it was.
     fn raise(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
         let ExprKind::Raise(text) = &mut e.kind else { unreachable!() };
         let t = self.expr(text, scopes)?;
-        if t != Type::String {
-            return Err(CompileError::new(format!("`raise` takes a `string`, the error's text; found `{t}`"), text.span));
+        let failure = matches!(&t, Type::Struct(n, _) if n == crate::builtin::FAILURE);
+        if t != Type::String && !failure {
+            return Err(CompileError::new(format!("`raise` takes a `string`, the error's text, or a `Failure` that `try` gave; found `{t}`"), text.span));
         }
         e.ty = Some(Type::Void);
         Ok(())
@@ -5988,10 +5990,7 @@ impl FnCtx<'_> {
                     ));
                 }
                 let t = self.expr(inner, scopes)?;
-                let failure = Type::Tuple(vec![
-                    Type::union(vec![Type::AtomLit("error".into()), Type::AtomLit("exit".into()), Type::AtomLit("throw".into())]).unwrap(),
-                    Type::String,
-                ]);
+                let failure = Type::Struct(crate::builtin::FAILURE.into(), Vec::new());
                 let failed = Type::Tuple(vec![Type::AtomLit("error".into()), failure]);
                 let ok = if t == Type::Void { Type::AtomLit("ok".into()) } else { Type::Tuple(vec![Type::AtomLit("ok".into()), t]) };
                 Type::union(vec![ok, failed]).map_err(|m| CompileError::new(m, span))?

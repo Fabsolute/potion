@@ -215,7 +215,10 @@ shape(B, _) when is_binary(B) ->
 shape(T, S) when is_tuple(T) -> tuple([shape(E, S) || E <- tuple_to_list(T)]);
 shape(L, S) when is_list(L) -> ["[", lists:join(", ", [shape(E, S) || E <- L]), "]"];
 %% A struct value: a record of its module (`Name(field: value, ...)`, the
-%% fields as the struct has them), or an Elixir struct (a map).
+%% fields as the struct has them), or an Elixir struct (a map). The stack
+%% trace of a `Failure` would hide the rest.
+shape(V, S) when is_record(V, 'Potion.Core.Failure', 'Failure') ->
+    ["Failure(class: ", shape(records:get(class, V), S), ", reason: ", shape(records:get(reason, V), S), ", stack: ...)"];
 shape(V, S) when is_record(V) ->
     M = records:get_module(V),
     case S of

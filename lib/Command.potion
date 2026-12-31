@@ -37,7 +37,7 @@ module Command {
         return match (try server.run(time)) {
             Ok(result) -> result,
             // Its port broke, and it was linked to it.
-            Error((_, why)) -> Error((#other, why)),
+            Error(f) -> Error((#other, f.text())),
         };
     }
 

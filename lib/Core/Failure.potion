@@ -1,0 +1,33 @@
+namespace Core;
+
+extern module "Potion.monitor@" as Monitor {
+    @no_side_effects
+    unchecked function text(reason: unknown): string;
+}
+
+/// What `try` gives when the expression raised:
+///
+///     match (try withdraw(100, amount)) {
+///         Ok(left) -> "${left} left",
+///         Error(f) -> f.text(),
+///     }
+///
+/// `class` is `#error` for `raise` and errors such as `badarith`, `#exit`
+/// for a failed or timed-out `call`, or `#throw`. `reason` is what Erlang
+/// has as the reason, a value of any type, and `stack` its stack trace.
+///
+/// `raise f;` raises it again as it was, as for a failure that is not the
+/// one expected:
+///
+///     match (try carts.add(id)) {
+///         Ok(n) -> n,
+///         Error(Failure(#exit, (#noproc, _))) -> 0,
+///         Error(f) -> raise f,
+///     }
+struct Failure(class: #error | #exit | #throw, reason: unknown, stack: unknown) {
+    /// The error in words: the string of `raise`, an Elixir exception's
+    /// message, the reason of a failed `call` (`"noproc"`, `"timeout"`, or
+    /// what the server raised), or the reason as Erlang writes it
+    /// (`"badarith"`).
+    export function text(f: Failure): string -> Monitor.text(f.reason);
+}

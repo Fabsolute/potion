@@ -1314,9 +1314,11 @@ module Bank {
         };
     }
 
-    export function demo(): (Result<int, Failure>, Result<int, Failure>) {
-        return (try withdraw(100, 30), try withdraw(100, -5));
-        // ((#ok, 70), (#error, (#error, "amount can't be negative")))
+    export function shown(amount: int): string {
+        return match (try withdraw(100, amount)) {
+            Ok(left) -> "${left} left",
+            Error(f) -> f.text(),           // "amount can't be negative"
+        };
     }
 
     export function total(plans: list<string>): Result<int, Failure> {
@@ -1330,7 +1332,7 @@ module Bank {
 ```
 
 - `raise text;` stops the function with an error whose text is the
-  `string` `text` (only a `string`). It ends the function, so no `return`
+  `string` `text`. It ends the function, so no `return`
   is needed after it. It is a statement, or the value of a `match` arm,
   where it fits any type; anywhere else it is an error.
 - Erlang and Elixir see an ordinary error of class `error`, whose reason
@@ -1342,11 +1344,34 @@ module Bank {
   never happen. The compiler does not enforce this.
 - `try expr` gives `(#ok, value)`, or `(#error, failure)` when the
   expression raised, a `Result<T, Failure>`; for a `void` expression,
-  `#ok | (#error, Failure)`. `Failure` is `(#error | #exit | #throw,
-  string)`, built in: the Erlang class and the error's text. The text is
-  the string of `raise`, an Elixir exception's message, the reason of a
-  failed `call` (`"noproc"`, `"timeout"`, or what the server raised), or
-  the Erlang term as Erlang writes it (`"badarith"`).
+  `#ok | (#error, Failure)`.
+- `Failure` is a struct of the lib: `class` (`#error`, `#exit` or
+  `#throw`), `reason`, what Erlang has as the reason (`unknown`), and
+  `stack`, its stack trace (`unknown`).
+- `f.text()` is the error in words, made when it is asked for: the string
+  of `raise`, an Elixir exception's message, the reason of a failed `call`
+  (`"noproc"`, `"timeout"`, or what the server raised), or the Erlang term
+  as Erlang writes it (`"badarith"`). For a result to print or to send on,
+  `Result.map_error(try f(x), f -> f.text())` is a `Result<T, string>`.
+- `raise f;` with a `Failure` raises it again as it was, with the same
+  class, reason and stack trace. So one failure can be taken out, by its
+  reason, and the others go on:
+
+  ```potion
+  server Cart(items: list<string> = []) {
+      export call size(cart: Cart): int -> List.length(cart.items);
+  }
+
+  module Carts {
+      export function size(cart: server<Cart>): int {
+          return match (try cart.size()) {
+              Ok(n) -> n,
+              Error(Failure(#exit, (#noproc, _), _)) -> 0,    // no such server
+              Error(f) -> raise f,
+          };
+      }
+  }
+  ```
 - `try` covers the call next to it (a unary expression) and binds tighter
   than `?`: `try f(x)?` is `(try f(x))?`, which returns the failure from
   the function. A pipe needs parentheses: `try (text |> Json.decode())`.
@@ -2276,7 +2301,7 @@ module Prices {
   `(#ok, value)` or `#none`, after which the task goes on and can be
   awaited again. `Task.stop(t)` stops it (a finished one too).
 - An error in the work is raised where the task is awaited, with the same
-  class and text, so `try Task.await(t)` is a `Result<T, Failure>`; it is
+  class, reason and stack, so `try Task.await(t)` is a `Result<T, Failure>`; it is
   never raised in the starter by itself.
 - When the process that started a task ends, also normally, the task is
   stopped. An error in a finished task nobody awaited is logged then.
@@ -5187,8 +5212,8 @@ partial module Fees {
     }
 
     test "refuses a negative amount" {
-        assert const Error((_, text)) = try withdraw(100, -5);
-        assert text == "amount can't be negative";
+        assert const Error(f) = try withdraw(100, -5);
+        assert f.text() == "amount can't be negative";
     }
 }
 ```
@@ -5501,7 +5526,8 @@ module LibTour {
 - `IO.inspect(value)` prints a value of any type as Potion writes it, and
   gives it back, so it fits in a pipe: `xs |> List.sort() |>
   IO.inspect("sorted") |> List.first()` prints `sorted: [1, 2, 3]`. A
-  struct is `User(name: "Ada")`. Types are not there when a program runs, so
+  struct is `User(name: "Ada")`, and a `Failure` of `try` leaves its stack
+  trace out: `Failure(class: #error, reason: #badarith, stack: ...)`. Types are not there when a program runs, so
   `Ok(1)` is `(#ok, 1)`, and `bytes` that hold text are shown as a string.
 - `Math` computes as Erlang's `math` does (angles in radians), and a result
   that is not a finite number raises `badarith`: `Math.sqrt(-1.0)`,

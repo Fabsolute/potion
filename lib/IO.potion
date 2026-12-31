@@ -84,6 +84,10 @@ module IO {
     function plain(value: unknown): string -> unicode.characters_to_binary(io_lib.format("~0tp", [value]));
 
     function text(value: unknown): string {
+        if (const f: Failure = value) {
+            // (Its stack trace would hide the rest.)
+            return "Failure(class: ${text(f.class)}, reason: ${text(f.reason)}, stack: ...)";
+        }
         if (erlang.is_record(value)) {
             return "${records.get_name(value)}(${fields([name in records.get_field_names(value) -> (name, records.get(name, value))])})";
         }

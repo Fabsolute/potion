@@ -266,11 +266,6 @@ module Core {
     /// call meanwhile: use `send_after` there.
     export native function sleep(ms: int): void;
 
-    /// What `try` gives when the expression raised: the class (`#error`
-    /// for `raise` and errors such as `badarith`, `#exit` for a failed or
-    /// timed-out `call`, `#throw`) and the error's text.
-    export type Failure = (#error | #exit | #throw, string);
-
     /// A process that ended because of an error: `Crash(why)`, with the
     /// error as text (`Crash("badarith")`), is `(#crash, why)`, as a value,
     /// in patterns (`Down(what, Crash(why)) -> ...`) and in types.
@@ -474,9 +469,6 @@ extern module ets {
     unchecked function tab2list(table: atom): list<unknown>;
 }
 extern module "Potion.erlang@" as Erl {
-    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
-    // Never returns: the failure is raised again.
-    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
     unchecked function take_exit(process: unknown): unknown;
     unchecked function less(a: unknown, b: unknown): bool;
 }
@@ -1011,10 +1003,10 @@ module "Potion.keyed@" {
     // `name` of this module on node `at`: what it gives there, or an
     // exit `(#nodedown, at)` when the node cannot be reached.
     function on(at: atom, name: atom, args: list<unknown>): unknown {
-        return match (Erl.attempt(() -> erpc.call(at, #"Potion.keyed@", name, args, 5000))) {
-            (#ok, found) -> found,
-            (#error, (#error, (#erpc, #noconnection), _)) -> erlang.exit_with((#nodedown, at)),
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+        return match (try erpc.call(at, #"Potion.keyed@", name, args, 5000)) {
+            Ok(found) -> found,
+            Error(Failure(#error, (#erpc, #noconnection), _)) -> erlang.exit_with((#nodedown, at)),
+            Error(f) -> raise f,
         };
     }
 
@@ -1022,11 +1014,11 @@ module "Potion.keyed@" {
     // was not taken (the server was closed, or closing for being idle): it
     // is sent once more, which opens the server again unless `manual`.
     export function "call@"(handle: unknown, message: unknown, timeout: unknown): unknown {
-        return match (Erl.attempt(() -> gen_server.call_within(handle, message, timeout))) {
-            (#ok, answer) -> answer,
-            (#error, (#exit, (#noproc, _), _)) -> gen_server.call_within(handle, message, timeout),
-            (#error, (#exit, (#normal, _), _)) -> gen_server.call_within(handle, message, timeout),
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+        return match (try gen_server.call_within(handle, message, timeout)) {
+            Ok(answer) -> answer,
+            Error(Failure(#exit, (#noproc, _), _)) -> gen_server.call_within(handle, message, timeout),
+            Error(Failure(#exit, (#normal, _), _)) -> gen_server.call_within(handle, message, timeout),
+            Error(f) -> raise f,
         };
     }
 
@@ -1403,8 +1395,8 @@ module "Potion.monitor@" {
 
     // The text of an error: the string of `raise`, an Elixir exception's
     // message, the reason of a failed call (`(#noproc, (#gen_server, #call,
-    // ...))` gives "noproc"), or the term as Erlang writes it. `try` gives
-    // it too.
+    // ...))` gives "noproc"), or the term as Erlang writes it. It is
+    // `Failure.text` too.
     export function text(why: unknown): string {
         return match (why) {
             b: bytes -> match (unicode.text_in(b)) {
@@ -1420,9 +1412,8 @@ module "Potion.monitor@" {
         };
     }
 
-    // (`attempt`, as `try` calls `text` for what fails.)
     function exception_text(exception: unknown): string {
-        return match (Erl.attempt(() -> erlang.apply(#"Elixir.Exception", #message, [exception]))) {
+        return match (try erlang.apply(#"Elixir.Exception", #message, [exception])) {
             Ok((message: bytes)) -> text(message),
             _ -> format(exception),
         };
@@ -1483,10 +1474,10 @@ module "Potion.migrate@" {
     // older version's fields, going down). Gives `(#ok, state)` or
     // `(#error, (#potion_migrate, why))`.
     export function convert(m: unknown, dir: unknown, from: unknown, to: unknown, state: unknown, target: unknown): unknown {
-        return match (Erl.attempt(() -> converted(m, dir, from, to, state, target))) {
+        return match (try converted(m, dir, from, to, state, target)) {
             Ok(result) -> result,
-            Error((#throw, (#potion_migrate, why), _)) -> (#error, (#potion_migrate, why)),
-            Error((class, reason, _)) -> (#error, (#potion_migrate, (#failed, class, reason))),
+            Error(Failure(#throw, (#potion_migrate, why), _)) -> (#error, (#potion_migrate, why)),
+            Error(f) -> (#error, (#potion_migrate, (#failed, f.class, f.reason))),
         };
     }
 

@@ -7240,7 +7240,7 @@ mod tests {
     #[test]
     fn types_of_namespace_core() {
         // Their short names work everywhere: go to definition, hover, completion.
-        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows, c: Caller<int>, j: JsonValue<string>): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
+        let src = "module M {\n    export function f(t: Template, p: Param, a: Annotated<int, void>, x: Iterable<int>, v: SqlValue<string>, d: SqlDatabase, r: SqlRows, c: Caller<int>, j: JsonValue<string>, e: Failure): int {\n        const all = x;\n        const n = r.count;\n        return n;\n    }\n}\n";
         assert!(diagnostics(src).is_empty(), "{:?}", diagnostics(src));
         let line = src.lines().nth(1).unwrap();
         for word in potion::builtin::core_names().filter(|n| *n != "Field") {
@@ -7250,12 +7250,20 @@ mod tests {
         }
         assert_eq!(hover_text(src, 2, 14).as_deref(), Some("all: Iterable<int>"));
         assert_eq!(hover_text(src, 3, src.lines().nth(3).unwrap().find("count").unwrap()).as_deref(), Some("SqlRows.count: int"));
+        // What `try` gives.
+        let tried = "module M {\n    function f(n: int): int -> 1 / n;\n    export function g(): string {\n        const Error(why) = try f(0) else { return \"\"; };\n        return why.text();\n    }\n}\n";
+        assert!(diagnostics(tried).is_empty(), "{:?}", diagnostics(tried));
+        assert_eq!(hover_text(tried, 4, 16).as_deref(), Some("why: Failure"));
+        assert!(hover_text(tried, 4, 20).unwrap().contains("text(f: Failure): string"), "{:?}", hover_text(tried, 4, 20));
         let labels = |receiver: &str| -> Vec<String> {
             let r = analyze(None, src).unwrap();
             members_anywhere(src, None, &r, receiver, true, false).unwrap().into_iter().map(|i| i.label).collect()
         };
         for name in ["SqlRows", "Core.SqlRows"] {
             assert_eq!(labels(name), ["columns", "rows", "count"], "{name}");
+        }
+        for name in ["Failure", "Core.Failure"] {
+            assert_eq!(labels(name), ["class", "reason", "stack", "text"], "{name}");
         }
         for name in ["Iterable", "Core.Iterable"] {
             assert_eq!(labels(name), ["iterate"], "{name}");
@@ -7999,7 +8007,7 @@ mod tests {
             _ => String::new(),
         };
         assert!(shown(4, "fee").starts_with("```potion\nfunction fee(amount: int): int\n```"));
-        assert!(shown(10, "text ").contains("text: string"));
+        assert!(shown(9, "(f)").contains("f: Failure"));
         // modules in `test/` (and test files) only for tests
         let labels = |p: &Path| module_completions(&std::fs::read_to_string(p).unwrap(), p).into_iter().map(|i| i.label).collect::<Vec<_>>();
         assert!(!labels(&bank).iter().any(|l| l == "Fixtures" || l == "CheckoutTest"));

@@ -101,13 +101,6 @@ extern module records {
     @no_side_effects
     unchecked function get_module(record: unknown): atom;
 }
-extern module "Potion.erlang@" as Erl {
-    @no_side_effects
-    unchecked function attempt(work: Fn<unknown>): Result<unknown, (atom, unknown, unknown)>;
-    // Never returns: the failure is raised again.
-    @no_side_effects
-    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
-}
 /// JSON text. `Json.decode<T>(text)` reads a value of a concrete type `T`
 /// (`Json.decode<list<User>>(text)`), and `Json.encode(value)` writes one.
 /// The compiler writes the reader and the writer for the type at each call:
@@ -259,12 +252,12 @@ module "Potion.json@" {
     function decode_whole(text: string, d: unknown): unknown {
         // A key given twice: the last one wins.
         const decoders = {object_finish: (pairs: list<unknown>, old: unknown) -> (maps.from_list(lists.reverse(pairs)), old)};
-        return match (Erl.attempt(() -> json.decode(text, #ok, decoders))) {
-            (#ok, (value, #ok, rest)) -> blank(rest) ? decoded(read(value, d, {}, [])) : (#error, "invalid JSON: text after the value"),
-            (#error, (#error, #unexpected_end, _)) -> (#error, "invalid JSON: the text ends before the value does"),
-            (#error, (#error, (#invalid_byte, byte: int), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected ", byte_text(byte)])),
-            (#error, (#error, (#unexpected_sequence, sequence), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected `", sequence, "`"])),
-            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+        return match (try json.decode(text, #ok, decoders)) {
+            Ok((value, #ok, rest)) -> blank(rest) ? decoded(read(value, d, {}, [])) : (#error, "invalid JSON: text after the value"),
+            Error(Failure(#error, #unexpected_end, _)) -> (#error, "invalid JSON: the text ends before the value does"),
+            Error(Failure(#error, (#invalid_byte, byte: int), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected ", byte_text(byte)])),
+            Error(Failure(#error, (#unexpected_sequence, sequence), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected `", sequence, "`"])),
+            Error(f) -> raise f,
             other -> erlang.error((#case_clause, other)),
         };
     }

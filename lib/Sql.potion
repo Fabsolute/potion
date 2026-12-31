@@ -373,7 +373,7 @@ module "Potion.dbmigrate@" {
         const (supervisor, child, prefix, db, name, label) = database?;
         return match (try apply(supervisor, child, prefix, db, name, label, files)) {
             Ok(result) -> result,
-            Error((_, text)) -> Error("the database `${label}` failed: ${text}"),
+            Error(f) -> Error("the database `${label}` failed: ${f.text()}"),
         };
     }
 
@@ -432,7 +432,7 @@ module "Potion.dbmigrate@" {
                 const why: Option<string> = match (try query(db, conn, sql, [])) {
                     Ok(Ok(_)) -> #none,
                     Ok(Error(error)) -> Ok(failed(error)),
-                    Error((_, text)) -> Ok(text),
+                    Error(f) -> Ok(f.text()),
                 };
                 if (const Ok(text) = why) {
                     return Error("${file_name}, line ${line}: ${text}. Nothing of ${file_name} was applied");

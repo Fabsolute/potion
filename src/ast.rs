@@ -2640,7 +2640,7 @@ pub enum ExprKind {
     /// `value?`: the `T` of `(#ok, T)` (or `ok` for `#ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
-    /// `try f(x)`: `(#ok, value)`, or `(#error, Failure)` when it raised
+    /// `try f(x)`: `(#ok, value)`, or `(#error, Failure)` (the lib's struct) when it raised
     /// (`#ok` for a `void` call).
     TryCatch(Box<Expr>),
     /// `"Hello ${name}"`: text with values in it, in order.

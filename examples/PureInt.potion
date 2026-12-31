@@ -39,14 +39,15 @@ module PureInt {
         return x * x;
     }
 
-    export function demo(): (int, int, int, int, int, Result<int64, Failure>) {
+    export function demo(): (int, int, int, int, int, Result<int64, string>) {
         return (
             collatz(27),
             collatz(9_223_372_036_854_775_807),         // 3n + 1 leaves 64 bits
             fact(25),                                   // past 64 bits
             mulmod(9_000_000_000_000_000_000, 9_000_000_000_000_000_000, 9_223_372_036_854_775_783),
             average(9_223_372_036_854_775_807, 9_223_372_036_854_775_807),
-            try square64(4_000_000_000)                 // int64: int_overflow
+            // int64: int_overflow
+            Result.map_error(try square64(4_000_000_000), f -> f.text())
         );
     }
 }
