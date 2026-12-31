@@ -29,6 +29,13 @@ pub(super) const BUILTINS: &[&str] = &[
     "generate_series", "nextval", "currval", "setval", "lastval",
 ];
 
+/// Those of them that are aggregates.
+pub(super) const AGGREGATES: &[&str] = &[
+    "count", "sum", "avg", "min", "max", "bool_and", "bool_or", "every", "string_agg", "array_agg", "json_agg", "jsonb_agg",
+    "json_object_agg", "jsonb_object_agg", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "bit_and", "bit_or",
+    "bit_xor", "percentile_cont", "percentile_disc", "mode",
+];
+
 /// The functions that give rows which `Checker::rows_function` knows by
 /// name (checked against it by a test).
 pub(super) const ROWS: &[&str] = &[

@@ -3,7 +3,7 @@
 //! Each file is split into statements at the `;`s of its tokens (a `$$`
 //! body is one token), and each statement is read on its own, in order:
 //! `create`/`alter`/`drop` of tables, views, enum types, domains and
-//! functions. Other statements (indexes, extensions, triggers, grants,
+//! functions, and unique indexes. Other statements (extensions, triggers, grants,
 //! comments, data) change nothing here and are skipped, also when the
 //! parser cannot read them; a statement that would change the schema and
 //! cannot be read is an error, at its place in its file.
@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTableOperation, AlterTypeOperation, ArrayElemTypeDef, ColumnDef, ColumnOption, CreateTable, DataType, ExactNumberInfo,
-    FunctionReturnType, GeneratedAs, Ident, ObjectName, ObjectNamePart, ObjectType, Query, RenameTableNameKind, Statement, TableConstraint,
+    AlterColumnOperation, AlterTableOperation, AlterTypeOperation, ArrayElemTypeDef, ColumnDef, ColumnOption, ConstraintCharacteristics, CreateTable, DataType, ExactNumberInfo,
+    FunctionReturnType, GeneratedAs, Ident, IndexColumn, ObjectName, ObjectNamePart, ObjectType, Query, RenameTableNameKind, Statement, TableConstraint,
     TimezoneInfo, UserDefinedTypeRepresentation,
 };
 use sqlparser::dialect::PostgreSqlDialect;
@@ -114,6 +114,19 @@ pub struct Column {
     pub generated: Option<Generated>,
 }
 
+/// A `unique` constraint, a primary key or a unique index of a table.
+#[derive(Debug, Clone)]
+pub struct Unique {
+    /// Its name, as Postgres names it when the schema does not.
+    pub name: String,
+    /// `None`: it is of an expression, such as `lower(email)`.
+    pub columns: Option<Vec<String>>,
+    pub primary: bool,
+    /// An index of some rows: `where deleted is null`.
+    pub partial: bool,
+    pub deferrable: bool,
+}
+
 /// How a column is made by the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generated {
@@ -159,6 +172,11 @@ pub enum FunctionRet {
 pub struct Catalog {
     /// By name (`users`, `app.events`), with the name as written.
     pub relations: BTreeMap<String, (String, Relation)>,
+    /// What is unique in each table, by its name.
+    pub uniques: BTreeMap<String, Vec<Unique>>,
+    /// A `create unique index` could not be read: what is unique is not
+    /// all known.
+    pub unread_unique: bool,
     pub enums: BTreeMap<String, Vec<String>>,
     /// Domains: their base type, and whether they are `not null`.
     pub domains: BTreeMap<String, (SqlType, bool)>,
@@ -417,10 +435,65 @@ impl Catalog {
                     let (text, span) = parser_error(&e, span_at(at));
                     return Err(CompileError::new(format!("Potion cannot read this statement of the schema: {}", reword(&text)), span));
                 }
-                Err(_) => {}
+                Err(_) => self.unread_unique |= first_words(&tokens, 3) == ["create", "unique", "index"],
             }
         }
         Ok(())
+    }
+
+    /// The places of a table's primary key columns (none: it has no key).
+    pub fn primary_key(&self, table: &str) -> Vec<usize> {
+        let Some((_, Relation::Table(columns))) = self.relations.get(table) else { return Vec::new() };
+        let key = self.uniques.get(table).into_iter().flatten().find(|u| u.primary && !u.deferrable);
+        let names = key.and_then(|u| u.columns.as_ref()).into_iter().flatten();
+        let places: Option<Vec<usize>> = names.map(|n| columns.iter().position(|c| c.name == *n)).collect();
+        places.unwrap_or_default()
+    }
+
+    /// Whether `on conflict (columns)` has something unique to go by;
+    /// `filtered`: with a `where`, for an index of some rows.
+    pub fn has_unique(&self, table: &str, columns: &[String], filtered: bool) -> bool {
+        self.unread_unique
+            || self.uniques.get(table).into_iter().flatten().any(|u| {
+                !u.deferrable && (filtered || !u.partial) && u.columns.as_ref().is_some_and(|of| of.iter().all(|c| columns.contains(c)) && columns.iter().all(|c| of.contains(c)))
+            })
+    }
+
+    /// The uniques that a column's own `primary key` and `unique` make.
+    fn column_uniques(table: &str, def: &ColumnDef) -> Vec<Unique> {
+        let own = || vec![ident(&def.name)];
+        let deferrable = |c: &Option<ConstraintCharacteristics>| c.as_ref().is_some_and(|c| c.deferrable == Some(true));
+        def.options
+            .iter()
+            .filter_map(|o| match &o.option {
+                ColumnOption::PrimaryKey(k) => Some(unique(table, o.name.as_ref(), Some(own()), true, deferrable(&k.characteristics))),
+                ColumnOption::Unique(k) => Some(unique(table, o.name.as_ref(), Some(own()), false, deferrable(&k.characteristics))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The unique that a table's constraint makes.
+    fn constraint_unique(&mut self, table: &str, constraint: &TableConstraint) {
+        let deferrable = |c: &Option<ConstraintCharacteristics>| c.as_ref().is_some_and(|c| c.deferrable == Some(true));
+        let made = match constraint {
+            TableConstraint::PrimaryKey(k) => unique(table, k.name.as_ref(), index_columns(&k.columns), true, deferrable(&k.characteristics)),
+            TableConstraint::Unique(k) => unique(table, k.name.as_ref(), index_columns(&k.columns), false, deferrable(&k.characteristics)),
+            // `primary key using index i`: `i` takes the constraint's name.
+            TableConstraint::PrimaryKeyUsingIndex(k) | TableConstraint::UniqueUsingIndex(k) => {
+                let index = ident(&k.index_name);
+                if let Some(u) = self.uniques.get_mut(table).into_iter().flatten().find(|u| u.name == index) {
+                    u.primary = matches!(constraint, TableConstraint::PrimaryKeyUsingIndex(_));
+                    u.deferrable = deferrable(&k.characteristics);
+                    if let Some(n) = &k.name {
+                        u.name = ident(n);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.uniques.entry(table.to_string()).or_default().push(made);
     }
 
     /// A type as written in the schema.
@@ -566,8 +639,15 @@ impl Catalog {
             }
             columns.push(c);
         }
+        let mut uniques = match &t.partition_of {
+            Some(parent) => self.uniques.get(&object_name(parent)).cloned().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        uniques.extend(t.columns.iter().flat_map(|def| Catalog::column_uniques(&key, def)));
+        self.uniques.insert(key.clone(), uniques);
         for constraint in &t.constraints {
             primary_key(&mut columns, constraint);
+            self.constraint_unique(&key, constraint);
         }
         self.relations.insert(key, (t.name.to_string(), Relation::Table(columns)));
         Ok(())
@@ -585,6 +665,13 @@ impl Catalog {
                     self.alter_table(&a.name, op, at)?;
                 }
             }
+            Statement::CreateIndex(i) if i.unique => {
+                let table = object_name(&i.table_name);
+                let columns = index_columns(&i.columns);
+                let name = i.name.as_ref().map(|n| base_table(&object_name(n)).to_string()).unwrap_or_default();
+                let made = Unique { name, columns, primary: false, partial: i.predicate.is_some(), deferrable: false };
+                self.uniques.entry(table).or_default().push(made);
+            }
             Statement::CreateView(v) => {
                 let key = object_name(&v.name);
                 if self.relations.contains_key(&key) && !v.or_replace && !v.if_not_exists {
@@ -597,7 +684,15 @@ impl Catalog {
                 for name in &names {
                     let key = object_name(name);
                     let gone = match object_type {
-                        ObjectType::Table | ObjectType::View | ObjectType::MaterializedView => self.relations.remove(&key).is_some(),
+                        ObjectType::Table | ObjectType::View | ObjectType::MaterializedView => {
+                            self.uniques.remove(&key);
+                            self.relations.remove(&key).is_some()
+                        }
+                        ObjectType::Index => {
+                            let index = base_table(&key);
+                            self.uniques.values_mut().for_each(|list| list.retain(|u| u.name != index));
+                            true
+                        }
                         ObjectType::Type => self.enums.remove(&key).is_some() | self.composites.remove(&key),
                         _ => true,
                     };
@@ -715,6 +810,7 @@ impl Catalog {
                     return Err(CompileError::new(format!("the table `{key}` already has a column `{}`", column.name), span_at(column_def.name.span.start)));
                 }
                 columns.push(column);
+                self.uniques.entry(key.clone()).or_default().extend(Catalog::column_uniques(&key, &column_def));
             }
             AlterTableOperation::DropColumn { column_names, if_exists, .. } => {
                 let columns = self.table_mut(name, at)?;
@@ -726,6 +822,10 @@ impl Catalog {
                         return Err(CompileError::new(format!("the table `{key}` has no column `{n2}` to drop"), span_at(n.span.start)));
                     }
                 }
+                let gone: Vec<String> = column_names.iter().map(ident).collect();
+                if let Some(list) = self.uniques.get_mut(&key) {
+                    list.retain(|u| !u.columns.iter().flatten().any(|c| gone.contains(c)));
+                }
             }
             AlterTableOperation::RenameColumn { old_column_name, new_column_name } => {
                 let columns = self.table_mut(name, at)?;
@@ -734,6 +834,9 @@ impl Catalog {
                     return Err(CompileError::new(format!("the table `{key}` has no column `{old}`"), span_at(old_column_name.span.start)));
                 };
                 c.name = ident(&new_column_name);
+                for c in self.uniques.get_mut(&key).into_iter().flatten().flat_map(|u| u.columns.iter_mut().flatten()).filter(|c| **c == old) {
+                    *c = ident(&new_column_name);
+                }
             }
             AlterTableOperation::RenameTable { table_name } => {
                 let (RenameTableNameKind::As(new) | RenameTableNameKind::To(new)) = table_name;
@@ -741,6 +844,9 @@ impl Catalog {
                     return Err(CompileError::new(format!("there is no table `{key}` at this point of the schema"), at));
                 };
                 self.relations.insert(object_name(&new), (new.to_string(), entry.1));
+                if let Some(list) = self.uniques.remove(&key) {
+                    self.uniques.insert(object_name(&new), list);
+                }
             }
             AlterTableOperation::AlterColumn { column_name, op } => {
                 let ty = match &op {
@@ -769,6 +875,21 @@ impl Catalog {
             AlterTableOperation::AddConstraint { constraint, .. } => {
                 let columns = self.table_mut(name, at)?;
                 primary_key(columns, &constraint);
+                self.constraint_unique(&key, &constraint);
+            }
+            AlterTableOperation::DropConstraint { name, .. } => {
+                if let Some(list) = self.uniques.get_mut(&key) {
+                    let name = ident(&name);
+                    if let Some(k) = list.iter().position(|u| u.name == name) {
+                        list.remove(k);
+                    }
+                }
+            }
+            AlterTableOperation::RenameConstraint { old_name, new_name } => {
+                let old = ident(&old_name);
+                for u in self.uniques.get_mut(&key).into_iter().flatten().filter(|u| u.name == old) {
+                    u.name = ident(&new_name);
+                }
             }
             _ => {}
         }
@@ -780,6 +901,32 @@ impl Catalog {
 fn nullable(mut c: Column) -> Column {
     c.not_null = false;
     c
+}
+
+/// `users` of `app.users`.
+fn base_table(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+/// The columns of an index or a constraint (`None`: one is an expression).
+fn index_columns(columns: &[IndexColumn]) -> Option<Vec<String>> {
+    columns
+        .iter()
+        .map(|c| match &c.column.expr {
+            sqlparser::ast::Expr::Identifier(i) => Some(ident(i)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A constraint's unique; without a name it has the one Postgres gives it.
+fn unique(table: &str, name: Option<&Ident>, columns: Option<Vec<String>>, primary: bool, deferrable: bool) -> Unique {
+    let name = name.map(ident).unwrap_or_else(|| match (&columns, primary) {
+        (_, true) => format!("{}_pkey", base_table(table)),
+        (Some(c), _) => format!("{}_{}_key", base_table(table), c.join("_")),
+        (None, _) => String::new(),
+    });
+    Unique { name, columns, primary, partial: false, deferrable }
 }
 
 /// `primary key (a, b)`: its columns are `not null`.

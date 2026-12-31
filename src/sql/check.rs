@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sqlparser::ast::{
-    self, AccessExpr, Assignment, AssignmentTarget, BinaryOperator, CastKind, ConflictTarget, DataType, Distinct, Expr, FromTable, Function,
+    self, AccessExpr, Assignment, AssignmentTarget, BinaryOperator, CastKind, ConflictTarget, DataType, Expr, FromTable, Function,
     FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, InTarget, JoinConstraint, JoinOperator, LimitClause, ObjectName, OnConflictAction,
     OnInsert, OrderByKind, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, Spanned, Statement, Subscript,
     TableAlias, TableFactor, TableObject, TableWithJoins, UnaryOperator, UpdateTableFromKind, Value, WindowType,
@@ -23,6 +23,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Location;
 
 mod functions;
+mod groups;
 
 use super::catalog::{base_name, ident, object_name, parser_error, reword, Catalog, Column, DeclaredFunction, DeclaredType, FunctionRet, Generated, Relation, SqlType, StructForm};
 use crate::ast::Type;
@@ -116,6 +117,8 @@ struct Source {
     merged: HashSet<String>,
     /// Columns a `where` keeps from being NULL.
     narrowed: HashSet<String>,
+    /// A table's primary key: grouped by it, a query can read every column.
+    key: Vec<String>,
 }
 
 impl Source {
@@ -148,6 +151,9 @@ struct Checker<'a> {
     /// (each group has rows, so an aggregate of values that are not NULL
     /// is not NULL).
     grouped: Vec<bool>,
+    /// The aggregates, and what the subqueries read of the queries around
+    /// them.
+    groups: groups::Groups,
     /// The statement's columns may have no Potion type: only those a call
     /// reads must have one (see `super::read`).
     lenient: bool,
@@ -188,6 +194,7 @@ pub fn check<'a>(catalog: &'a Catalog, text: &str, params: &'a [(Type, Location)
         views: HashMap::new(),
         viewing: Vec::new(),
         grouped: Vec::new(),
+        groups: groups::Groups::default(),
         lenient,
     };
     let outputs = c.statement(&statement)?;
@@ -227,7 +234,7 @@ pub fn potion_name(catalog: &Catalog, t: &SqlType) -> Option<String> {
 /// Whether a value of Potion type `t` can be a parameter of SQL type
 /// `want`; the error is the end of a sentence.
 pub fn fits_type(catalog: &Catalog, t: &Type, want: &SqlType, types: &super::Types) -> Result<(), String> {
-    let c = Checker { catalog, params: Vec::new(), types, scopes: Vec::new(), ctes: Vec::new(), views: HashMap::new(), viewing: Vec::new(), grouped: Vec::new(), lenient: false };
+    let c = Checker { catalog, params: Vec::new(), types, scopes: Vec::new(), ctes: Vec::new(), views: HashMap::new(), viewing: Vec::new(), grouped: Vec::new(), groups: groups::Groups::default(), lenient: false };
     c.fits(t, want)
 }
 
@@ -668,9 +675,11 @@ impl<'a> Checker<'a> {
                 // A view's query is checked in a scope of its own.
                 let scopes = std::mem::take(&mut self.scopes);
                 let ctes = std::mem::take(&mut self.ctes);
+                let groups = std::mem::take(&mut self.groups);
                 let result = self.query(&query, false);
                 self.scopes = scopes;
                 self.ctes = ctes;
+                self.groups = groups;
                 self.viewing.pop();
                 let mut cols = result.map_err(|f| Fail { message: format!("the schema's `{key}` does not check: {}", f.message), at: at(name) })?;
                 for (c, n) in cols.iter_mut().zip(&names) {
@@ -770,27 +779,21 @@ impl<'a> Checker<'a> {
     }
 
     fn query_body(&mut self, q: &Query, top: bool) -> Res<Vec<Col>> {
-        let (cols, scope) = self.set_expr(&q.body, top)?;
-        // `order by` sees the outputs, and in a plain select its tables.
-        if let Some(order) = &q.order_by {
-            if let OrderByKind::Expressions(list) = &order.kind {
-                // A plain select's `order by` sees its tables (and, by a bare
-                // name, its outputs); a `union`'s sees its outputs.
-                let level = match scope {
-                    Some(level) => level,
-                    None => vec![source_of("", cols.clone())],
-                };
-                self.scopes.push(level);
-                let result = list.iter().try_for_each(|o| match &o.expr {
-                    // `order by 2`: the second column.
-                    Expr::Value(v) if matches!(v.value, Value::Number(..)) => Ok(()),
-                    // An output's name wins over a table's column.
-                    Expr::Identifier(i) if cols.iter().any(|c| c.name == ident(i)) => Ok(()),
-                    e => self.expr(e, None).map(|_| ()),
-                });
-                self.scopes.pop();
-                result?;
-            }
+        // A plain select's `order by` sees its tables (and, by a bare name,
+        // its outputs), and is checked with it; another query's sees its
+        // outputs.
+        let plain = matches!(&*q.body, SetExpr::Select(_));
+        let cols = self.set_expr(&q.body, top, q.order_by.as_ref().filter(|_| plain))?;
+        if let Some(OrderByKind::Expressions(list)) = q.order_by.as_ref().filter(|_| !plain).map(|o| &o.kind) {
+            self.scopes.push(vec![source_of("", cols.clone())]);
+            let result = list.iter().try_for_each(|o| {
+                if !groups::is_position(&o.expr, cols.len())? {
+                    self.expr(&o.expr, None)?;
+                }
+                Ok(())
+            });
+            self.scopes.pop();
+            result?;
         }
         if let Some(limit) = &q.limit_clause {
             let bigint = SqlType::BigInt;
@@ -822,10 +825,10 @@ impl<'a> Checker<'a> {
     fn recursive_cte(&mut self, name: &str, q: &Query, alias: &TableAlias) -> Res<Vec<Col>> {
         match &*q.body {
             SetExpr::SetOperation { left, op: SetOperator::Union, right, .. } => {
-                let (first, _) = self.set_expr(left, false)?;
+                let first = self.set_expr(left, false, None)?;
                 let first = rename(first, alias, at_ident(&alias.name))?;
                 self.ctes.last_mut().expect("pushed").insert(name.to_string(), first.clone());
-                let (second, _) = self.set_expr(right, false)?;
+                let second = self.set_expr(right, false, None)?;
                 if second.len() != first.len() {
                     return fail(format!("the two sides of `union` give {} and {} columns", first.len(), second.len()), at(&**right));
                 }
@@ -839,18 +842,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The columns of a query's body, and for a plain `select` its tables
-    /// (for its `order by`).
-    fn set_expr(&mut self, body: &SetExpr, top: bool) -> Res<(Vec<Col>, Option<Vec<Source>>)> {
+    /// The columns of a query's body; `order`: a plain `select`'s `order by`.
+    fn set_expr(&mut self, body: &SetExpr, top: bool, order: Option<&ast::OrderBy>) -> Res<Vec<Col>> {
         match body {
-            SetExpr::Select(s) => {
-                let (cols, scope) = self.select(s, top)?;
-                Ok((cols, Some(scope)))
-            }
-            SetExpr::Query(q) => Ok((self.query(q, top)?, None)),
+            SetExpr::Select(s) => self.select(s, top, order),
+            SetExpr::Query(q) => self.query(q, top),
             SetExpr::SetOperation { left, op, right, .. } => {
-                let (l, _) = self.set_expr(left, top)?;
-                let (r, _) = self.set_expr(right, top)?;
+                let l = self.set_expr(left, top, None)?;
+                let r = self.set_expr(right, top, None)?;
                 let word = match op {
                     SetOperator::Union => "union",
                     SetOperator::Intersect => "intersect",
@@ -869,14 +868,14 @@ impl<'a> Checker<'a> {
                     let null = if *op == SetOperator::Except { a.null } else { a.null || b.null };
                     cols.push(Col { name: a.name, ty: t, null });
                 }
-                Ok((cols, None))
+                Ok(cols)
             }
             SetExpr::Values(v) => {
                 let cols = self.values(v)?;
                 let cols = if top { self.outputs(cols.into_iter().map(|c| (c, Location { line: 1, column: 1 })).collect())? } else { cols };
-                Ok((cols, None))
+                Ok(cols)
             }
-            SetExpr::Insert(s) | SetExpr::Update(s) | SetExpr::Delete(s) => Ok((self.statement(s)?.into_iter().map(|o| Col { name: o.name, ty: o.ty, null: o.null }).collect(), None)),
+            SetExpr::Insert(s) | SetExpr::Update(s) | SetExpr::Delete(s) => Ok(self.statement(s)?.into_iter().map(|o| Col { name: o.name, ty: o.ty, null: o.null }).collect()),
             other => fail(format!("Potion cannot check this kind of query yet ({UNCHECKED})"), at(other)),
         }
     }
@@ -915,20 +914,22 @@ impl<'a> Checker<'a> {
         }).collect())
     }
 
-    fn select(&mut self, s: &Select, top: bool) -> Res<(Vec<Col>, Vec<Source>)> {
+    fn select(&mut self, s: &Select, top: bool, order: Option<&ast::OrderBy>) -> Res<Vec<Col>> {
         self.scopes.push(Vec::new());
         let grouped = match &s.group_by {
             GroupByExpr::Expressions(list, _) => !list.is_empty() && !list.iter().any(|e| matches!(e, Expr::GroupingSets(_) | Expr::Rollup(_) | Expr::Cube(_))),
             GroupByExpr::All(_) => false,
         };
         self.grouped.push(grouped);
-        let result = self.select_in_scope(s, top);
+        let start = self.outer_columns();
+        let result = self.select_in_scope(s, top, order);
+        self.select_done(start);
         self.grouped.pop();
-        let scope = self.scopes.pop().unwrap_or_default();
-        result.map(|cols| (cols, scope))
+        self.scopes.pop();
+        result
     }
 
-    fn select_in_scope(&mut self, s: &Select, top: bool) -> Res<Vec<Col>> {
+    fn select_in_scope(&mut self, s: &Select, top: bool, order: Option<&ast::OrderBy>) -> Res<Vec<Col>> {
         if let Some(into) = &s.into {
             let place = into.targets.first().map(at).unwrap_or_else(|| loc(s.select_token.0.span.start));
             return fail("`select ... into` makes a table: tables are made by the schema's files", place);
@@ -945,24 +946,21 @@ impl<'a> Checker<'a> {
                 match e {
                     Expr::Value(v) if matches!(v.value, Value::Number(..)) => {}
                     // A select list's name.
-                    Expr::Identifier(i) if !self.in_scope(&ident(i)) && s.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if ident(alias) == ident(i))) => {}
+                    Expr::Identifier(i) if !self.reads(&ident(i)) && s.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if ident(alias) == ident(i))) => {}
                     e => {
-                        self.expr(e, None)?;
+                        self.without_aggregates("group by", |c| c.expr(e, None))?;
                     }
                 }
             }
         }
+        // What the `where`'s subqueries read need not be grouped.
+        let read = self.outer_columns();
         if let Some(h) = &s.having {
             self.condition(h, "having")?;
         }
         for w in &s.named_window {
             if let ast::NamedWindowExpr::WindowSpec(spec) = &w.1 {
                 self.window(spec)?;
-            }
-        }
-        if let Some(Distinct::On(list)) = &s.distinct {
-            for e in list {
-                self.expr(e, None)?;
             }
         }
         let mut cols: Vec<(Col, Location)> = Vec::new();
@@ -1009,6 +1007,7 @@ impl<'a> Checker<'a> {
                 SelectItem::ExprWithAliases { expr, .. } => return fail(format!("Potion cannot check this yet ({UNCHECKED})"), at(expr)),
             }
         }
+        self.select_end(s, order, read)?;
         if top {
             self.outputs(cols)
         } else {
@@ -1016,13 +1015,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn in_scope(&self, name: &str) -> bool {
-        self.scopes.iter().flatten().any(|s| s.col(name).is_some())
-    }
-
     /// A `where` or `having`: a `boolean`.
-    fn condition(&mut self, e: &Expr, word: &str) -> Res<()> {
-        let t = self.expr(e, Some(&SqlType::Bool))?;
+    fn condition(&mut self, e: &Expr, word: &'static str) -> Res<()> {
+        let t = match word {
+            "case when" => self.expr(e, Some(&SqlType::Bool))?,
+            _ => self.without_aggregates(word, |c| c.expr(e, Some(&SqlType::Bool)))?,
+        };
         if !matches!(cat(&t.t), Cat::Bool | Cat::Unknown) {
             return fail(format!("a `{word}` is a `boolean`, not a `{}`", t.t.name()), at(e));
         }
@@ -1155,7 +1153,7 @@ impl<'a> Checker<'a> {
     }
 
     fn table_factor(&mut self, t: &TableFactor) -> Res<Vec<Source>> {
-        let source = |name: String, columns: Vec<Col>| Source { name, columns, outer: false, merged: HashSet::new(), narrowed: HashSet::new() };
+        let source = |name: String, columns: Vec<Col>| Source { name, columns, outer: false, merged: HashSet::new(), narrowed: HashSet::new(), key: Vec::new() };
         match t {
             TableFactor::Table { sample: Some(_), name, .. } => fail(format!("Potion cannot check `tablesample` yet ({UNCHECKED})"), at(name)),
             TableFactor::Table { name, alias, args: None, .. } => {
@@ -1165,7 +1163,11 @@ impl<'a> Checker<'a> {
                     Some(a) => (ident(&a.name), rename(cols, a, at_ident(&a.name))?),
                     None => (table_name, cols),
                 };
-                Ok(vec![source(n, cols)])
+                // The key's columns, by the names they have here.
+                let given = name.0.len() == 1 && self.ctes.iter().any(|l| l.contains_key(&object_name(name)));
+                let key = if given { Vec::new() } else { self.catalog.primary_key(&object_name(name)) };
+                let key = key.iter().map(|k| cols[*k].name.clone()).collect();
+                Ok(vec![Source { key, ..source(n, cols) }])
             }
             TableFactor::Table { name, alias, args: Some(args), .. } => {
                 let fname = object_name(name);
@@ -1447,6 +1449,7 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, e: &Expr, want: Option<&SqlType>) -> Res<Ty> {
         let place = at(e);
+        self.note_column(e);
         Ok(match e {
             Expr::Identifier(i) => self.column(&ident(i), place)?,
             Expr::CompoundIdentifier(parts) => {
@@ -1920,7 +1923,8 @@ impl<'a> Checker<'a> {
 
     // ---- Functions.
 
-    fn function(&mut self, f: &Function, want: Option<&SqlType>) -> Res<Ty> {
+    /// A call's type (see `groups` for where it can stand).
+    fn call(&mut self, f: &Function, want: Option<&SqlType>) -> Res<Ty> {
         let name = object_name(&f.name);
         let name = name.strip_prefix("pg_catalog.").unwrap_or(&name).to_string();
         let place = at(&f.name);
@@ -2142,7 +2146,9 @@ impl<'a> Checker<'a> {
         };
         self.scopes.push(sources);
         self.grouped.push(false);
-        let result = self.select_in_scope(&select, true);
+        let start = self.outer_columns();
+        let result = self.without_aggregates("returning", |c| c.select_in_scope(&select, true, None));
+        self.select_done(start);
         self.grouped.pop();
         self.scopes.pop();
         result
@@ -2188,7 +2194,7 @@ impl<'a> Checker<'a> {
                             if overriding {
                                 col.generated = None;
                             }
-                            self.write_value(e, &col, &table)?;
+                            self.without_aggregates("values", |c| c.write_value(e, &col, &table))?;
                         }
                     }
                 }
@@ -2236,6 +2242,14 @@ impl<'a> Checker<'a> {
                         return fail(format!("`{table}` has no column `{n}`"), at_ident(c));
                     }
                 }
+                let names: Vec<String> = cs.iter().map(ident).collect();
+                if let Some(first) = cs.first().filter(|_| !self.catalog.has_unique(&table, &names, predicate.is_some())) {
+                    let names = names.join(", ");
+                    return fail(
+                        format!("`on conflict ({names})` needs a `unique` constraint, a primary key or a unique index of just these columns, and the schema gives `{table}` none"),
+                        at_ident(first),
+                    );
+                }
                 if let Some(p) = predicate {
                     self.scopes.push(vec![source_of(&alias, table_cols.clone())]);
                     let r = self.condition(p, "where");
@@ -2247,7 +2261,7 @@ impl<'a> Checker<'a> {
                 let sources = vec![source_of(&alias, table_cols.clone()), source_of("excluded", table_cols.clone())];
                 self.scopes.push(sources);
                 let r = (|| -> Res<()> {
-                    self.assignments(&update.assignments, &table, &columns)?;
+                    self.without_aggregates("set", |c| c.assignments(&update.assignments, &table, &columns))?;
                     if let Some(w) = &update.selection {
                         self.condition(w, "where")?;
                     }
@@ -2316,7 +2330,7 @@ impl<'a> Checker<'a> {
                     self.from_item(item)?;
                 }
             }
-            self.assignments(&u.assignments, &table, &columns)?;
+            self.without_aggregates("set", |c| c.assignments(&u.assignments, &table, &columns))?;
             if let Some(w) = &u.selection {
                 self.condition(w, "where")?;
             }
@@ -2358,7 +2372,7 @@ impl<'a> Checker<'a> {
 }
 
 fn source_of(name: &str, columns: Vec<Col>) -> Source {
-    Source { name: name.to_string(), columns, outer: false, merged: HashSet::new(), narrowed: HashSet::new() }
+    Source { name: name.to_string(), columns, outer: false, merged: HashSet::new(), narrowed: HashSet::new(), key: Vec::new() }
 }
 
 /// `as t(a, b)`: the columns renamed, in order.
@@ -2560,6 +2574,87 @@ mod tests {
         error("", &[], "this query is empty");
         error("select id from users tablesample system (10)", &[], "Potion cannot check `tablesample` yet (if Postgres takes it, write the query as `unchecked sql");
         error("select id into copy from users", &[], "`select ... into` makes a table");
+    }
+
+    /// Each as Postgres 16 takes or refuses it.
+    #[test]
+    fn grouping() {
+        let int = Type::Int;
+        // Columns in the `group by`, in aggregates, or of a table grouped by
+        // its primary key.
+        cols("select name, count(*) from users group by id", &[]);
+        cols("select o.*, count(u.id) from orders o left join users u on o.user_id = u.id group by o.id", &[]);
+        cols("select Lower(users.name), count(*) from users group by lower(name) having count(*) > 1 order by lower(name)", &[]);
+        cols("select lower(name) as low, count(*) as n from users group by low order by n desc, 1", &[]);
+        cols("select age::bigint as a, (age + 1) * 2 as b from users group by cast(age as int8), age + 1", &[]);
+        cols("select tier, sum(count(*)) over (order by tier) as running from users group by tier", &[]);
+        cols("select u.name, (select count(*) from orders o where o.user_id = u.id) as n from users u group by u.id", &[]);
+        cols("select o.note from orders o group by o.note having exists (select 1 from users u where u.age > max(o.id))", &[]);
+        cols("select date_trunc('day', created) as day, count(*) from users group by 1 order by day", &[]);
+        error("select name, count(*) from users", &[], "no `group by`, so it gives one row for all: `name` has a value in each row");
+        error("select name, count(*) from users group by age", &[], "`name` is not in the `group by`");
+        error("select name from users having true", &[], "no `group by`");
+        error("select name from adults group by id", &[], "`name` is not in the `group by`");
+        error("select age, count(*) from users group by age order by name", &[], "`name` is not in the `group by`");
+        error("select u.name, (select count(*) from orders o where o.user_id = u.id) as n from users u group by u.name", &[], "`id` is not in the `group by`");
+        error("select age + $1, count(*) from users group by age + $2", &[int.clone(), int], "write its place (`group by 1`)");
+        // Where aggregates and window functions stand.
+        cols("select id from users where age > (select avg(age) from users)", &[]);
+        error("select age from users where count(*) > 0", &[], "an aggregate cannot be in a `where`");
+        error("select u.id from users u join orders o on count(*) > 1", &[], "an aggregate cannot be in `join ... on`");
+        error("select sum(count(*)) from users", &[], "an aggregate cannot be in another one");
+        error("select count(*) as n from users group by n", &[], "an aggregate cannot be in `group by`");
+        error("update users set age = max(age)", &[], "an aggregate cannot be in `set`");
+        error("select id from users where row_number() over () = 1", &[], "a window function cannot be in `where`");
+        // Places in the select list.
+        error("select id from users group by 4", &[], "`group by 4` is the select list's column 4, and this query gives 1 column");
+        error("select id from users order by 5", &[], "`order by 5` is the select list's column 5, and this query gives 1 column");
+        error("select id, name from users union select id, note from orders order by 3", &[], "this query gives 2 columns");
+        // `distinct`.
+        cols("select distinct u.name from users u order by name", &[]);
+        cols("select distinct lower(name) as low from users order by lower(name)", &[]);
+        cols("select distinct on (age, tier) name from users order by tier, age, name", &[]);
+        cols("select distinct on (low) lower(name) as low, id from users order by low, id", &[]);
+        error("select distinct name from users order by age", &[], "a `select distinct` is ordered by what it selects");
+        error("select distinct on (age) name from users order by name", &[], "starts with the expressions of its `distinct on`");
+    }
+
+    #[test]
+    fn grouping_with_declared_functions() {
+        // A function of `extern sql` may be an aggregate.
+        let Ok(catalog) = declared("", "extern sql { function longest(a: string): string; }") else { panic!("the schema loads") };
+        assert!(check(&catalog, "select age, longest(name), count(*) from users group by age", &[], &TYPES, false).is_ok());
+        assert!(check(&catalog, "select longest(name) from users", &[], &TYPES, false).is_ok());
+    }
+
+    #[test]
+    fn conflicts() {
+        let schema = "
+            create table t (id int primary key, a int, b int, c int unique, d int, e int, unique (a, b), constraint du unique (d));
+            create unique index t_e on t (e) where a > 0;
+            create unique index t_low on t (abs(b));
+            create table late (id int primary key deferrable);
+            create table gone (a int, b int, c int, constraint au unique (a));
+            create unique index gone_b on gone (b);
+            create unique index gone_c on gone (c);
+            alter table gone drop constraint au;
+            drop index gone_b;
+            alter table gone rename column c to cc;
+            alter table gone rename to kept;";
+        let Ok(catalog) = Catalog::load(&[(PathBuf::from("schema.sql"), schema.into())]) else { panic!("the schema loads") };
+        let ok = |table: &str, target: &str| {
+            let column = if table == "kept" { "a" } else { "id" };
+            check(&catalog, &format!("insert into {table} ({column}) values (1) on conflict {target} do nothing"), &[], &TYPES, false).map_err(|f| f.message)
+        };
+        for target in ["(id)", "(b, a)", "(c)", "(d)", "(e) where a > 0", ""] {
+            assert!(ok("t", target).is_ok(), "{target}: {:?}", ok("t", target));
+        }
+        for target in ["(a)", "(id, c)", "(b)", "(e)"] {
+            assert!(ok("t", target).is_err_and(|e| e.contains("needs a `unique` constraint")), "{target}");
+        }
+        assert!(ok("late", "(id)").is_err());
+        assert!(ok("kept", "(cc)").is_ok());
+        assert!(ok("kept", "(a)").is_err() && ok("kept", "(b)").is_err());
     }
 
     #[test]

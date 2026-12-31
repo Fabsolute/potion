@@ -41,7 +41,8 @@ schema = "migrations"
   `set` and `drop not null`, a column's type and default, an added `primary
   key`), `create view` (also `materialized`), `create type ... as enum` and
   `alter type ... add value`, `create domain`, `create function`, and
-  their `drop`s. Other statements, such as indexes, extensions, triggers,
+  their `drop`s. `unique` constraints and unique indexes are read for `on
+  conflict`. Other statements, such as other indexes, extensions, triggers,
   grants, comments and `insert`s of data, change nothing a query needs and
   are skipped.
 - A mistake in them is an error at its place in its file: a statement that
@@ -364,6 +365,49 @@ module Accounts {
 
     export function rename(id: int, name: string): Sql {
         return sql"update users set name = ${name} where id = ${id}";
+    }
+}
+```
+
+### Grouping and order
+
+Postgres's rules for these are checked too:
+
+- In a query with a `group by`, an aggregate or a `having`, each column
+  is in the `group by`, in an aggregate, or of a table whose primary key
+  is in the `group by`: `select u.name, count(*) ... group by u.id` is
+  fine. An expression counts when it is the same in both places. With a
+  `${...}` in it, it is not (each is a parameter of its own): write its
+  place, `group by 1`, or its name.
+- An aggregate cannot be in a `where` (use `having`), a `join ... on`, a
+  `group by`, a `set`, a `returning` or another aggregate; a window
+  function cannot be in these, nor in a `having`.
+- A number in `group by`, `order by` or `distinct on` is a column of the
+  select list, which has that many.
+- `select distinct` is ordered by what it selects, and the `order by` of
+  a `select distinct on (...)` starts with the expressions of its
+  `distinct on`.
+- `on conflict (a, b)` needs a primary key, a `unique` constraint or a
+  unique index of just those columns; an index with a `where` needs a
+  `where` after the columns too.
+
+A function declared in `extern sql` may be an aggregate, which the check
+cannot tell: the columns in it need not be in the `group by`.
+
+```potion
+// error: `name` is not in the `group by`, and a group can have several values of it
+module Wrong {
+    export function by_age(): Sql {
+        return sql"select name, count(*) from users group by age";
+    }
+}
+```
+
+```potion
+// error: an aggregate cannot be in a `where`, which picks rows before they are grouped: use `having`
+module Wrong {
+    export function busy(): Sql {
+        return sql"select user_id from orders where count(*) > 3 group by user_id";
     }
 }
 ```
