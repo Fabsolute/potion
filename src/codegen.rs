@@ -2058,7 +2058,11 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     let has_init = module.functions.iter().any(|f| f.name == handler_name("init"));
     let has_terminate = module.functions.iter().any(|f| f.name == handler_name("terminate"));
     let first = if has_init { local(l, &handler_name("init"), &[s.clone()]) } else { s.clone() };
-    let mut init_body = Vec::new();
+    // Where `Potion.watch@` sends the request to suspend a busy server, so
+    // that it comes before the messages that wait already:
+    //   erlang:put('$potion_urgent', erlang:alias([priority])).
+    let urgent = remote(l, "erlang", "alias", &[list_of(l, &[format!("{{atom,{l},priority}}")])]);
+    let mut init_body = vec![remote(l, "erlang", "put", &[format!("{{atom,{l},'$potion_urgent'}}"), urgent])];
     if has_terminate {
         // So that `terminate` runs when the supervisor stops the server.
         init_body.push(remote(l, "erlang", "process_flag", &[format!("{{atom,{l},trap_exit}}"), format!("{{atom,{l},true}}")]));

@@ -88,15 +88,12 @@ reload(Mods, From, To) ->
 %% The servers of Mods (with a copy of each state), and the processes that
 %% still run old code of any Potion module (from the update before). A
 %% busy server is waited for, `wait` milliseconds or `infinity`, while
-%% `caller` lives: `{busy, [{Pid, Module}]}` when it did not answer in time.
+%% `caller` lives; `busy` has those that did not answer in time.
 inspect(Mods, #{caller := Caller, wait := Wait}) ->
-    case states(Mods, deadline(Wait), Caller, fun(F, Args) -> io:format(F, Args) end) of
-        {ok, Servers} ->
-            Potion = [M || {M, _} <- code:all_loaded(), is_potion(M), erlang:check_old_code(M)],
-            OldCode = [{P, [M || M <- Potion, erlang:check_process_code(P, M)]} || P <- erlang:processes()],
-            #{servers => Servers, old_code => [{P, Ms} || {P, Ms} <- OldCode, Ms =/= []]};
-        {busy, Busy} -> {busy, Busy}
-    end.
+    {Servers, Busy} = states(servers(Mods), deadline(Wait), Caller, fun(F, Args) -> io:format(F, Args) end),
+    Potion = [M || {M, _} <- code:all_loaded(), is_potion(M), erlang:check_old_code(M)],
+    OldCode = [{P, [M || M <- Potion, erlang:check_process_code(P, M)]} || P <- erlang:processes()],
+    #{servers => Servers, busy => Busy, old_code => [{P, Ms} || {P, Ms} <- OldCode, Ms =/= []]}.
 
 servers(Mods) ->
     [{P, M} || P <- erlang:processes(), {M, init, 1} <- [initial_call(P)], lists:member(M, Mods)].
@@ -109,18 +106,18 @@ now_ms() -> erlang:monotonic_time(millisecond).
 left(infinity) -> infinity;
 left(Deadline) -> max(0, Deadline - now_ms()).
 
-%% {ok, [{Pid, Module, State}]} once every server of Mods answered, or
-%% {busy, [{Pid, Module}]} at the deadline. The servers go on working
+%% {[{Pid, Module, State}], Busy}, once every server answered or at the
+%% deadline: Busy are the [{Pid, Module}] that did not. The servers go on working
 %% meanwhile. Each is asked once, by a process of its own.
-states(Mods, Deadline, Caller, Tell) ->
+states(Servers, Deadline, Caller, Tell) ->
     Asked = maps:from_list([{element(2, spawn_monitor(fun() -> exit({state, sys:get_state(P, infinity)}) end)), {P, M}}
-                            || {P, M} <- servers(Mods)]),
+                            || {P, M} <- Servers]),
     Alive = watch_caller(Caller),
     try states(Asked, Deadline, Alive, Tell, now_ms() + 1000, [])
     after unwatch_caller(Alive)
     end.
 
-states(Asked, _, _, _, _, Got) when map_size(Asked) =:= 0 -> {ok, Got};
+states(Asked, _, _, _, _, Got) when map_size(Asked) =:= 0 -> {Got, []};
 states(Asked, Deadline, Alive, Tell, TellAt, Got) ->
     Wait = min(left(Deadline), left(TellAt)), %% (a number is less than `infinity`)
     receive
@@ -133,7 +130,7 @@ states(Asked, Deadline, Alive, Tell, TellAt, Got) ->
     after Wait ->
             Busy = maps:values(Asked),
             case left(Deadline) of
-                0 -> [erlang:demonitor(Ref, [flush]) || Ref <- maps:keys(Asked)], {busy, Busy};
+                0 -> [erlang:demonitor(Ref, [flush]) || Ref <- maps:keys(Asked)], {Got, Busy};
                 _ -> Tell("waiting for busy servers: ~ts~n", [counted(Busy)]),
                      states(Asked, Deadline, Alive, Tell, infinity, Got)
             end
@@ -150,43 +147,67 @@ counted(Servers) ->
     ByModule = lists:foldl(fun({_, M}, Acc) -> maps:update_with(M, fun(N) -> N + 1 end, 1, Acc) end, #{}, Servers),
     lists:join(", ", [io_lib:format("~s (~b server(s))", [name(M), N]) || {M, N} <- lists:sort(maps:to_list(ByModule))]).
 
-%% Suspends every server of Mods, or none: {ok, [{Pid, Module}], Forced},
-%% or {error, Why} with all of them running.
+%% Suspends every server of Mods, or none: {ok, [{Pid, Module}], Forced,
+%% Late}, or {error, Why} with all of them running.
 %%
 %% A busy server is waited for while no other is suspended: one it calls
 %% could not answer, and the `call` would time out. For the same reason
 %% a server that is busy again when it should be suspended lets all go on
 %% before the next try, within less than a `call`'s 5 seconds.
 %%
+%% Those still busy after `wait` are Late ([{Finisher, Pid, Module}], see
+%% finisher/2) when `busy` is `later`, restarted when it is `restart`, and
+%% an error when it is `stop`.
+%%
 %% `agree` sees the states no server can change any more, before the code
-%% is loaded: {ok, Forced} (the servers to restart, with why) or {error, Why}.
+%% is loaded ({Pid, Module, State}, and {Pid, Module} for one that is
+%% late): {ok, Forced} (the servers to restart, with why) or {error, Why}.
 hold(Mods, #{wait := Wait} = How) ->
-    hold(Mods, How, deadline(Wait), 1000).
+    hold(Mods, How, deadline(Wait), 1000, []).
 
-hold(Mods, #{caller := Caller, busy := OnBusy, tell := Tell, agree := Agree} = How, Deadline, Pause) ->
-    case states(Mods, Deadline, Caller, Tell) of
-        {ok, _} ->
-            case hold_all(Mods, Agree, [], #{}) of
+hold(Mods, #{caller := Caller, tell := Tell} = How, Deadline, Pause, Late) ->
+    %% An idle server has time to answer, whatever is left.
+    Until = case Deadline of infinity -> infinity; _ -> max(Deadline, now_ms() + 500) end,
+    case states(servers(Mods) -- Late, Until, Caller, Tell) of
+        {_, []} ->
+            case hold_all(Mods, How, Late) of
                 {busy, Busy} ->
                     case left(Deadline) of
-                        0 -> still_busy(Mods, How, OnBusy, Busy);
+                        0 -> still_busy(Mods, How, Busy, Late);
                         Left ->
                             timer:sleep(min(Left, Pause)),
-                            hold(Mods, How, Deadline, min(Pause * 2, 30000))
+                            hold(Mods, How, Deadline, min(Pause * 2, 30000), Late)
                     end;
                 Done -> Done
             end;
-        {busy, Busy} -> still_busy(Mods, How, OnBusy, Busy)
+        {_, Busy} -> still_busy(Mods, How, Busy, Late)
     end.
 
-still_busy(_, _, stop, Busy) -> {error, {busy, Busy}};
-still_busy(Mods, How, restart, Busy) ->
+still_busy(_, #{busy := stop}, Busy, _) -> {error, {busy, Busy}};
+still_busy(Mods, #{busy := restart} = How, Busy, _) ->
     report([{M, restart(P, M, busy)} || {P, M} <- Busy]),
-    hold(Mods, How).
+    hold(Mods, How);
+still_busy(Mods, #{busy := later} = How, Busy, Late) ->
+    %% One without the way to suspend it before its other messages (it
+    %% should not exist: the code this update replaces makes it).
+    case [S || {P, _} = S <- Busy, urgent(P) =:= none, is_process_alive(P)] of
+        [] -> hold(Mods, How, now_ms(), 0, Busy ++ Late);
+        No -> {error, {busy, No}}
+    end.
+
+hold_all(Mods, #{agree := Agree}, Late) ->
+    case attempt(fun() -> Agree(Late) end) of
+        {ok, Forced} ->
+            case hold_all(Mods, Agree, Late, [], Forced) of
+                {ok, Held, All} -> {ok, Held, All, [{finisher(P, urgent(P)), P, M} || {P, M} <- Late]};
+                Other -> Other
+            end;
+        {error, Why} -> {error, Why}
+    end.
 
 %% Servers that start meanwhile are suspended too.
-hold_all(Mods, Agree, Held, Forced) ->
-    case [S || S <- servers(Mods), not lists:member(S, Held)] of
+hold_all(Mods, Agree, Late, Held, Forced) ->
+    case (servers(Mods) -- Late) -- Held of
         [] -> {ok, Held, Forced};
         New ->
             Tried = suspend(New),
@@ -196,12 +217,49 @@ hold_all(Mods, Agree, Held, Forced) ->
                 [] ->
                     States = [{P, M, S} || {P, M} <- Now, {ok, S} <- [attempt_ok(fun() -> sys:get_state(P) end)]],
                     case attempt(fun() -> Agree(States) end) of
-                        {ok, More} -> hold_all(Mods, Agree, All, maps:merge(Forced, More));
+                        {ok, More} -> hold_all(Mods, Agree, Late, All, maps:merge(Forced, More));
                         {error, Why} -> release(All), {error, Why}
                     end;
                 Busy -> release(All), {busy, Busy}
             end
     end.
+
+%% Where a message comes before all that wait in the server's mailbox
+%% (made by the generated `init/1`), or `none`.
+urgent(P) ->
+    case erlang:process_info(P, dictionary) of
+        {dictionary, D} -> proplists:get_value('$potion_urgent', D, none);
+        undefined -> none
+    end.
+
+%% A process that suspends the busy server P as soon as its work ends, and
+%% then runs the function it is sent as {go, Fun} (the new code is loaded:
+%% the server's state is converted), or on `stop` only lets it go on.
+%% The request is in P's mailbox when this returns, before every other
+%% message there: P handles none with the new code and its old state.
+finisher(P, Urgent) ->
+    Me = self(),
+    {W, Started} =
+        spawn_monitor(
+          fun() ->
+                  Caller = erlang:monitor(process, Me),
+                  Server = erlang:monitor(process, P),
+                  Asked = make_ref(),
+                  Urgent =:= none orelse erlang:send(Urgent, {system, {self(), Asked}, suspend}, [priority]),
+                  Me ! {suspending, self()},
+                  receive
+                      {go, Fun} ->
+                          receive
+                              {Asked, _} -> put('$potion_said', []), Fun();
+                              {'DOWN', Server, process, _, _} -> ok
+                          end;
+                      stop -> attempt(fun() -> sys:resume(P, infinity) end);
+                      {'DOWN', Caller, process, _, _} -> attempt(fun() -> sys:resume(P, infinity) end)
+                  end
+          end),
+    receive {suspending, W} -> ok; {'DOWN', Started, process, _, _} -> ok end,
+    erlang:demonitor(Started, [flush]),
+    W.
 
 %% All at once: [{Pid, Module, ok | busy | gone}].
 suspend(Servers) ->
@@ -235,12 +293,13 @@ attempt_ok(F) ->
 %% `bin/<name> update`, in the running system: Spec has mods (the changed
 %% modules that are loaded), from and to (versions), release (the
 %% unpacked release to install), wait (how long to wait for busy servers),
+%% busy (what then: see hold/2),
 %% planner (a process of the update's: gives {Ref, [{Pid, Why}]}, the
 %% servers that would lose their state, for {plan, Pid, Ref, States}) and
 %% allow_restart. Gives {ok, Messages}, {untouched, Why, Messages} (every
 %% server runs on as before) or {error, Why, Messages}; the release is
 %% made permanent only after every state is converted.
-update(#{mods := Mods, from := From, to := To, release := Vsn, wait := Wait, planner := Planner, allow_restart := Allow} = Spec) ->
+update(#{mods := Mods, from := From, to := To, release := Vsn, wait := Wait, busy := Busy, planner := Planner, allow_restart := Allow} = Spec) ->
     Output = group_leader(),
     %% Logged by the system itself, not on `update`'s output.
     case whereis(user) of
@@ -260,7 +319,7 @@ update(#{mods := Mods, from := From, to := To, release := Vsn, wait := Wait, pla
                    end
            end,
     Result = try change(Mods, From, To, Load,
-                        #{caller => Planner, wait => Wait, busy => stop,
+                        #{caller => Planner, wait => Wait, busy => Busy,
                           tell => fun(F, Args) -> io:format(Output, F, Args) end,
                           agree => fun(States) -> planned(Planner, Allow, States) end})
              catch
@@ -288,7 +347,7 @@ planned(Planner, Allow, States) ->
             erlang:demonitor(Ref, [flush]),
             case Restarts =:= [] orelse Allow of
                 true -> {ok, maps:from_list(Restarts)};
-                false -> {error, {restart, [{M, Why} || {P, Why} <- Restarts, {Q, M, _} <- States, P =:= Q]}}
+                false -> {error, {restart, [{M, Why} || {P, Why} <- Restarts, S <- States, element(1, S) =:= P, M <- [element(2, S)]]}}
             end;
         {'DOWN', Ref, process, _, _} -> {error, caller_gone}
     end.
@@ -299,12 +358,14 @@ planned(Planner, Allow, States) ->
 %% not all be suspended, or `agree` said no.
 change(Mods, From, To, Load, How) ->
     case hold(Mods, How) of
-        {ok, Suspended, Forced} -> changed(Mods, From, To, Load, Suspended, Forced);
+        {ok, Suspended, Forced, Late} -> changed(Mods, From, To, Load, Suspended, Forced, Late);
         {error, Why} -> {untouched, Why}
     end.
 
-%% Forced: servers to restart instead.
-changed(Mods, From, To, Load, Suspended, Forced) ->
+%% Forced: servers to restart instead. Late: busy ones, which go on in the
+%% code before until their work ends (never when going back: only the code
+%% that is replaced could convert their states).
+changed(Mods, From, To, Load, Suspended, Forced, Late) ->
     try
         Dir = case 'Potion.migrate@':key(To) < 'Potion.migrate@':key(From) of
                   true -> down;
@@ -331,6 +392,14 @@ changed(Mods, From, To, Load, Suspended, Forced) ->
                                    error -> server(P, M, Dir, From, To, Old, proplists:get_value(P, Down, ok))
                                end} || {P, M} <- Suspended],
                 report(Results),
+                [W ! {go, fun() ->
+                                  report([{M, case maps:find(P, Forced) of
+                                                  {ok, Why} -> resume(P), restart(P, M, Why);
+                                                  error -> server(P, M, Dir, From, To, Old, ok)
+                                              end}])
+                          end} || {W, P, M} <- Late],
+                Late =:= [] orelse
+                    say("still busy, converted when their work ends: ~ts~n", [counted([{P, M} || {_, P, M} <- Late])]),
                 [supervisor_changed(P, S) || {P, S} <- Sups],
                 {ok, Failed};
             {error, Why} ->
@@ -338,7 +407,8 @@ changed(Mods, From, To, Load, Suspended, Forced) ->
         end
     after
         %% Whatever happened, no server stays suspended.
-        release(Suspended)
+        release(Suspended),
+        [W ! stop || {W, _, _} <- Late]
     end.
 
 %% `Settings: once Main.load()` in a `provide` block (src/provide.rs): the

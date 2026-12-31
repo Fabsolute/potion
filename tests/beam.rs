@@ -17378,6 +17378,7 @@ fn release_update() {
                server Cache(n: int = 7) { export call n(c: Cache): int { return c.n; } }\n\
                server Counter(count: int = 0) {\n\
                    export call tag(c: Counter): string { return \"v1\"; }\n\
+                   export cast nap(c: Counter, ms: int): Counter { sleep(ms); return c; }\n\
                    export cast work(c: Counter, jobs: int): Counter { sleep(4500); if (jobs > 1) { App.Counter.work(jobs - 1); } return c; }\n\
                    export cast add(c: Counter, k: int): Counter { return {...c, count: c.count + k}; }\n\
                    export call value(c: Counter): int { return c.count; }\n\
@@ -17409,6 +17410,7 @@ fn release_update() {
                        downgrade count(total: int): int { return total / 10; }\n\
                    }\n\
                    export call tag(c: Counter): string { return \"v2\"; }\n\
+                   export cast nap(c: Counter, ms: int): Counter { sleep(ms); return c; }\n\
                    export cast work(c: Counter, jobs: int): Counter { sleep(4500); if (jobs > 1) { App.Counter.work(jobs - 1); } return c; }\n\
                    export cast add(c: Counter, k: int): Counter { return {...c, total: c.total + k}; }\n\
                    export call value(c: Counter): int { return c.total; }\n\
@@ -17595,15 +17597,28 @@ fn release_update() {
     // The spawned process still runs 0.2's code: the next update stops.
     let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
     assert!(!ok && out.contains("still run code from the update before"), "{out}");
-    // Without it: up again, the state converted again.
+    // Without it: up again, the state converted again. With --timeout,
+    // Counter ends its work in 0.1's code, and is converted before it
+    // takes the messages that wait already.
     assert!(holder.starts_with('<'), "{holder}");
     assert_eq!(
         call("length([exit(P, kill) || P <- rpc:call(N, erlang, processes, []), rpc:call(N, erlang, process_info, [P, initial_call]) =:= {initial_call, {'Potion.Trial', wait, 0}}])"),
         "1"
     );
-    let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--timeout", "0"]);
+    assert!(!ok && out.contains("--timeout 0: give a whole number of seconds"), "{out}");
+    assert_eq!(call("[rpc:call(N, 'Potion.Counter', F, ['Potion.App.Counter', A]) || {F, A} <- [{nap, 20000}, {add, 1}, {add, 1}]]"), "[ok,ok,ok]");
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart", "--timeout", "1"]);
     assert!(ok, "{out}");
-    assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "50");
+    assert!(out.contains("Counter: 1 server(s) still busy, converted when their work ends"), "{out}");
+    assert!(out.contains("still busy, converted when their work ends: Counter (1 server(s))"), "{out}");
+    // The next update: it still runs 0.1's code; going back needs its state.
+    let (ok, out) = update(&[v1.to_str().unwrap(), "--timeout", "1"]);
+    assert!(!ok && out.contains("still run code from the update before"), "{out}");
+    // 5 * 10, then the two that waited.
+    assert_eq!(call("rpc:call(N, gen_server, call, ['Potion.App.Counter', {value}, 60000])"), "52");
+    assert!(std::fs::read_to_string(root.join("start.err")).unwrap().contains("Counter: state kept (1 server(s))")
+        || std::fs::read_to_string(root.join("start.log")).unwrap().contains("Counter: state kept (1 server(s))"));
 
     // Started again: the version made permanent.
     drop(node);

@@ -378,6 +378,7 @@ extern module erlang {
     unchecked function node as node_of(process: pid<void>): atom;
     // Never returns.
     unchecked function exit as exit_with(reason: unknown): unknown;
+    unchecked function alias(options: list<atom>): unknown;
 }
 extern module erlang as Running {
     unchecked function get(key: atom): list<(ref<#open>, Fn<void>)> | #undefined;
@@ -1472,6 +1473,9 @@ module "Potion.monitor@" {
 module "Potion.migrate@" {
     // A server's `code_change/3`: `extra = (#potion, from, to)` goes up.
     export function code_change(m: unknown, old: unknown, s: unknown, extra: unknown): unknown {
+        // As the generated `init/1`: a server started by code from before
+        // that had it gets it here.
+        erlang.put(#"$potion_urgent", erlang.alias([#priority]));
         if (const (#potion, from, to) = extra) {
             return convert(m, #up, from, to, s, #own);
         }

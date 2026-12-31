@@ -262,7 +262,7 @@ fn bin_script(p: &Project, erts: &str, otp: &str) -> String {
 #   bin/{name} start                       start the application (foreground)
 #   bin/{name} run Module function [args]  call a function, print its result
 #   bin/{name} migrate                     apply the [sql] schema's new files
-#   bin/{name} update <package> [--check] [--allow-restart]
+#   bin/{name} update <package> [--check] [--allow-restart] [--timeout <seconds>]
 #                                          put another version into the running
 #                                          system, keeping the servers' states
 set -e
@@ -396,7 +396,7 @@ usage() {{
     echo "usage: bin/$name start [--name $name@<this machine's IPv4 address> [--port <port>]]" >&2
     echo "       bin/$name run Module function [erlang-term-args...]" >&2
     echo "       bin/$name migrate" >&2
-    echo "       bin/$name update <package.tar.gz> [--check] [--allow-restart]" >&2
+    echo "       bin/$name update <package.tar.gz> [--check] [--allow-restart] [--timeout <seconds>]" >&2
     exit 1
 }}
 case "${{1:-}}" in

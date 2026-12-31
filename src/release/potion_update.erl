@@ -1,4 +1,4 @@
-%% `bin/<name> update <package> [--check] [--allow-restart]`: puts another
+%% `bin/<name> update <package> [--check] [--allow-restart] [--timeout <seconds>]`: puts another
 %% version of the release, a package made by `potion release`, into the
 %% running system, without stopping it. It runs in a VM of its own, which
 %% connects to the running system's node (`<name>@localhost`, on the
@@ -11,8 +11,11 @@
 %%    needs a full restart: it is said, and nothing is touched.
 %% 2. The running system gives the states of the servers of the changed
 %%    modules, and the processes still on old code from the update before
-%%    (any of them stops the update). A busy server is waited for;
-%%    nothing is touched meanwhile.
+%%    (any of them stops the update). A busy server is waited for, without
+%%    a limit unless `--timeout` gives one; nothing is touched meanwhile.
+%%    One still busy then goes on in the code before, and its state is
+%%    converted when its work ends; going back, it stops the update (only
+%%    the replaced code could convert it).
 %% 3. Here, with the two versions' code loaded in this VM, each state is
 %%    planned and converted as a copy (`Potion.migrate@`, lib/Core.potion): a server
 %%    that would start from its initial state stops the update, unless
@@ -40,7 +43,9 @@ main() ->
     halt(Code).
 
 run(Root, Name, _Vsn, Args) ->
-    {Package, Check, AllowRestart} = options(Args, undefined, false, false),
+    {Package, #{check := Check, allow_restart := AllowRestart, timeout := Timeout}} =
+        options(Args, undefined, #{check => false, allow_restart => false, timeout => infinity}),
+    Deadline = case Timeout of infinity -> infinity; _ -> now_ms() + Timeout * 1000 end,
     App = list_to_atom(Name),
     Node = connect(Name),
     Current = current_release(Node),
@@ -69,12 +74,14 @@ run(Root, Name, _Vsn, Args) ->
                   false -> up
               end,
         Mods = [M || M <- Changed, not internal(M)],
-        #{servers := Servers, old_code := OldCode} = agent(Node, NewEbin, inspect, [Mods, #{caller => self(), wait => infinity}]),
+        #{servers := Servers, busy := Busy, old_code := OldCode} =
+            agent(Node, NewEbin, inspect, [Mods, #{caller => self(), wait => left(Deadline)}]),
         OldCode =:= [] orelse
             fail("these processes still run code from the update before (and would be closed): ~ts; "
                  "nothing was changed", [lists:join(", ", [io_lib:format("~p (~ts)", [P, names(Ms)]) || {P, Ms} <- OldCode])]),
         Plan = planner(Dir, From, To, Mods, OldEbin, NewEbin),
-        Plans = Plan(Servers),
+        Dir =:= down andalso Busy =/= [] andalso still_busy(Busy),
+        Plans = Plan(Servers ++ Busy),
         say("~s ~s -> ~s~n", [Name, Current, New]),
         show(Added, Changed, Removed, Plans),
         Restarts = [{P, Why} || {P, _, {restart, Why}} <- Plans],
@@ -83,7 +90,8 @@ run(Root, Name, _Vsn, Args) ->
             Restarts =/= [], not AllowRestart -> lose_state(length(Restarts));
             true ->
                 install(Node, Root, Work, Name, App, Current, New, NewEbin, Added, Changed, Removed),
-                Spec0 = #{mods => Mods, from => From, to => To, release => New, wait => infinity,
+                Spec0 = #{mods => Mods, from => From, to => To, release => New, wait => left(Deadline),
+                          busy => case Dir of up -> later; down -> stop end,
                           planner => spawn_link(fun() -> answer(Plan) end), allow_restart => AllowRestart},
                 %% Tests only: an install that fails, after the states went down.
                 Spec = case os:getenv("POTION_TEST_INSTALL_FAILS") of
@@ -95,6 +103,7 @@ run(Root, Name, _Vsn, Args) ->
                         [say("~ts", [S]) || S <- Said],
                         say("~s is now ~s~n", [Name, New]),
                         0;
+                    {untouched, {busy, Busy2}, _} -> still_busy(Busy2);
                     {untouched, {restart, Lost}, _} ->
                         %% Their states changed since they were first read.
                         show([], [], [], [{none, M, {restart, W}} || {M, W} <- Lost]),
@@ -112,13 +121,30 @@ run(Root, Name, _Vsn, Args) ->
         _ = file:del_dir_r(Work)
     end.
 
-options([], undefined, _, _) -> fail("usage: bin/<name> update <package.tar.gz> [--check] [--allow-restart]", []);
-options([], P, C, A) -> {P, C, A};
-options(["--check" | Rest], P, _, A) -> options(Rest, P, true, A);
-options(["--allow-restart" | Rest], P, C, _) -> options(Rest, P, C, true);
-options(["-" ++ _ = O | _], _, _, _) -> fail("unknown option `~ts`", [O]);
-options([F | Rest], undefined, C, A) -> options(Rest, F, C, A);
-options([F | _], _, _, _) -> fail("one package at a time (`~ts`)", [F]).
+options([], undefined, _) -> fail("usage: bin/<name> update <package.tar.gz> [--check] [--allow-restart] [--timeout <seconds>]", []);
+options([], P, O) -> {P, O};
+options(["--check" | Rest], P, O) -> options(Rest, P, O#{check := true});
+options(["--allow-restart" | Rest], P, O) -> options(Rest, P, O#{allow_restart := true});
+options(["--timeout"], _, _) -> fail("--timeout needs a number of seconds, as in --timeout 60", []);
+options(["--timeout", T | Rest], P, O) ->
+    case string:to_integer(T) of
+        {Seconds, ""} when Seconds > 0 -> options(Rest, P, O#{timeout := Seconds});
+        _ -> fail("--timeout ~ts: give a whole number of seconds, 1 or more, as in --timeout 60", [T])
+    end;
+options(["-" ++ _ = X | _], _, _) -> fail("unknown option `~ts`", [X]);
+options([F | Rest], undefined, O) -> options(Rest, F, O);
+options([F | _], _, _) -> fail("one package at a time (`~ts`)", [F]).
+
+now_ms() -> erlang:monotonic_time(millisecond).
+
+left(infinity) -> infinity;
+left(Deadline) -> max(0, Deadline - now_ms()).
+
+still_busy(Servers) ->
+    Count = fun(M) -> length([M || {_, N} <- Servers, N =:= M]) end,
+    fail("still busy: ~ts; going back needs their states before the code is replaced (nothing was changed)",
+         [lists:join(", ", [io_lib:format("~ts (~b server(s))", [name(M), Count(M)])
+                            || M <- lists:usort([M || {_, M} <- Servers])])]).
 
 lose_state(N) ->
     fail("~b server(s) would start again from the initial state and lose their state; "
@@ -235,15 +261,26 @@ agent(Node, NewEbin, F, Args) ->
     Beam = code:which('Potion.watch@'),
     {ok, Bin} = file:read_file(Beam),
     _ = NewEbin,
-    _ = rpc:call(Node, code, purge, ['Potion.watch@']),
-    {module, _} = rpc:call(Node, code, load_binary, ['Potion.watch@', Beam, Bin]),
+    %% Processes of the update before may still wait there for a busy
+    %% server: the code is loaded only when it is another, and never
+    %% closes them.
+    {ok, {_, Sum}} = beam_lib:md5(Bin),
+    case rpc:call(Node, erlang, get_module_info, ['Potion.watch@', md5]) of
+        Sum -> ok;
+        _ ->
+            rpc:call(Node, code, soft_purge, ['Potion.watch@']) =:= true orelse
+                fail("servers are still busy with work from before the last update; nothing was changed", []),
+            {module, _} = rpc:call(Node, code, load_binary, ['Potion.watch@', Beam, Bin])
+    end,
     case rpc:call(Node, 'Potion.watch@', F, Args, infinity) of
         {badrpc, Why} -> fail("the running system did not answer: ~tp", [Why]);
         R -> R
     end.
 
 %% A function from servers with their states to a plan of each:
-%% {Pid, Module, ok | {restart, Why}}. The older version's
+%% {Pid, Module, ok | later | {restart, Why}}. A busy server is given
+%% without its state, {Pid, Module}: `later`, or a restart that the fields'
+%% types show already. The older version's
 %% code says what its states are, the newer one converts (going down:
 %% back), on copies of the states.
 planner(Dir, From, To, Mods, OldEbin, NewEbin) ->
@@ -255,7 +292,22 @@ planner(Dir, From, To, Mods, OldEbin, NewEbin) ->
     load(Mods, OlderEbin),
     Older = maps:from_list([{M, M:'$potion_state'()} || M <- Mods, erlang:function_exported(M, '$potion_state', 0)]),
     load(Mods, NewerEbin),
-    fun(Servers) -> [{P, M, plan_one(Dir, From, To, M, Older, State)} || {P, M, State} <- Servers] end.
+    fun(Servers) ->
+            [case S of
+                 {P, M, State} -> {P, M, plan_one(Dir, From, To, M, Older, State)};
+                 {P, M} -> {P, M, plan_busy(Dir, From, To, M, Older)}
+             end || S <- Servers]
+    end.
+
+plan_busy(Dir, From, To, M, Older) ->
+    case erlang:function_exported(M, '$potion_state', 0) andalso maps:is_key(M, Older) of
+        false -> later;
+        true ->
+            case 'Potion.migrate@':plan(M, Dir, From, To, Older, []) of
+                ok -> later;
+                Restart -> Restart
+            end
+    end.
 
 load(Mods, Ebin) ->
     [begin
@@ -295,6 +347,8 @@ show(Added, Changed, Removed, Plans) ->
       fun(M, Rs) ->
               Kept = length([ok || ok <- Rs]),
               Kept > 0 andalso say("  ~s: state kept (~b server(s))~n", [name(M), Kept]),
+              Later = length([later || later <- Rs]),
+              Later > 0 andalso say("  ~s: ~b server(s) still busy, converted when their work ends~n", [name(M), Later]),
               case [W || {restart, W} <- Rs] of
                   [] -> ok;
                   [W | _] = Ws ->

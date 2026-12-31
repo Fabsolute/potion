@@ -400,6 +400,7 @@ bin/shop update shop-0.2.0.tar.gz --check          # only shows the plan
 bin/shop update shop-0.2.0.tar.gz                  # updates
 bin/shop update shop-0.1.0.tar.gz                  # goes back
 bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its state
+bin/shop update shop-0.2.0.tar.gz --timeout 60     # waits 60 seconds for busy servers
 ```
 
 - Each server of a changed module keeps its state, converted by the rules
@@ -417,6 +418,15 @@ bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its 
 - A busy server (one in a long `call` or `cast`) is waited for, by `--check`
   too: `update` says which, and the system goes on as before until it has
   answered. Ctrl-C stops waiting, and nothing was changed.
+- `--timeout <seconds>` limits the wait. The update then goes on without the
+  servers that are still busy: each ends the work it is in with the code
+  before, then its state is converted, before it takes its next message.
+  Their states cannot be tried on a copy. A type that changed with no
+  `upgrade` stops the update as always, but a conversion that fails
+  later starts that server again from its initial state, and is logged.
+  Until its work ends, such a server stops the next update (it still runs
+  the code before). Going back, a busy server stops the update: only the
+  code being replaced could convert its state.
 - In the real step, the servers are suspended (or none, while one of them is
   busy again), their states are checked once more now that they cannot
   change, OTP's release_handler loads the new code, each state is converted
