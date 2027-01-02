@@ -40,7 +40,8 @@ USAGE:
     potion migrate            apply the [sql] schema's files that the database has
                               not had yet, through the supervisor's database
                               entry (only that entry is started)
-    potion deps  [update]     fetch and compile the project's Hex dependencies
+    potion deps  [update | --locked]
+                              fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
 
@@ -67,6 +68,8 @@ OPTIONS:
     --keep-abstr  Keep the Erlang abstract format file (Potion.<Module>.abstr) erlc compiled
     --clean       Delete what earlier builds made and compile everything anew
                   (`build`, `test`, `release`; Hex packages stay)
+    --locked      Stop with an error where potion.lock would change, for CI
+                  (`deps`, `build`, `test`, `release`)
     --no-nif      Do not build the Rust NIF for pure functions (BEAM code only;
                   implies --beam-fallback)
     --beam-fallback
@@ -95,6 +98,8 @@ struct Opts {
     watch: bool,
     /// `--clean`: nothing of earlier builds is used.
     clean: bool,
+    /// `--locked`: an error where `potion.lock` would change.
+    locked: bool,
     /// `--name shop@10.0.0.5` (`start`, `run`): a node of that name.
     name: Option<String>,
     rest: Vec<String>,
@@ -132,6 +137,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut target = None;
     let mut watch = false;
     let mut clean = false;
+    let mut locked = false;
     let mut name = None;
     let mut lines = Vec::new();
     let mut it = args.iter();
@@ -152,6 +158,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
             "--watch" => watch = true,
             "--clean" => clean = true,
+            "--locked" => locked = true,
             "--name" => name = Some(it.next().ok_or("--name needs the node's name, as in `--name shop@10.0.0.5`")?.clone()),
             _ if a.ends_with(".potion") => {
                 files.push(PathBuf::from(a));
@@ -166,7 +173,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, clean, name, rest, lines })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, clean, locked, name, rest, lines })
 }
 
 fn main() -> ExitCode {
@@ -281,19 +288,25 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("published {} {}", built.name, built.version);
         return Ok(());
     }
+    if opts.locked && !matches!(cmd, "deps" | "build" | "test" | "release") {
+        return Err("error: `--locked` is an option of `potion deps`, `potion build`, `potion test` and `potion release`".into());
+    }
+    let locked = if opts.locked { potion::deps::Fetch::Exact } else { potion::deps::Fetch::Locked };
     if cmd == "deps" {
         let project = match potion::project::Project::find(Path::new(".")) {
             Some(p) => p.map_err(|e| format!("error: {e}"))?,
             None => return Err(format!("error: `deps` needs a {} in this directory or above", potion::project::FILE)),
         };
         let fetch = match opts.rest.first().map(String::as_str) {
-            None => potion::deps::Fetch::Locked,
+            None => locked,
+            Some("update") if opts.locked => return Err("error: `deps update` changes potion.lock, and `--locked` forbids it".into()),
             Some("update") => potion::deps::Fetch::UpdateAll,
             Some(other) => return Err(format!("error: unknown `deps` command `{other}`")),
         };
+        // (Also where nothing is fetched: what the next build would say.)
+        let mut lock = potion::lock::Lock::read(&project.root).map_err(|e| format!("error: {e}"))?;
         // Crates: Cargo resolves them again, to the newest versions, at the next build.
         if fetch == potion::deps::Fetch::UpdateAll && !project.rust_dependencies.is_empty() {
-            let mut lock = potion::lock::Lock::read(&project.root).map_err(|e| format!("error: {e}"))?;
             lock.rust.clear();
             lock.write(&project.root).map_err(|e| format!("error: {e}"))?;
             println!("Rust crates: newest versions at the next build");
@@ -398,7 +411,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // Hex packages: fetched (if needed) and compiled first: Potion packages
     // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run" | "start" | "release" | "test" | "repl" | "migrate") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start" | "release" | "test" | "repl" | "migrate") => potion::deps::ensure(p, locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut outputs = match &project {
@@ -495,6 +508,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
 
+    let fetched = project.as_ref().filter(|_| opts.locked).map(potion::deps::dir);
     let mut linux_nifs = Vec::new();
     let mut loaded: Vec<(String, String)> = Vec::new();
     // Every module's code, then all of them compiled at once.
@@ -531,7 +545,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         if !opts.keep_abstr {
             let _ = std::fs::remove_file(&forms_path);
         }
-        let nif = if opts.no_nif { None } else { potion::build_nif(out, out_dir, None)? };
+        let nif = if opts.no_nif { None } else { potion::build_nif_with(out, out_dir, None, fetched.as_deref())? };
         if cmd == "build" {
             if stale.contains(&forms_path) {
                 println!("wrote {}", beam.display());

@@ -113,6 +113,9 @@ fn run_mix(project: &Project, args: &[&str]) -> Result<(), String> {
 pub enum Fetch {
     /// Use the versions in `potion.lock`; only fetch what is missing.
     Locked,
+    /// The same, but an error if `potion.lock` does not have all of them: it
+    /// is never changed (`--locked`).
+    Exact,
     /// Update every package to the newest version the requirements allow.
     UpdateAll,
 }
@@ -131,7 +134,7 @@ pub fn ensure(project: &Project, fetch: Fetch) -> Result<Vec<PathBuf>, String> {
     let mix_lock = dir.join("mix.lock");
     let stamp_path = dir.join(".stamp");
     let stamp = format!("{exs}\n{}", lock.mix_lock());
-    if fetch == Fetch::Locked && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
+    if fetch != Fetch::UpdateAll && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
         return code_paths(project);
     }
     std::fs::write(dir.join("mix.exs"), &exs).map_err(|e| e.to_string())?;
@@ -152,12 +155,19 @@ pub fn ensure(project: &Project, fetch: Fetch) -> Result<Vec<PathBuf>, String> {
     run_mix(project, &["local.hex", "--force", "--if-missing"])?;
     run_mix(project, &["local.rebar", "--force", "--if-missing"])?;
     match fetch {
-        Fetch::Locked => run_mix(project, &["deps.get"])?,
+        Fetch::Locked | Fetch::Exact => run_mix(project, &["deps.get"])?,
         Fetch::UpdateAll => run_mix(project, &["deps.update", "--all"])?,
     }
+    let before = lock.clone();
+    let resolved = std::fs::read_to_string(&mix_lock).map_err(|e| format!("cannot read {}: {e}", mix_lock.display()))?;
+    lock.set_mix_lock(&resolved).map_err(|e| format!("{}: {e}", mix_lock.display()))?;
+    if fetch == Fetch::Exact {
+        lock.same_as(&before, &project.root)?;
+    }
     run_mix(project, &["deps.compile"])?;
-    lock.set_mix_lock(&std::fs::read_to_string(&mix_lock).unwrap_or_default()).map_err(|e| format!("{}: {e}", mix_lock.display()))?;
-    lock.write(&project.root)?;
+    if fetch != Fetch::Exact {
+        lock.write(&project.root)?;
+    }
     let stamp = format!("{exs}\n{}", lock.mix_lock());
     std::fs::write(&stamp_path, stamp).map_err(|e| e.to_string())?;
     code_paths(project)

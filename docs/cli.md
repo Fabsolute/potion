@@ -11,7 +11,7 @@ potion migrate
 potion start [--watch] [--name <node>]
 potion package [--lib] [-o <dir>]
 potion publish [--lib] [--dry-run]
-potion deps  [update]
+potion deps  [update | --locked]
 ```
 
 ## Commands
@@ -73,6 +73,10 @@ potion deps  [update]
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.
+- `--locked` (`deps`, `build`, `test`, `release`) is for CI: where the
+  command would change `potion.lock`, it stops with an error that names the
+  packages, and the file stays as it is. `deps` checks the Hex packages;
+  the Rust crates are checked where native code is built, by the other three.
 
 ## Tests
 
