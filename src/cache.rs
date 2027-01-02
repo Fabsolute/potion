@@ -243,7 +243,7 @@ mod tests {
 
     fn shown(result: Result<Vec<CompileOutput>, FileError>) -> String {
         match result {
-            Ok(all) => all.iter().map(|o| format!("{} {} {:?} {:?}\n", o.module, o.forms, o.rust, if o.lib { Vec::new() } else { o.render_warnings() })).collect(),
+            Ok(all) => all.iter().map(|o| format!("{} {} {:?} {:?}\n", o.module, o.forms, o.rust, o.render_warnings())).collect(),
             Err(e) => e.render(),
         }
     }
@@ -286,6 +286,24 @@ mod tests {
             std::fs::write(&file, broken).unwrap();
             same(MAIN, Mode::Last);
             same(MAIN, Mode::Last);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One file for several programs: the second needs more declarations of a
+    /// lib file than the first, and the others come without their bodies.
+    #[test]
+    fn gives_no_false_warnings_of_the_lib() {
+        let dir = std::env::temp_dir().join(format!("potion-cache-lib-{}", std::process::id()));
+        let compile = |source: &str, cached: bool| {
+            let cache = cached.then(|| Setup { file: dir.join(FILE), mode: Mode::All, also: String::new() });
+            shown(compile_sources_with(vec![(PathBuf::from("main.potion"), source.to_string())], &[], &Options { cache, ..Default::default() }))
+        };
+        for source in [
+            "module Main { export function main(): Option<Date> -> Date.parse(\"2024-02-29\"); }",
+            "module Main { export function main(): Result<DateTime, string> -> Json.decode<DateTime>(\"1\"); }",
+        ] {
+            assert!(compile(source, true) == compile(source, false), "{source}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

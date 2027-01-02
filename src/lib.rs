@@ -1816,8 +1816,10 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                 ws.push(w);
             }
         }
-        // A dependency's warnings are for its authors.
-        if u.package != 0 {
+        // A dependency's warnings are for its authors. So are the lib's, and
+        // with a cache they can be false: the bodies of a file's other
+        // declarations are left out of what it kept ([`cache::slim`]).
+        if u.package != 0 || (u.lib && whole.cache.is_some()) {
             ws.clear();
         }
         if let Some(e) = &u.held.entry {
