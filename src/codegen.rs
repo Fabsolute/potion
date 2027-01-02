@@ -177,6 +177,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     let record = has_record(module).then(|| record_forms(module));
     if let Some((export, _, _)) = &record {
         exports.push(export.clone());
+        exports.push(format!("{{{},1}}", atom(IS_STRUCT)));
     }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
     if let Some((_, attrs, _)) = &record {
@@ -316,7 +317,12 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
         forms.extend(handle_info(module, &checkers));
     }
 
-    // Run-time checks of list, tuple and map results of extern calls (generated
+    if has_record(module) {
+        let fields: Vec<(String, Type)> = module.fields.iter().flatten().map(|f| (f.name.clone(), f.ty.clone())).collect();
+        forms.push(struct_checker(module.span.line.max(1), IS_STRUCT, &module.name, &fields, &checkers));
+    }
+
+    // Run-time checks of values from outside: lists, tuples, maps (generated
     // last: a checker can register the checkers of its element types).
     let mut k = 0;
     while k < checkers.borrow().types.len() {
@@ -610,6 +616,13 @@ pub fn struct_atom(name: &str) -> String {
 /// fields, in the order of the struct's definition (exported: another
 /// module cannot build the record before the struct's module is loaded).
 pub const NEW_STRUCT: &str = "$potion_new";
+
+/// The function of a struct's module that says whether a value is one of
+/// its structs, with fields of their types (exported). Where a field's type
+/// uses a type parameter, what that stands for is not known there: the
+/// module that checks a `Box<int>` looks at the fields itself (see
+/// [`type_test`]).
+pub const IS_STRUCT: &str = "$potion_is";
 
 // Struct values on the BEAM. Every struct value that generated code
 // builds, reads, changes, matches or tests goes through the functions
@@ -979,14 +992,17 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         // An extern struct: its tag and the fields it lists, each of its type;
-        // a generic struct: its tag and the fields its type arguments choose.
+        // a generic struct: its tag and its fields, with its type arguments.
         Type::Struct(n, _) if extern_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
         // Inside itself with other type arguments: its tag only (the type
         // checker asks for `unchecked` on an extern function that gives one).
         Type::Struct(n, args) if !args.is_empty() && checked_struct(n).is_some() && !inside_itself(checkers, n, args) => {
             local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
         }
-        Type::Struct(n, _) => struct_test(l, n, &var_v),
+        Type::Struct(n, args) if !args.is_empty() => struct_test(l, n, &var_v),
+        // Its own module knows its fields.
+        Type::Struct(n, _) if CURRENT_MODULE.with(|c| c.borrow().as_deref() == Some(n)) => local(l, IS_STRUCT, &[var_v.clone()]),
+        Type::Struct(n, _) => remote(l, &beam_module(n), IS_STRUCT, &[var_v.clone()]),
         Type::Interface(i, _) if i == ITERABLE => iterable_test(l, &var_v),
         // Some struct (which one implements it is not checked), or a server.
         Type::Interface(..) => {
@@ -1131,8 +1147,6 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
             )]
         }
         Type::Struct(n, args) => {
-            // '$potion_is_<k>'(<a value of the struct, fields E1, ...>) -> <E1 ok> andalso ...;
-            // '$potion_is_<k>'(_) -> false.
             let fields: Vec<(String, Type)> = match extern_struct(n) {
                 Some((_, fields)) => fields.into_iter().map(|f| (f.name, f.ty)).collect(),
                 // A generic struct's fields with its type arguments in place.
@@ -1147,20 +1161,29 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
                         .collect()
                 }
             };
-            let names: Vec<String> = (1..=fields.len()).map(|i| format!("E{i}")).collect();
-            let matched: Vec<(String, String)> = fields.iter().zip(&names).map(|((f, _), n)| (f.clone(), var(l, n))).collect();
-            let tests: Vec<String> = fields.iter().zip(&names).map(|((_, t), n)| type_test(l, t, n, checkers)).collect();
-            let body = tests.into_iter().reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(format!("{{atom,{l},true}}"));
-            vec![format!(
-                "{{function,{l},{name},1,[\
-                 {{clause,{l},[{head}],[],[{body}]}},\
-                 {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
-                name = atom(&checker_name(k)),
-                head = struct_pattern(l, n, &matched),
-            )]
+            vec![struct_checker(l, &checker_name(k), n, &fields, checkers)]
         }
         _ => unreachable!("only lists, tuples, maps, recursive types, extern structs and generic structs have checker functions"),
     }
+}
+
+/// `<name>(<a value of struct n, fields E1, ...>) -> <E1 ok> andalso ...;`
+/// `<name>(_) -> false.`
+fn struct_checker(l: usize, name: &str, n: &str, fields: &[(String, Type)], checkers: &Checkers) -> String {
+    let names: Vec<String> = (1..=fields.len()).map(|i| format!("E{i}")).collect();
+    let yes = format!("{{atom,{l},true}}");
+    // (A field of any value is left out of the pattern.)
+    let tested: Vec<(String, String, String)> =
+        fields.iter().zip(&names).map(|((f, t), n)| (f.clone(), var(l, n), type_test(l, t, n, checkers))).filter(|(.., test)| *test != yes).collect();
+    let matched: Vec<(String, String)> = tested.iter().map(|(f, v, _)| (f.clone(), v.clone())).collect();
+    let body = tested.into_iter().map(|(.., test)| test).reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(yes);
+    format!(
+        "{{function,{l},{name},1,[\
+         {{clause,{l},[{head}],[],[{body}]}},\
+         {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
+        name = atom(name),
+        head = struct_pattern(l, n, &matched),
+    )
 }
 
 /// `'$potion_is_<k>'([H | T]) -> <H has the element type> andalso '$potion_is_<k>'(T);`

@@ -142,7 +142,10 @@ Details:
   fields in the order of the definition, and `'$potion_new'/N`, which
   builds one from all its fields. The module builds its own records; other
   modules call `'$potion_new'` (a record of another module cannot be built
-  before that module is loaded). `struct_new`, `struct_get`, `struct_set`,
+  before that module is loaded). `'$potion_is'/1`, exported too, says
+  whether a value is one of its structs with fields of their types, for the
+  checks of values from outside (`type_test`); the fields of a `Box<int>` are
+  checked where its type arguments are known. `struct_new`, `struct_get`, `struct_set`,
   `struct_pattern`, `struct_test` and `struct_spec` in `codegen.rs` are
   the only places that decide how a struct value looks; an extern Elixir
   struct is Elixir's map there.

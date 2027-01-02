@@ -1515,9 +1515,9 @@ pub enum Handler {
 /// A field of a `struct`: `active: bool = true`.
 /// A generic struct of the program, as a run-time check of a value from
 /// outside sees it (an extern function's result, a message): `Box<int>` of
-/// `struct Box<T>(value: T)` is its tag and a `value` that is an `int`. Only
-/// the fields whose types use the type parameters are listed: the tag
-/// vouches for the others, as for a struct without type parameters.
+/// `struct Box<T>(value: T)` is its tag and a `value` that is an `int`. (A
+/// struct without type parameters is checked by its own module, see
+/// `IS_STRUCT` in the code generator.)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedStruct {
     pub name: String,

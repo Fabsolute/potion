@@ -702,7 +702,8 @@ module Inbox {
 - `match` looks into it, and needs `_` (or a name): an `unknown` can be any
   value. What a pattern takes apart is `unknown` again (`inner` above), and
   a list's elements and a map's values too. A struct pattern gives its
-  fields their types, for a struct that is not generic.
+  fields their types, for a struct that is not generic, and sees only which
+  struct it is: `Unknown.to<User>(value)` checks the fields too.
 - A typed pattern names a type that a guard checks whole when the program
   runs: `int`, `float`, `bool`, `atom`, `bytes`, a struct that is not
   generic, `list<unknown>`, `map<unknown, unknown>` and `pid<void>`, or a union of these. `xs:
@@ -713,11 +714,12 @@ module Inbox {
   text (`"tea"`) is a pattern as on any value.
 - `Unknown.to<T>(value)` of the lib gives `Ok(value)` if the value is a
   `T`, checked all the way down (a `string` for being valid UTF-8, each
-  element of a list, the fields of a generic struct, a recursive type), else an `Error` that names `T`.
+  element of a list, the fields of a struct, a recursive type), else an `Error` that names `T`.
   Nothing is converted: `1` is not a `float`. `T` must be known where it
   is called (in a generic function, it may be a type parameter with the
   constraint `json`, by itself: `Unknown.to<T>(value)`), and cannot be a function, a `pid`, a server, a `ref`, a
-  `task` or a `stream`, which a value does not show. It is called, not
+  `task` or a `stream`, which a value does not show. (In a struct's field,
+  one of these is checked only for being a function, a process and so on.) It is called, not
   used as a function value.
 - `unknown | int` is an error: `unknown` is already any value. A type
   parameter may stand for `unknown`, which fits no constraint (`number`,
@@ -2163,7 +2165,8 @@ module Ping {
   restart the `after` time, which counts from the start of the `receive`.
   Whether it is a `T` is checked as an extern function's result is
   ([interop](interop.md#calling-erlang-and-elixir-from-potion)): a
-  `Box<int>` of `struct Box<T>(value: T)` needs a `value` that is an `int`.
+  `Box<int>` of `struct Box<T>(value: T)` needs a `value` that is an `int`,
+  and a `User(name: string)` a `name` that is a `string`.
 - The last call of a void function (`server(served + 1);` above, also at
   the end of an arm) is a real tail call, so a loop of this kind runs in
   constant stack however many messages it takes.

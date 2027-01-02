@@ -50,14 +50,14 @@ module Interop {
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by
   member, and an atom literal type (`#ok`) by comparing the atom.
-- A struct of the program is checked for being a record of its module
-  (`is_record(V, 'Potion.User', 'User')`): its own module builds its values,
-  with fields of their types. An Erlang function that gives one gives such
-  a record (`'Potion.User':'$potion_new'(<<"Ada">>, 36)` builds one, see
-  [Types on the BEAM](#types-on-the-beam)); a map is not one. A generic struct is also
-  checked for the fields its type arguments choose: with `struct Box<T>(value:
-  T, label: string)`, a `Box<int>` result needs a `value` that is an `int`
-  (`label` is the struct's own, and is not checked).
+- A struct of the program is checked for being a record of its module, and
+  each of its fields for its type, structs inside it too. An Erlang function
+  that gives one gives such a record (`'Potion.User':'$potion_new'(<<"Ada">>, 36)`
+  builds one from any values, see [Types on the BEAM](#types-on-the-beam)); a
+  map is not one. With `struct Box<T>(value: T, label: string)`, a `Box<int>`
+  result needs a `value` that is an `int` and a `label` that is a `string`. A
+  field that holds a function, a process or a value of an interface is checked
+  only for being one (a function also for its number of parameters).
 - A generic extern function (`function reverse<T>(xs: list<T>): list<T>;`)
   is checked against the type at the call, with each type parameter replaced
   by what it was inferred as: `lists.reverse(["a"])` checks for a

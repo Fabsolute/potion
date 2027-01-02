@@ -35,6 +35,10 @@ extern module erlang {
     unchecked function apply as apply_test(test: unknown, args: list<unknown>): bool;
     @no_side_effects
     unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
+    // `$potion_is` of a struct's module: whether a value is that struct, with
+    // fields of their types.
+    @no_side_effects
+    unchecked function apply as check_struct(struct_module: unknown, name: atom, args: list<unknown>): bool;
     // Never returns.
     @no_side_effects
     unchecked function error(reason: unknown): unknown;
@@ -270,7 +274,10 @@ module "Potion.json@" {
 
     function fits(v: unknown, d: unknown, env: map<unknown, unknown>): bool {
         return match ((v, d)) {
-            (_, (#direct, modules: list<unknown>, inner)) -> erlang.is_record(v) && lists.member(records.get_module(v), modules) || inner != #none && fits(v, inner, env),
+            (_, (#direct, modules: list<unknown>, inner)) -> any(modules, m -> is_struct(v, m)) || inner != #none && fits(v, inner, env),
+            (_, #date) -> is_struct(v, #"Potion.Date"),
+            (_, #datetime) -> is_struct(v, #"Potion.DateTime"),
+            (_, (#as, struct_module, _)) -> is_struct(v, struct_module),
             (b: bytes, #string) -> Bytes.to_string(b) != #none,
             (n: int, #int64) -> n >= -9_223_372_036_854_775_808 && n <= 9_223_372_036_854_775_807,
             (_, #json) -> fits_json(v),
@@ -296,6 +303,8 @@ module "Potion.json@" {
             _ -> is(v, d, env),
         };
     }
+
+    function is_struct(v: unknown, struct_module: unknown): bool -> erlang.check_struct(struct_module, #"$potion_is", [v]);
 
     // A value of the type `Json`.
     function fits_json(v: unknown): bool {

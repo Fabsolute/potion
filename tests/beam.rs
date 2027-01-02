@@ -2343,6 +2343,103 @@ module Checked {
     );
 }
 
+/// A struct from outside (given to `Unknown.to`, an extern function's result,
+/// a message) is checked for its fields too, not only for being that struct.
+#[test]
+fn checked_struct_fields() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let structs = "struct Address(city: string, zip: int64);\n\
+                   struct User(name: string, age: int, home: Option<Address>, tags: list<string>);\n\
+                   struct Branch(value: int, below: list<Branch>);\n\
+                   struct Labeled<T>(value: T, label: string);\n\
+                   struct Any(value: unknown);\n\
+                   struct Handle(to: pid<int>, f: Fn<int, int>);\n\
+                   struct Price(cents: int) {\n\
+                       export function to_json(p: Price): int -> p.cents;\n\
+                       export function from_json(n: int): Result<Price, string> -> Ok(Price(n));\n\
+                   }\n";
+    let src = r#"
+extern module lists {
+    function last(xs: list<unknown>): User;
+}
+
+extern module lists as Labels {
+    function last(xs: list<unknown>): Labeled<int>;
+}
+
+module Fields {
+    export function user(v: unknown): Result<User, string> -> Unknown.to<User>(v);
+    export function users(v: unknown): Result<list<User> | map<string, User>, string> -> Unknown.to<list<User> | map<string, User>>(v);
+    export function branch(v: unknown): Result<Branch, string> -> Unknown.to<Branch>(v);
+    export function labeled(v: unknown): Result<Labeled<int>, string> -> Unknown.to<Labeled<int>>(v);
+    export function any(v: unknown): Result<Any, string> -> Unknown.to<Any>(v);
+    export function handle(v: unknown): Result<Handle, string> -> Unknown.to<Handle>(v);
+    export function date(v: unknown): Result<Date, string> -> Unknown.to<Date>(v);
+
+    // A `T: json`, which the call describes.
+    function read<T: json>(v: unknown): Result<T, string> -> Unknown.to<T>(v);
+    export function read_user(v: unknown): Result<User, string> -> read<User>(v);
+    export function read_date(v: unknown): Result<Date, string> -> read<Date>(v);
+    export function read_datetime(v: unknown): Result<DateTime, string> -> read<DateTime>(v);
+    export function read_price(v: unknown): Result<Price, string> -> read<Price>(v);
+
+    // An extern function's result.
+    export function last(xs: list<unknown>): User -> lists.last(xs);
+    export function last_labeled(xs: list<unknown>): Labeled<int> -> Labels.last(xs);
+
+    // A message.
+    function greeter(me: pid<string>) receives User {
+        receive {
+            u -> send(me, u.name),
+        }
+    }
+
+    export function start(me: pid<string>): pid<User> -> spawn greeter(me);
+}
+
+server Inbox(names: list<string> = []) {
+    receive(state: Inbox, u: User): Inbox -> Inbox([u.name, ...state.names]);
+    export call names(state: Inbox): list<string> -> state.names;
+}
+"#;
+    let dir = out_dir("checked_struct_fields");
+    build_files(&[("Structs.potion", structs), ("Fields.potion", src)], &potion::Options::default(), &dir);
+    // Values as Erlang builds them, whatever their fields hold.
+    let user = "U = fun(N, A, H, T) -> 'Potion.User':'$potion_new'(N, A, H, T) end, Ada = U(<<\"Ada\">>, 36, none, []), \
+                Bad = [U(<<255>>, 36, none, []), U(7, 36, none, []), U(<<\"Ada\">>, <<\"old\">>, none, []), U(<<\"Ada\">>, 36, {ok, 1}, []), U(<<\"Ada\">>, 36, none, [<<255>>]), \
+                U(<<\"Ada\">>, 36, {ok, 'Potion.Address':'$potion_new'(<<\"Rome\">>, 1 bsl 63)}, []), {user, 1}, #{}]";
+    let checks = [
+        // Alone, in a list, in a map, and deeper in itself.
+        "'Potion.Fields':user(Ada) =:= {ok, Ada} andalso [] =:= [B || B <- Bad, 'Potion.Fields':user(B) =/= {error, <<\"the value is not of type `User`\">>}]".to_string(),
+        "(fun() -> At = U(<<\"Ada\">>, 36, {ok, 'Potion.Address':'$potion_new'(<<\"Rome\">>, 185)}, [<<\"a\">>]), 'Potion.Fields':user(At) =:= {ok, At} end)()".into(),
+        "element(1, 'Potion.Fields':users([Ada, Ada])) =:= ok andalso element(1, 'Potion.Fields':users(#{<<\"a\">> => Ada})) =:= ok".into(),
+        "[] =:= [B || B <- Bad, element(1, 'Potion.Fields':users([Ada, B])) =/= error orelse element(1, 'Potion.Fields':users(#{<<\"a\">> => B})) =/= error]".into(),
+        "(fun() -> T = fun(V) -> 'Potion.Branch':'$potion_new'(1, ['Potion.Branch':'$potion_new'(V, [])]) end, element(1, 'Potion.Fields':branch(T(2))) =:= ok andalso element(1, 'Potion.Fields':branch(T(two))) =:= error end)()".into(),
+        // A generic struct: the fields its type arguments choose, and its own.
+        "[ok, error, error] =:= [element(1, 'Potion.Fields':labeled('Potion.Labeled':'$potion_new'(V, L))) || {V, L} <- [{1, <<\"a\">>}, {<<\"x\">>, <<\"a\">>}, {1, <<255>>}]]".into(),
+        "element(1, 'Potion.Fields':any('Potion.Any':'$potion_new'({x, <<255>>}))) =:= ok andalso element(1, 'Potion.Fields':any(Ada)) =:= error".into(),
+        // Of a process only that it is one, of a function its parameters.
+        "[ok, error, error] =:= [element(1, 'Potion.Fields':handle('Potion.Handle':'$potion_new'(P, F))) || {P, F} <- [{self(), fun(X) -> X end}, {1, fun(X) -> X end}, {self(), fun() -> 1 end}]]".into(),
+        // In a generic function, with the lib's structs and one that gives its own JSON.
+        "element(1, 'Potion.Fields':read_user(Ada)) =:= ok andalso [] =:= [B || B <- Bad, element(1, 'Potion.Fields':read_user(B)) =/= error]".into(),
+        "[ok, error, error] =:= [element(1, F('Potion.Date':'$potion_new'(Y, 1, 2))) || F <- [fun 'Potion.Fields':date/1], Y <- [2027, <<\"y\">>, 1.5]]".into(),
+        "[ok, error] =:= [element(1, 'Potion.Fields':read_date('Potion.Date':'$potion_new'(Y, 1, 2))) || Y <- [2027, <<\"y\">>]]".into(),
+        "[ok, error] =:= [element(1, 'Potion.Fields':read_datetime('Potion.DateTime':'$potion_new'(Ms))) || Ms <- [0, <<\"now\">>]]".into(),
+        "[ok, error] =:= [element(1, 'Potion.Fields':read_price('Potion.Price':'$potion_new'(C))) || C <- [5, <<\"five\">>]]".into(),
+        // An extern function's result.
+        "'Potion.Fields':last([1, Ada]) =:= Ada andalso [] =:= [B || B <- Bad, try 'Potion.Fields':last([B]), true catch error:{bad_return_type, {lists, last, 1}, <<\"User\">>, B} -> false end]".into(),
+        "try 'Potion.Fields':last_labeled(['Potion.Labeled':'$potion_new'(1, 2)]) of _ -> false catch error:{bad_return_type, {lists, last, 1}, <<\"Labeled<int>\">>, _} -> true end".into(),
+        // A message: what is no `User` is dropped.
+        "(fun() -> P = 'Potion.Fields':start(self()), [P ! B || B <- Bad], P ! Ada, receive <<\"Ada\">> -> true after 1000 -> false end end)()".into(),
+        "(fun() -> {ok, P} = 'Potion.Inbox':start_link('Potion.Inbox':'$potion_new'([])), [P ! B || B <- Bad], P ! Ada, 'Potion.Inbox':names(P) =:= [<<\"Ada\">>] end)()".into(),
+    ]
+    .map(|c| format!("(fun() -> {user}, {c} end)()"));
+    assert_erlang(&dir, &checks.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
 #[test]
 fn dotted_elixir_names_become_elixir_atoms() {
     if !have_erlang() {

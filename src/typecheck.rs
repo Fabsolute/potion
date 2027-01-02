@@ -1877,8 +1877,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     result
 }
 
-/// The generic structs `module` can see, with the fields their type
-/// parameters choose, for the code generator's run-time checks (see
+/// The generic structs `module` can see, with their fields, for the code generator's run-time checks (see
 /// [`CheckedStruct`]).
 fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
     let own = interface(module);
@@ -1888,8 +1887,7 @@ fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
         .chain(own.get(STRUCT).map(|s| (module.name.as_str(), s)))
         .filter(|(_, sig)| !sig.type_params.is_empty())
         .filter_map(|(name, sig)| {
-            let fields: Vec<(String, Type)> =
-                sig.fields.as_ref()?.iter().filter(|f| uses_params(&f.ty, &sig.type_params)).map(|f| (f.name.clone(), f.ty.clone())).collect();
+            let fields: Vec<(String, Type)> = sig.fields.as_ref()?.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
             (!fields.is_empty()).then(|| CheckedStruct { name: name.to_string(), type_params: sig.type_params.clone(), fields })
         })
         .collect();
