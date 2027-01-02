@@ -2,10 +2,7 @@
 module Option {
     /// The value, or `default` for `#none`.
     export portable function unwrap_or<T>(o: Option<T>, default: T): T {
-        return match (o) {
-            Ok(value) -> value,
-            #none -> default,
-        };
+        return o ?? default;
     }
 
     /// `Ok(f(value))`, or `#none` for `#none`.

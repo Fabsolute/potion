@@ -5903,7 +5903,7 @@ module Billing {
 
     export function reminder(text: string): Option<string> {
         const sent = DateTime.parse(text)?;                // any offset, kept as UTC
-        return Ok(sent.add(Duration(days: 1, hours: -2)).to_string());
+        return Ok((sent + Duration(days: 1, hours: -2)).to_string());
     }
 
     export function age_in_days(born: Date): int {

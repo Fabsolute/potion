@@ -199,6 +199,7 @@ repository that they were last tested with.
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas (`(a, b) -> a + b`, `p -> p > 100`), function types (`Fn<int, int>`, a named arrow type for four parameters), closures, `List.map` / `filter` / `reduce` |
 | [examples/With.potion](examples/With.potion) | `with`: a function with all its parameters but the first given (`Counter.add.with(15)`, `List.take.with(2)`) |
 | [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `Fn<..., string, string>` holds functions with different parameters, called by Erlang (`erlang.apply`) |
+| [examples/AnyArguments.potion](examples/AnyArguments.potion) | any number of parameters: `...A` type parameters and `...args: A` in `inline` functions (`logged(area, 2.0, 3.5)` calls `area(2.0, 3.5)`) |
 | [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<Fn<..., Request, Reply>>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/${id}")` on a struct's functions (a `Template` that names the parameter `id`) and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, Fn<..., Request, Reply>>(controller)`, each route's `r.value` and `r.call({"id": "7"}, req)` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |

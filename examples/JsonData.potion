@@ -26,7 +26,7 @@ module JsonData {
     // JSON of no fixed shape: `Json`.
     export function count_keys(text: string): int {
         return match (Json.decode<Json>(text)) {
-            (#ok, value: map<string, Json>) -> Map.size(value),
+            Ok((value: map<string, Json>)) -> Map.size(value),
             _ -> 0,
         };
     }
