@@ -18356,6 +18356,81 @@ fn deps_of_a_path_package() {
     assert!(std::fs::read_to_string(base.join("app/_build/deps/mix.exs")).unwrap().contains("{:jason, \"~> 1.4\"}"));
 }
 
+/// A `potion.lock` that cannot be read stays as it is, and `--locked` stops
+/// where the lock would change, for Hex packages and for Rust crates.
+#[test]
+fn lock_file_is_kept() {
+    let base = out_dir("lock-file");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"app\"\n[dependencies]\njason = \"~> 1.4\"\n").unwrap();
+    std::fs::write(app.join("src/Main.potion"), "module Main {\n    export function go(): int -> 1;\n}\n").unwrap();
+    // Stands in for Mix: resolves to the version in `version`.
+    let sum = "0123456789abcdef".repeat(4);
+    let resolved = |version: &str| format!("%{{\n  \"jason\": {{:hex, :jason, \"{version}\", \"{sum}\", [:mix], [], \"hexpm\", \"{sum}\"}},\n}}\n");
+    let (fake, log, answer) = (base.join("fake-mix"), base.join("mix.log"), base.join("answer"));
+    std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in deps.get|deps.update) cp '{}' mix.lock; mkdir -p _build/prod/lib/jason/ebin;; esac\n", log.display(), answer.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&answer, resolved("1.4.5")).unwrap();
+    let potion = |dir: &Path, args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).env("MIX", &fake).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let lock = app.join("potion.lock");
+    for (bytes, says) in [(&b"\xff"[..], "is not UTF-8 text"), (b"version = 9999\n[future_data]\nkeep = true\n", "its format is version 9999"), (b"[hex", "TOML parse error")] {
+        std::fs::write(&lock, bytes).unwrap();
+        for args in [&["deps"][..], &["deps", "update"], &["deps", "--locked"], &["build"]] {
+            let (code, stderr) = potion(&app, args);
+            assert!(code == Some(1) && stderr.contains(says) && stderr.contains("potion.lock"), "{args:?}: {stderr}");
+            assert_eq!(std::fs::read(&lock).unwrap(), bytes, "{args:?}");
+        }
+    }
+    assert!(!log.exists(), "Mix ran");
+
+    // No lock yet: `--locked` makes none, a plain `deps` does.
+    std::fs::remove_file(&lock).unwrap();
+    let (code, stderr) = potion(&app, &["deps", "--locked"]);
+    assert!(code == Some(1) && stderr.contains("does not fit the dependencies (jason), and `--locked` does not change it"), "{stderr}");
+    assert!(!lock.exists());
+    assert_eq!(potion(&app, &["deps"]).0, Some(0));
+    let first = std::fs::read(&lock).unwrap();
+    // It fits: also where everything is fetched again.
+    std::fs::remove_dir_all(app.join("_build")).unwrap();
+    let (code, stderr) = potion(&app, &["deps", "--locked"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    // It does not fit any more.
+    std::fs::write(&answer, resolved("1.5.0")).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"app\"\n[dependencies]\njason = \"~> 1.5\"\n").unwrap();
+    for cmd in ["deps", "build", "test"] {
+        let (code, stderr) = potion(&app, &[cmd, "--locked"]);
+        assert!(code == Some(1) && stderr.contains("(jason)"), "{cmd}: {stderr}");
+        assert_eq!(std::fs::read(&lock).unwrap(), first);
+    }
+    assert!(potion(&app, &["deps", "update", "--locked"]).1.contains("`--locked` forbids it"));
+    assert!(potion(&app, &["check", "--locked"]).1.contains("`--locked` is an option of"));
+
+    // Rust crates, at the build.
+    if !have_erlang() {
+        eprintln!("skipping the crates: erl not found");
+        return;
+    }
+    let app = base.join("crates");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"crates\"\n[rust-dependencies]\nlibm = \"0.2\"\n").unwrap();
+    std::fs::write(app.join("src/Main.potion"), "extern rust module libm as Libm { pure function cbrt(x: float): float; }\nmodule Main {\n    export pure function root(x: float): float -> Libm.cbrt(x);\n}\n").unwrap();
+    let lock = app.join("potion.lock");
+    let (code, stderr) = potion(&app, &["build", "--locked"]);
+    assert!(code == Some(1) && stderr.contains("does not fit the dependencies (") && stderr.contains("libm, ") && !lock.exists(), "{stderr}");
+    let (code, stderr) = potion(&app, &["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let first = std::fs::read(&lock).unwrap();
+    std::fs::remove_dir_all(app.join("_build")).unwrap();
+    let (code, stderr) = potion(&app, &["build", "--locked"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(std::fs::read(&lock).unwrap(), first);
+}
+
 /// `potion publish`: the contents and a yes before Mix uploads; `--dry-run`
 /// builds the Hex tarball and sends nothing; `potion_lib` missing on Hex.
 /// Mix never reaches Hex here: a stand-in records what it was asked, and

@@ -29,11 +29,19 @@
 //!
 //! A `potion.lock` from before Rust crates (Mix's own format, `%{ ... }`) is
 //! read as the Hex section and rewritten in this format on the next change.
+//!
+//! What cannot be read whole (another encoding, a later `version`, a section
+//! not known here) is an error and never an empty lock: the next write would
+//! lose it.
 
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 /// The file name, next to `potion.toml`.
 pub const FILE: &str = "potion.lock";
+
+/// The `version` of the format written and read here.
+const VERSION: i64 = 1;
 
 /// Package names of the generated NIF crates, left out of the Rust section
 /// (each module's crate has its own, Cargo adds it back).
@@ -48,12 +56,11 @@ pub struct Lock {
 }
 
 impl Lock {
-    /// Reads `potion.lock` in `root`; an empty lock if there is none.
+    /// Reads `potion.lock` in `root`; an empty lock only if there is none.
     pub fn read(root: &Path) -> Result<Lock, String> {
-        let path = root.join(FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Lock::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-            Err(_) => Ok(Lock::default()),
+        match text(root)? {
+            Some(text) => Lock::parse(&text).map_err(|e| format!("{}: {e}", root.join(FILE).display())),
+            None => Ok(Lock::default()),
         }
     }
 
@@ -62,6 +69,13 @@ impl Lock {
             return Ok(Lock { hex: hex_entries(text)?, rust: toml::Table::new() });
         }
         let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        match table.remove("version") {
+            None | Some(toml::Value::Integer(VERSION)) => {}
+            Some(toml::Value::Integer(n)) if n > VERSION => {
+                return Err(format!("its format is version {n}, and this Potion ({}) only knows version {VERSION}: a newer Potion wrote it, use that one", crate::project::POTION_VERSION))
+            }
+            Some(v) => return Err(format!("its format's `version` must be {VERSION}, not `{v}`")),
+        }
         let mut section = |name: &str| match table.remove(name) {
             Some(toml::Value::Table(t)) => Ok(t),
             None => Ok(toml::Table::new()),
@@ -71,12 +85,16 @@ impl Lock {
         for (name, entry) in hex.iter_mut() {
             *entry = toml::Value::String(hex_entry(name, entry.as_str().unwrap_or_default())?);
         }
-        Ok(Lock { hex, rust: section("rust")? })
+        let rust = section("rust")?;
+        if let Some(name) = table.keys().next() {
+            return Err(format!("`{name}` is not a part of a {FILE} that this Potion ({}) knows", crate::project::POTION_VERSION));
+        }
+        Ok(Lock { hex, rust })
     }
 
     pub fn render(&self) -> String {
         let mut table = toml::Table::new();
-        table.insert("version".into(), toml::Value::Integer(1));
+        table.insert("version".into(), toml::Value::Integer(VERSION));
         if !self.hex.is_empty() {
             table.insert("hex".into(), toml::Value::Table(self.hex.clone()));
         }
@@ -92,15 +110,39 @@ impl Lock {
     /// Writes `potion.lock` if its text changes (and not at all while empty).
     pub fn write(&self, root: &Path) -> Result<(), String> {
         let path = root.join(FILE);
-        let old = std::fs::read_to_string(&path).ok();
+        let old = text(root)?;
         if old.is_none() && self.hex.is_empty() && self.rust.is_empty() {
             return Ok(());
         }
         let text = self.render();
         if old.as_deref() != Some(text.as_str()) {
-            std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            replace(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
         Ok(())
+    }
+
+    /// An error naming what differs if this is not the lock `before`, read
+    /// from `root` (`--locked`).
+    pub fn same_as(&self, before: &Lock, root: &Path) -> Result<(), String> {
+        if self == before {
+            return Ok(());
+        }
+        let (old, new) = (before.packages(), self.packages());
+        let mut names: Vec<&str> = old.iter().filter(|p| !new.contains(p)).chain(new.iter().filter(|p| !old.contains(p))).map(|(name, _)| name.as_str()).collect();
+        names.sort();
+        names.dedup();
+        let names = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+        Err(format!(
+            "{} does not fit the dependencies{names}, and `--locked` does not change it: run the same command without `--locked` and commit the file",
+            root.join(FILE).display()
+        ))
+    }
+
+    /// Each Hex package's entry and each crate's, with its name.
+    fn packages(&self) -> Vec<(String, &toml::Value)> {
+        let crates = self.rust.get("package").and_then(|p| p.as_array()).into_iter().flatten();
+        let name = |p: &toml::Value| p.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+        self.hex.iter().map(|(n, p)| (n.clone(), p)).chain(crates.map(|p| (name(p), p))).collect()
     }
 
     /// The Hex section as a `mix.lock`.
@@ -164,13 +206,61 @@ impl Lock {
     }
 }
 
+/// The text of `potion.lock` in `root`, `None` only if there is no such file.
+fn text(root: &Path) -> Result<Option<String>, String> {
+    let path = root.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(format!(
+            "{} is not UTF-8 text. Restore it from your version control, or delete it to have the versions resolved again",
+            path.display()
+        )),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Gives the file `path` a new text, whole or not at all: written beside it
+/// and then renamed, so a full disk or a stopped build leaves the old one.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // A link stays one: the file it names is replaced.
+    let path: PathBuf = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    // A rename would also replace a file that may not be written.
+    let permissions = match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(old) => Some(old.metadata()?.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let new = path.with_file_name(format!(".{FILE}.{}-{n}", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        if let Some(p) = permissions {
+            file.set_permissions(p)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&new, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
 /// The entries of a `mix.lock`: one `"name": {...},` per line.
 fn hex_entries(mix_lock: &str) -> Result<toml::Table, String> {
     let mut out = toml::Table::new();
     for line in mix_lock.lines() {
         let line = line.trim();
-        let Some(rest) = line.strip_prefix('"') else { continue };
-        let Some((name, entry)) = rest.split_once("\": ") else { continue };
+        if matches!(line, "" | "%{" | "}" | "%{}") {
+            continue;
+        }
+        let Some((name, entry)) = line.strip_prefix('"').and_then(|rest| rest.split_once("\": ")) else {
+            return Err(format!("`{line}` is not a line that Mix writes in its lock file"));
+        };
         let entry = entry.strip_suffix(',').unwrap_or(entry);
         out.insert(name.to_string(), toml::Value::String(hex_entry(name, entry)?));
     }
@@ -348,6 +438,65 @@ mod tests {
         let lock = Lock::parse(MIX).unwrap();
         assert_eq!(lock.mix_lock(), MIX);
         assert!(lock.rust.is_empty());
+    }
+
+    /// A fresh folder with this `potion.lock`.
+    fn folder(name: &str, lock: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("potion-lock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), lock).unwrap();
+        dir
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_no_empty_lock() {
+        let cases: [(&[u8], &str); 8] = [
+            (b"\xff", "is not UTF-8 text"),
+            (b"[hex", "TOML parse error"),
+            (b"version = 9999\n[future_data]\nkeep = true\n", "its format is version 9999, and this Potion ("),
+            (b"version = 0\n", "`version` must be 1, not `0`"),
+            (b"version = \"1\"\n", "`version` must be 1, not `\"1\"`"),
+            (b"version = 1\n[future_data]\nkeep = true\n", "`future_data` is not a part of a potion.lock"),
+            (b"version = 1\nhex = 1\n", "`hex` must be a table"),
+            (b"%{\n<<<<<<< HEAD\n}\n", "`<<<<<<< HEAD` is not a line that Mix writes"),
+        ];
+        for (k, (bytes, says)) in cases.into_iter().enumerate() {
+            let dir = folder(&format!("bad-{k}"), bytes);
+            let e = Lock::read(&dir).unwrap_err();
+            assert!(e.contains(says) && e.contains(&dir.join(FILE).display().to_string()), "{e}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // Nor is it written over, or a folder of that name taken for no file.
+        let dir = folder("bad-write", b"\xff");
+        assert!(Lock::parse(MIX).unwrap().write(&dir).unwrap_err().contains("is not UTF-8 text"));
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"\xff");
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        assert_eq!(Lock::read(&dir).unwrap(), Lock::default());
+        std::fs::create_dir(dir.join(FILE)).unwrap();
+        assert!(Lock::read(&dir).unwrap_err().starts_with("cannot read "));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_replaces_the_whole_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = folder("replace", b"");
+        let real = dir.join("real.lock");
+        std::fs::rename(dir.join(FILE), &real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("real.lock", dir.join(FILE)).unwrap();
+        let open = std::fs::File::open(&real).unwrap();
+        let lock = Lock::parse(MIX).unwrap();
+        lock.write(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), lock.render());
+        assert!(dir.join(FILE).is_symlink());
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        // The old file was not written into, and nothing is left beside it.
+        assert_eq!(std::io::read_to_string(open).unwrap(), "");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

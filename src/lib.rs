@@ -3394,6 +3394,13 @@ pub fn nif_module_name(module: &str, rust: &str, setup: &RustSetup) -> String {
 pub const DOCKER_RUST_IMAGE: &str = "rust:1-bookworm";
 
 pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    build_nif_with(out, out_dir, target_dir, None)
+}
+
+/// [`build_nif`]; with `locked` (`--locked`), an error where it would change a
+/// `potion.lock`, other than those of the packages in the folder `locked`
+/// (the fetched ones, which come without the file).
+pub fn build_nif_with(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>, locked: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let Some(rust) = &out.rust else { return Ok(None) };
     let io = |e: std::io::Error| format!("error writing NIF crate: {e}");
     let crate_dir = write_nif_crate(out, rust, out_dir)?;
@@ -3426,7 +3433,11 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
             let mut lock = lock::Lock::read(root)?;
             // With other packages' crates in it, only for what is missing.
             if out.rust_setup.locks.len() == 1 || !crates.iter().all(|c| lock.has_crate(c)) {
+                let before = lock.clone();
                 lock.set_cargo_lock(&text)?;
+                if locked.is_some_and(|fetched| !root.starts_with(fetched)) {
+                    lock.same_as(&before, root).map_err(|e| format!("error: {e}"))?;
+                }
                 lock.write(root)?;
             }
         }

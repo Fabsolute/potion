@@ -12,7 +12,7 @@ potion start [--watch] [--name <node>]
 potion release [--target linux-x64|linux-arm64] [--clean]
 potion package [--lib] [-o <dir>]
 potion publish [--lib] [--dry-run]
-potion deps  [update]
+potion deps  [update | --locked]
 potion --version
 potion help
 ```
@@ -83,6 +83,10 @@ and exits with 1.
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.
+- `--locked` (`deps`, `build`, `test`, `release`) is for CI: where the
+  command would change `potion.lock`, it stops with an error that names the
+  packages, and the file stays as it is. `deps` checks the Hex packages;
+  the Rust crates are checked where native code is built, by the other three.
 - `--version` (or `-V`) shows the compiler's version and the commit it was
   built from, the system it was built for, and the Erlang it runs. Add it to
   a bug report:
@@ -242,6 +246,7 @@ keeps no history: `potion repl < session.txt`.
 | `--emit-erl` | also write the generated code as readable Erlang (`Potion.<Module>.erl`) |
 | `--keep-abstr` | keep the Erlang abstract format file that Erlang compiled (`Potion.<Module>.abstr`) |
 | `--clean` | delete what earlier builds made first (`build`, `test`, `release`) |
+| `--locked` | stop with an error where `potion.lock` would change (`deps`, `build`, `test`, `release`) |
 | `--require-tests` | fail when there is no test to run (`test`) |
 | `--name <node>` | start the VM as a node of that name (`run`, `start`) |
 | `--watch` | load each saved change into the running program (`start`) |

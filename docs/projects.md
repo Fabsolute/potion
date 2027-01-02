@@ -503,7 +503,11 @@ so Elixir must be installed.
   other. A `potion.lock` in Mix's own format (from before Rust crates) still
   works and is rewritten on the next change. Only what Mix records of a
   resolved package (name, version, checksums, build tools, dependencies)
-  is taken from the file; anything else in it is an error.
+  is taken from the file; anything else in it is an error. So is a file that
+  is not UTF-8 text, or that a newer Potion wrote in a later format: it stays
+  as it is, and only a missing `potion.lock` counts as an empty one.
+- In CI, [`--locked`](cli.md#commands) makes a `potion.lock` that does not fit
+  `potion.toml` an error instead of changing it.
 - `potion build` and `potion run` fetch missing packages first.
   `potion deps` fetches and compiles them; `potion deps update` moves to the
   newest versions the requirements allow.
