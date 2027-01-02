@@ -239,7 +239,8 @@ into one crate per module under `_build/native/<Module>/`:
   skips this when nothing changed.
 - Rust crates: the Rust section of `potion.lock` is each NIF crate's
   `Cargo.lock` (without the NIF crates themselves), written before `cargo
-  build` and read back after it. See `src/lock.rs` for the format.
+  build` and read back after it. See `src/lock.rs` for the format. The file
+  is written beside the old one and renamed, so it is never half written.
 - Erlang files are compiled with `erlc` when stale. Elixir files are compiled
   together with `elixirc` after the bridges are written.
 - Output files that the compiler wrote earlier but no longer produces (old
