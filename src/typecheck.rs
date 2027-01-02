@@ -2,6 +2,7 @@
 
 use crate::allow::Kind as Lint;
 use std::collections::{HashMap, HashSet};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -190,10 +191,39 @@ impl External {
 pub type Interface = HashMap<String, Sig>;
 
 /// Interfaces of the other modules a module may call, by module name.
-/// A map whose copies share the interfaces: every module is checked with a
-/// copy of its own, in which few of them change.
+/// Every module is checked with a copy of its own, in which few of them
+/// change: copies share the map, and each has what changed in it apart.
 #[derive(Debug, Clone, Default)]
-pub struct Interfaces(HashMap<String, Rc<Interface>>);
+pub struct Interfaces {
+    shared: Rc<SharedInterfaces>,
+    /// Instead of the shared ones of these names.
+    own: HashMap<String, Rc<Interface>>,
+}
+
+#[derive(Debug, Default)]
+struct SharedInterfaces {
+    all: HashMap<String, Rc<Interface>>,
+    /// The names of the [`special`] ones, looked for once for all copies.
+    specials: OnceCell<Vec<String>>,
+    /// Whether one is [`open`].
+    open: OnceCell<bool>,
+}
+
+/// Whether an interface has more than functions to call and a struct's fields:
+/// a server, an interface, an operator or a cast, a struct with type
+/// parameters, of an `extern` block or that implements something. Most have
+/// not, and what each module's check goes over are only these.
+fn special(i: &Interface) -> bool {
+    i.iter().any(|(name, sig)| match name.as_str() {
+        STRUCT => !sig.type_params.is_empty() || sig.external.is_some() || sig.iface.as_ref().is_some_and(|i| !i.implements.is_empty()),
+        _ => name.starts_with(' ') || !sig.operators.is_empty(),
+    })
+}
+
+/// Whether a function of it has a result type that is not known yet.
+fn open(i: &Interface) -> bool {
+    i.values().any(|s| pending_in(&s.ret).is_some())
+}
 
 impl Interfaces {
     pub fn new() -> Interfaces {
@@ -201,48 +231,91 @@ impl Interfaces {
     }
 
     pub fn get(&self, module: &str) -> Option<&Interface> {
-        self.0.get(module).map(|i| &**i)
+        self.own.get(module).or_else(|| self.shared.all.get(module)).map(|i| &**i)
+    }
+
+    /// The map that has `module`, or is to have it, for a change: the shared
+    /// one while nobody shares it.
+    fn place(&mut self, module: &str) -> &mut HashMap<String, Rc<Interface>> {
+        if self.own.contains_key(module) || Rc::get_mut(&mut self.shared).is_none() {
+            if let (None, Some(i)) = (self.own.get(module), self.shared.all.get(module)) {
+                self.own.insert(module.to_string(), i.clone());
+            }
+            return &mut self.own;
+        }
+        let shared = Rc::get_mut(&mut self.shared).expect("nobody shares it");
+        (shared.specials, shared.open) = Default::default();
+        &mut shared.all
     }
 
     pub fn get_mut(&mut self, module: &str) -> Option<&mut Interface> {
-        self.0.get_mut(module).map(Rc::make_mut)
+        self.place(module).get_mut(module).map(Rc::make_mut)
     }
 
     /// The interface of `module`, an empty one if it has none yet.
     pub fn at(&mut self, module: &str) -> &mut Interface {
-        Rc::make_mut(self.0.entry(module.to_string()).or_default())
+        Rc::make_mut(self.place(module).entry(module.to_string()).or_default())
     }
 
     pub fn contains_key(&self, module: &str) -> bool {
-        self.0.contains_key(module)
+        self.get(module).is_some()
     }
 
     pub fn insert(&mut self, module: String, interface: Interface) {
-        self.0.insert(module, Rc::new(interface));
+        self.place(&module).insert(module, Rc::new(interface));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Interface)> {
-        self.0.iter().map(|(m, i)| (m, &**i))
+        self.shared.all.iter().filter(|(m, _)| self.own.is_empty() || !self.own.contains_key(*m)).chain(&self.own).map(|(m, i)| (m, &**i))
+    }
+
+    /// What changed is shared too from here on, for the copies to come.
+    pub fn settle(&mut self) {
+        if self.own.is_empty() {
+            return;
+        }
+        let mut all = match Rc::get_mut(&mut self.shared) {
+            Some(shared) => std::mem::take(&mut shared.all),
+            None => self.shared.all.clone(),
+        };
+        all.extend(self.own.drain());
+        self.shared = Rc::new(SharedInterfaces { all, ..Default::default() });
+    }
+
+    /// The [`special`] ones.
+    fn specials(&self) -> impl Iterator<Item = (&String, &Interface)> {
+        let all = self.shared.specials.get_or_init(|| self.shared.all.iter().filter(|(_, i)| special(i)).map(|(m, _)| m.clone()).collect());
+        let shared = all.iter().filter(|m| !self.own.contains_key(*m)).map(|m| (m, &*self.shared.all[m]));
+        shared.chain(self.own.iter().map(|(m, i)| (m, &**i)).filter(|(_, i)| special(i)))
+    }
+
+    /// Whether the result type of a function in one of them is not known yet.
+    fn any_open(&self) -> bool {
+        if !self.own.is_empty() {
+            return self.values().any(open);
+        }
+        *self.shared.open.get_or_init(|| self.shared.all.values().any(|i| open(i)))
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.0.keys()
+        self.iter().map(|(m, _)| m)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Interface> {
-        self.0.values().map(|i| &**i)
+        self.iter().map(|(_, i)| i)
     }
 }
 
 impl Extend<(String, Interface)> for Interfaces {
     fn extend<I: IntoIterator<Item = (String, Interface)>>(&mut self, all: I) {
-        self.0.extend(all.into_iter().map(|(m, i)| (m, Rc::new(i))));
+        all.into_iter().for_each(|(m, i)| self.insert(m, i));
     }
 }
 
 impl FromIterator<(String, Interface)> for Interfaces {
     fn from_iter<I: IntoIterator<Item = (String, Interface)>>(all: I) -> Interfaces {
-        Interfaces(all.into_iter().map(|(m, i)| (m, Rc::new(i))).collect())
+        let all = all.into_iter().map(|(m, i)| (m, Rc::new(i))).collect();
+        Interfaces { shared: Rc::new(SharedInterfaces { all, ..Default::default() }), own: HashMap::new() }
     }
 }
 
@@ -834,7 +907,7 @@ pub fn add_extern_structs(ifaces: &mut Interfaces, module: &Module) {
 /// listed fields.
 fn known_extern_structs(module: &Module, others: &Interfaces) -> HashMap<String, (String, Vec<StructField>)> {
     let mut out: HashMap<String, (String, Vec<StructField>)> = HashMap::new();
-    for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n, s))) {
+    for (name, sig) in others.specials().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n, s))) {
         if let Some(tag) = extern_tag(sig) {
             out.insert(name.clone(), (tag.to_string(), sig.fields.clone().unwrap_or_default()));
         }
@@ -1294,7 +1367,7 @@ fn receive_of(name: &str, args: &[Type]) -> Type {
     if args.is_empty() {
         return t;
     }
-    let params = STRUCTS.with(|s| s.borrow().get(name).map(|(ps, _)| ps.clone())).unwrap_or_default();
+    let params = SEEN.with(|s| s.borrow().get(name).map(|(ps, _)| ps.clone())).unwrap_or_default();
     t.subst(&|v| params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or(t)
 }
 
@@ -1762,7 +1835,7 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
 pub fn default_sigs(all: &mut Interfaces) {
     // A struct of `interface Live for T: Html.Renderable` implements both.
     let more: Vec<(String, Vec<(Type, Span)>)> = all
-        .iter()
+        .specials()
         .filter_map(|(n, i)| {
             let written = &i.get(STRUCT)?.iface.as_ref()?.implements;
             let with = with_parents(written, all);
@@ -1775,7 +1848,7 @@ pub fn default_sigs(all: &mut Interfaces) {
         }
     }
     let mut add: Vec<(String, String, Sig)> = Vec::new();
-    for (sname, iface) in all.iter() {
+    for (sname, iface) in all.specials() {
         let Some(info) = iface.get(STRUCT).and_then(|s| s.iface.as_ref().map(|i| (s, i))) else { continue };
         let (ssig, info) = info;
         let me = Type::Struct(sname.clone(), ssig.type_params.iter().map(|p| Type::Var(p.clone())).collect());
@@ -1825,7 +1898,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     }
     let mut receives = HashMap::new();
-    for (name, iface) in others.iter().filter(|(_, i)| i.contains_key(SERVER)) {
+    for (name, iface) in others.specials().filter(|(_, i)| i.contains_key(SERVER)) {
         // (A malformed `receive` is reported when its server is checked.)
         if let Some(t) = iface.get("receive").filter(|s| s.handler == Some(Handler::Receive)).and_then(|s| s.params.get(1)) {
             receives.insert(name.to_string(), t.clone());
@@ -1839,7 +1912,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     }
     let externs: HashSet<String> = others
-        .iter()
+        .specials()
         .filter(|(_, i)| i.contains_key(EXTERN_SERVER))
         .map(|(n, _)| n.to_string())
         .chain(module.extern_server.then(|| module.name.clone()))
@@ -1851,8 +1924,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let outer = RECEIVES.with(|r| r.replace(receives));
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
-    let unknown = |i: &Interface| i.values().any(|s| pending_in(&s.ret).is_some());
-    let outer_unknown = UNKNOWN_RETURNS.with(|u| u.replace(module.functions.iter().any(|f| f.infer) || others.values().any(unknown)));
+    let outer_unknown = UNKNOWN_RETURNS.with(|u| u.replace(module.functions.iter().any(|f| f.infer) || others.any_open()));
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
     UNKNOWN_RETURNS.with(|u| u.set(outer_unknown));
     let fn_uses = FN_USES.with(|u| u.replace(outer_uses));
@@ -1883,7 +1955,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
 fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
     let own = interface(module);
     let mut out: Vec<CheckedStruct> = others
-        .iter()
+        .specials()
         .filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.as_str(), s)))
         .chain(own.get(STRUCT).map(|s| (module.name.as_str(), s)))
         .filter(|(_, sig)| !sig.type_params.is_empty())
@@ -2059,17 +2131,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
     }
-    STRUCTS.with(|s| {
-        let mut s = s.borrow_mut();
-        s.clear();
-        let own = sigs.get(STRUCT).map(|sig| (module.name.clone(), sig));
-        for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.clone(), s))).chain(own) {
-            s.insert(name, (sig.type_params.clone(), sig.params.clone()));
-        }
-    });
+    SEEN.with(|s| *s.borrow_mut() = Seen { others: others.clone(), own: sigs.get(STRUCT).map(|sig| (module.name.clone(), sig.clone())) });
     let mut implicit = Vec::new();
     let own = interface(module);
-    for (m, iface) in others.iter().map(|(m, i)| (m.to_string(), i)).filter(|(m, _)| *m != module.name).chain([(module.name.clone(), &own)]) {
+    for (m, iface) in others.specials().map(|(m, i)| (m.to_string(), i)).filter(|(m, _)| *m != module.name).chain([(module.name.clone(), &own)]) {
         for (f, sig) in iface.iter() {
             if sig.params.len() == 1 && sig.operators.iter().any(|o| o.0 == "cast" && o.1) {
                 implicit.push(ImplicitCast { takes: sig.params[0].clone(), gives: sig.ret.clone(), module: m.clone(), function: f.to_string() });
@@ -2078,23 +2143,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     }
     implicit.sort_by(|a, b| (&a.module, &a.function).cmp(&(&b.module, &b.function)));
     IMPLICIT.with(|c| *c.borrow_mut() = implicit);
-    WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
-    IMPLEMENTS.with(|s| {
-        let mut s = s.borrow_mut();
-        s.clear();
-        let own = sigs.get(STRUCT).map(|sig| (module.name.clone(), sig));
-        for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.clone(), s))).chain(own) {
-            if let Some(info) = &sig.iface {
-                s.insert(name, (sig.type_params.clone(), info.implements.iter().map(|(t, _)| t.clone()).collect()));
-            }
-        }
-        // `interface Live for T: Html.Renderable`: a `Live` is one too.
-        for (name, head) in others.iter().filter_map(|(n, i)| i.get(INTERFACE).map(|h| (n.clone(), h))) {
-            if let Some(info) = head.iface.as_ref().filter(|i| !i.implements.is_empty()) {
-                s.insert(name, (head.type_params.clone(), with_parents(&info.implements, others).into_iter().map(|(t, _)| t).collect()));
-            }
-        }
-    });
+    WIDENING.with(|w| *w.borrow_mut() = SEEN.with(|s| widening(&s.borrow().generic())));
     buildable(module)?;
     untestable_results(module)?;
     // Field and parameter defaults: constants of their types.
@@ -3761,15 +3810,51 @@ fn record_pick(function: &str, span: Span, clauses: Vec<usize>, ty: &Type) {
 }
 
 thread_local! {
-    /// The structs the module being checked can see: type parameters and
-    /// field types, for the coverage check.
-    static STRUCTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
-    /// The interfaces each struct the module being checked can see
-    /// implements (`Container<A>`, with the struct's type parameters).
-    static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
-    /// For each struct the module being checked can see, whether each of
-    /// its type arguments may widen (see [`widening`]).
+    /// The structs the module being checked can see.
+    static SEEN: std::cell::RefCell<Seen> = Default::default();
+    /// For each struct with type parameters the module being checked can see,
+    /// whether each of its type arguments may widen (see [`widening`]).
     static WIDENING: std::cell::RefCell<HashMap<String, Vec<bool>>> = Default::default();
+}
+
+/// What the module being checked sees of the others, and its own struct.
+#[derive(Default)]
+struct Seen {
+    others: Interfaces,
+    own: Option<(String, Sig)>,
+}
+
+impl Seen {
+    fn sig(&self, name: &str) -> Option<&Sig> {
+        match &self.own {
+            Some((n, sig)) if n == name => Some(sig),
+            _ => self.others.get(name)?.get(STRUCT),
+        }
+    }
+
+    /// A struct's type parameters and field types.
+    fn get(&self, name: &str) -> Option<(&Vec<String>, &Vec<Type>)> {
+        self.sig(name).map(|s| (&s.type_params, &s.params))
+    }
+
+    /// The structs with type parameters, as [`Seen::get`] gives them.
+    fn generic(&self) -> HashMap<String, (Vec<String>, Vec<Type>)> {
+        let others = self.others.specials().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n, s))).filter(|(n, _)| self.own.as_ref().is_none_or(|(o, _)| o != *n));
+        others.chain(self.own.iter().map(|(n, s)| (n, s))).filter(|(_, s)| !s.type_params.is_empty()).map(|(n, s)| (n.clone(), (s.type_params.clone(), s.params.clone()))).collect()
+    }
+
+    /// The interfaces a struct implements (`Container<A>`, with its type
+    /// parameters). For `interface Live for T: Html.Renderable` too: a `Live`
+    /// is one.
+    fn implements(&self, name: &str) -> Option<(Vec<String>, Vec<Type>)> {
+        if let Some(head) = self.others.get(name).and_then(|i| i.get(INTERFACE)) {
+            if let Some(info) = head.iface.as_ref().filter(|i| !i.implements.is_empty()) {
+                return Some((head.type_params.clone(), with_parents(&info.implements, &self.others).into_iter().map(|(t, _)| t).collect()));
+            }
+        }
+        let sig = self.sig(name)?;
+        Some((sig.type_params.clone(), sig.iface.as_ref()?.implements.iter().map(|(t, _)| t.clone()).collect()))
+    }
 }
 
 /// Whether each type parameter of each struct of `structs` (and of each
@@ -4015,9 +4100,8 @@ const HIDDEN: &str = "hidden@";
 /// The type arguments of interface `iface` for struct `s<args>`, if `s`
 /// implements it: `Container<int>` for `Page<int>`.
 fn implemented(s: &str, args: &[Type], iface: &str) -> Option<Vec<Type>> {
-    IMPLEMENTS.with(|m| {
-        let m = m.borrow();
-        let (params, ifaces) = m.get(s)?;
+    SEEN.with(|m| {
+        let (params, ifaces) = m.borrow().implements(s)?;
         ifaces.iter().find_map(|t| match t {
             Type::Interface(n, iargs) if n == iface => Some(
                 iargs
@@ -4041,9 +4125,39 @@ fn rec_key(name: &str, args: usize) -> String {
 /// struct) or one of its `type`s that has none.
 fn buildable(module: &Module) -> Result<()> {
     use std::collections::HashSet;
-    let structs: Vec<(String, Vec<Type>)> = STRUCTS.with(|s| s.borrow().iter().map(|(n, (_, ts))| (n.clone(), ts.clone())).collect());
-    let recs: Vec<(String, Type)> =
-        crate::ast::recursive_names().into_iter().filter_map(|(n, args)| crate::ast::recursive_definition(&n, args).map(|(_, b)| (rec_key(&n, args), b))).collect();
+    // Only what a value of the module's own types may have inside.
+    let mut structs: Vec<(String, Vec<Type>)> = Vec::new();
+    let mut recs: Vec<(String, Type)> = Vec::new();
+    let mut found: HashSet<String> = HashSet::new();
+    let own = module.types.iter().map(|d| (format!("{}.{}", module.name, d.name), d)).filter(|(full, d)| d.refers_to_itself(full));
+    let mut todo: Vec<Type> = own.map(|(full, d)| Type::Rec(full, d.params.iter().map(|p| Type::Var(p.clone())).collect())).collect();
+    if module.fields.is_some() {
+        todo.push(Type::Struct(module.name.clone(), Vec::new()));
+    }
+    while let Some(t) = todo.pop() {
+        match t {
+            Type::Tuple(ts) | Type::Union(ts) => todo.extend(ts),
+            Type::Struct(n, _) if !found.contains(&n) => {
+                if let Some(ts) = SEEN.with(|s| s.borrow().get(&n).map(|(_, ts)| ts.clone())) {
+                    todo.extend(ts.iter().cloned());
+                    structs.push((n.clone(), ts));
+                }
+                found.insert(n);
+            }
+            Type::Rec(n, args) if !found.contains(&rec_key(&n, args.len())) => {
+                let key = rec_key(&n, args.len());
+                if let Some((_, b)) = crate::ast::recursive_definition(&n, args.len()) {
+                    todo.push(b.clone());
+                    recs.push((key.clone(), b));
+                }
+                found.insert(key);
+            }
+            _ => {}
+        }
+    }
+    // (What others have inside was found after them.)
+    structs.reverse();
+    recs.reverse();
     let known: HashSet<&str> = structs.iter().map(|(n, _)| n.as_str()).collect();
     let mut ok: HashSet<String> = HashSet::new();
     fn can(t: &Type, ok: &HashSet<String>, known: &HashSet<&str>) -> bool {
@@ -4112,7 +4226,7 @@ fn holds_recursive(t: &Type) -> bool {
 
 /// The field types of a value of type `S<args>`.
 fn struct_fields(s: &str, args: &[Type]) -> Vec<Type> {
-    STRUCTS.with(|m| {
+    SEEN.with(|m| {
         m.borrow()
             .get(s)
             .map(|(ps, ts)| {
@@ -7348,8 +7462,8 @@ impl FnCtx<'_> {
     fn declaring(&self, t: Type, f: &str) -> Type {
         let has = |i: &str| self.others.get(i).is_some_and(|m| function_names(m).any(|(n, _)| crate::arity::plain(n) == f));
         match &t {
-            Type::Interface(i, args) if !has(i) => IMPLEMENTS
-                .with(|m| m.borrow().get(i).map(|(_, ps)| ps.clone()).unwrap_or_default())
+            Type::Interface(i, args) if !has(i) => SEEN
+                .with(|m| m.borrow().implements(i).map(|(_, ps)| ps).unwrap_or_default())
                 .into_iter()
                 .find_map(|p| match p {
                     Type::Interface(p, _) if has(&p) => implemented(i, args, &p).map(|zs| Type::Interface(p, zs)),
@@ -9466,7 +9580,7 @@ impl FnCtx<'_> {
             // `Euro(cents)` on a `Money`: the struct's type arguments come
             // from the interface's.
             (Pattern::Struct(name, fields, s), Type::Interface(i, iargs)) => {
-                let params = STRUCTS.with(|m| m.borrow().get(name.as_str()).map(|(ps, _)| ps.clone())).unwrap_or_default();
+                let params = SEEN.with(|m| m.borrow().get(name.as_str()).map(|(ps, _)| ps.clone())).unwrap_or_default();
                 let own: Vec<Type> = params.iter().map(|p| Type::Var(p.clone())).collect();
                 let short = i.rsplit('.').next().unwrap_or(i);
                 let Some(zs) = implemented(name, &own, i) else {
@@ -9697,8 +9811,8 @@ impl FnCtx<'_> {
                         let Some((item, module)) = iterable_of(&t) else {
                             // A struct that implements an `Iterable` of the program's own.
                             let other = match &t {
-                                Type::Struct(s, _) => IMPLEMENTS.with(|m| {
-                                    m.borrow().get(s).and_then(|(_, ifaces)| {
+                                Type::Struct(s, _) => SEEN.with(|m| {
+                                    m.borrow().implements(s).and_then(|(_, ifaces)| {
                                         ifaces.iter().find_map(|i| match i {
                                             Type::Interface(n, _) if n.rsplit('.').next() == Some(crate::builtin::short(ITERABLE)) => Some(format!(": it implements `{n}`, not the lib's `Iterable`")),
                                             _ => None,
@@ -11948,7 +12062,7 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
 /// An extern function's result is checked when the program runs (see
 /// [`untestable_where`]): an error for one whose type holds what the check
 /// cannot see, unless the function is `unchecked`. Run once the structs the
-/// module sees are known ([`STRUCTS`]): a struct's type arguments choose the
+/// module sees are known ([`SEEN`]): a struct's type arguments choose the
 /// types of some of its fields.
 fn untestable_results(module: &Module) -> Result<()> {
     for ext in module.externs.iter().filter(|e| !e.rust) {
@@ -11987,7 +12101,7 @@ pub(crate) fn article(name: &str) -> &'static str {
 /// The types of the fields of struct `s` that use its type parameters,
 /// with `args` in their place (see [`CheckedStruct`]).
 fn chosen_fields(s: &str, args: &[Type]) -> Vec<Type> {
-    STRUCTS.with(|m| {
+    SEEN.with(|m| {
         let m = m.borrow();
         let Some((ps, ts)) = m.get(s) else { return Vec::new() };
         ts.iter()
@@ -14590,7 +14704,7 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
             // A type argument that would widen, but may not.
             (Type::Struct(a, xs), Type::Struct(b, ys)) if a == b && xs.len() == ys.len() => {
                 let short = a.rsplit('.').next().unwrap_or(a);
-                let param = |i: usize| STRUCTS.with(|m| m.borrow().get(a).and_then(|(ps, _)| ps.get(i).cloned())).unwrap_or_else(|| "T".into());
+                let param = |i: usize| SEEN.with(|m| m.borrow().get(a).and_then(|(ps, _)| ps.get(i).cloned())).unwrap_or_else(|| "T".into());
                 match (0..xs.len()).find(|&i| !arg_widens(a, i) && xs[i] != ys[i] && list_widens(&xs[i], &ys[i])) {
                     Some(i) => format!(
                         " (`{short}`'s `{}` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `{}` here)",

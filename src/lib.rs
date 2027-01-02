@@ -38,6 +38,7 @@ pub mod rustgen;
 pub mod rusttypes;
 pub mod rustjson;
 pub mod sql;
+pub mod times;
 pub mod typecheck;
 pub mod version;
 pub mod watch;
@@ -48,6 +49,7 @@ pub mod package;
 pub mod repl;
 
 use allow::Kind as Lint;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -347,6 +349,7 @@ pub fn compile_sources_with(
 /// by the name they declare, and shared externs are searched in the project's
 /// `source` directories only. One output per file, sorted by path.
 pub fn compile_project(project: &project::Project, options: &Options) -> Result<Vec<CompileOutput>, FileError> {
+    times::step("find and read the files");
     let mut sources = Vec::new();
     // (`test/` is only for tests, also when a source directory holds it.)
     let mut files = project.files();
@@ -435,7 +438,7 @@ struct Held {
 /// Gives every declaration of a file (of a group) a `use` line's `used` as
 /// any of them has it.
 fn share_uses(units: &mut [Unit]) {
-    let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+    let mut used: HashMap<(usize, error::Span), bool> = Default::default();
     for u in units.iter() {
         for x in &u.module.uses {
             *used.entry((u.group, x.span)).or_default() |= x.used;
@@ -468,6 +471,8 @@ struct Whole<'a> {
     given: usize,
     /// The names of all declarations, and those of the lib's.
     names: &'a [String],
+    /// In a project: the same, to look up.
+    all_names: Option<&'a resolve::Names<'a>>,
     lib_names: &'a [String],
     /// Whether the lib (`true`), or package `k`, sees a declaration.
     sees: &'a dyn Fn(bool, usize, &str) -> bool,
@@ -858,6 +863,7 @@ fn compile_units(
     project: Option<&project::Project>,
     packages: &[project::Project],
 ) -> Result<Vec<CompileOutput>, FileError> {
+    times::step("parse");
     let _asked_once = disk::keep();
     // Not those of a program compiled before.
     ast::forget_type_names();
@@ -899,23 +905,27 @@ fn compile_units(
     match project {
         // A project's files, by group.
         Some(_) => {
-            let mut rest = files;
-            while !rest.is_empty() {
-                let first = rest[0].0.clone();
-                let (group, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(p, _)| partial::same_group(p, &first));
-                rest = others;
-                let package = packages.iter().position(|p| p.contains(&first)).map_or(0, |k| k + 1);
+            let mut all: Vec<Vec<(PathBuf, String)>> = Vec::new();
+            let mut at: HashMap<(String, PathBuf), usize> = HashMap::new();
+            for file in files {
+                let k = *at.entry(partial::group_of(&file.0)).or_insert(all.len());
+                if k == all.len() {
+                    all.push(Vec::new());
+                }
+                all[k].push(file);
+            }
+            for group in all {
+                let package = packages.iter().position(|p| p.contains(&group[0].0)).map_or(0, |k| k + 1);
                 units.extend(parse_group(group)?.into_iter().map(|u| Unit { package, ..u }));
             }
         }
         // Given files: each with the other files of its group on disk.
         None => {
-            let mut done: Vec<PathBuf> = Vec::new();
+            let mut done: HashSet<(String, PathBuf)> = HashSet::new();
             for (path, _) in &files {
-                if done.iter().any(|d| partial::same_group(d, path)) {
+                if !done.insert(partial::group_of(path)) {
                     continue;
                 }
-                done.push(path.clone());
                 if options.tests == Tests::Leave && partial::is_test_file(path) {
                     let error = CompileError::new("this is a test file: `potion test` builds and runs it", Default::default());
                     return Err(FileError { path: path.clone(), source: String::new(), error });
@@ -967,12 +977,15 @@ fn compile_units(
             return Err(u.err(CompileError::new(message, u.module.span)));
         }
     }
+    times::step("find the declarations");
     // Shared extern declarations of each package (0: the program), with the
     // given files' own (possibly unsaved) text in place of what is on disk.
     // A package's exported externs are for itself only.
     let mut indexes = Vec::new();
+    let mut in_file: HashMap<&Path, Vec<usize>> = HashMap::new();
+    units.iter().enumerate().for_each(|(k, u)| in_file.entry(&u.path).or_default().push(k));
     for package in 0..=packages.len() {
-        let mut index = match project {
+        let index = match project {
             // Every project file is a unit already: their own text is all there is.
             Some(_) => externs::ExternIndex::empty_project(),
             None => {
@@ -980,8 +993,10 @@ fn compile_units(
                 externs::ExternIndex::scan(&externs::project_roots(&given, search), &given)
             }
         };
+        let mut texts: Vec<(&Path, ast::Module)> = Vec::new();
         for (k, u) in units.iter().enumerate() {
-            if u.package != package || units[..k].iter().any(|p| p.path == u.path) {
+            let mates = &in_file[u.path.as_path()];
+            if u.package != package || mates[0] != k {
                 continue;
             }
             let file = u.module.span.file;
@@ -991,13 +1006,13 @@ fn compile_units(
                 m
             };
             let mut whole = own(&u.module);
-            whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| own(&v.module)).collect();
-            index = index.with_file(&u.path, &whole);
+            whole.structs = mates[1..].iter().map(|&v| own(&units[v].module)).collect();
+            texts.push((&u.path, whole));
         }
         // A part file whose only declaration went into its main part: its extern blocks.
         for u in units.iter().filter(|u| u.module.partial && u.package == package) {
             for (k, (path, _)) in u.parts.iter().enumerate() {
-                if units.iter().any(|v| v.path == *path) {
+                if in_file.contains_key(path.as_path()) {
                     continue;
                 }
                 let mut whole = u.module.clone();
@@ -1005,9 +1020,10 @@ fn compile_units(
                 whole.functions.clear();
                 whole.structs.clear();
                 whole.externs.retain(|e| e.span.file == k as u32);
-                index = index.with_file(path, &whole);
+                texts.push((path, whole));
             }
         }
+        let index = index.with_files(&texts.iter().map(|(p, m)| (*p, m)).collect::<Vec<_>>());
         let shared = index.shared();
         if let Some(c) = shared.collisions.first() {
             let source = units
@@ -1160,17 +1176,19 @@ fn compile_units(
     // Calls name modules by their full names from here on.
     let names: Vec<String> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| u.module.name.clone()).collect();
     let lib_names: Vec<String> = units.iter().filter(|u| u.lib).map(|u| u.module.name.clone()).collect();
-    let packages_of: std::collections::HashMap<String, usize> = units.iter().map(|u| (u.module.name.clone(), u.package)).collect();
+    let named: HashSet<&str> = names.iter().map(|n| n.as_str()).collect();
+    let (of_lib, lib_origins): (HashSet<&str>, HashSet<&str>) = (lib_names.iter().map(|n| n.as_str()).collect(), lib_origin.iter().map(|n| n.as_str()).collect());
+    let packages_of: HashMap<String, usize> = units.iter().map(|u| (u.module.name.clone(), u.package)).collect();
     // What a declaration sees of the others by name: the lib sees the lib
     // only, and a package the lib and the packages, so that their names (an
     // extern block's `as Places` in lib/Regex.potion, a struct `Error`)
     // never meet the program's.
     let sees = |lib: bool, package: usize, name: &str| -> bool {
         if lib {
-            lib_origin.iter().any(|n| n == name)
+            lib_origins.contains(name)
         } else if package > 0 {
             // (What `= provided` calls: see `provide`.)
-            provide::is_block(name) || lib_origin.iter().any(|n| n == name) || packages_of.get(name).is_some_and(|&p| p > 0)
+            provide::is_block(name) || lib_origins.contains(name) || packages_of.get(name).is_some_and(|&p| p > 0)
         } else {
             true
         }
@@ -1179,7 +1197,7 @@ fn compile_units(
     // struct, among a package's files; not the name of a Potion declaration
     // or of the lib's. Packages that declare one name declare one struct:
     // values of one may reach the other's code.
-    let mut everywhere: std::collections::HashMap<String, (ast::ExternStruct, PathBuf)> = std::collections::HashMap::new();
+    let mut everywhere: HashMap<String, (ast::ExternStruct, PathBuf)> = HashMap::new();
     for package in 0..=packages.len() {
         let mut known = shareds[package].structs.clone();
         for u in units.iter().filter(|u| !u.lib && u.package == package) {
@@ -1216,6 +1234,8 @@ fn compile_units(
         }
     }
 
+    times::step("resolve names");
+    let all_names = project.is_some().then(|| resolve::Names::of(&names));
     for u in &mut units {
         let locals: Vec<String> = u.module.externs.iter().map(|e| e.name.clone()).collect();
         // Shared extern declarations: a package's own, the program's own, none
@@ -1224,7 +1244,7 @@ fn compile_units(
         let shared_extern = |c: &str| !u.lib && own_shared.modules.contains_key(c);
         // An extern module of the same name hides a lib module (`extern elixir
         // module String` keeps meaning Elixir's `String`).
-        let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared_extern(c) || locals.iter().any(|l| l == c));
+        let hidden = |c: &str| of_lib.contains(c) && (shared_extern(c) || locals.iter().any(|l| l == c));
         let (lib, package) = (u.lib, u.package);
         // `use X as Shop;` while modules `Shop.Web...` are in reach: their
         // full names would be hidden.
@@ -1240,10 +1260,10 @@ fn compile_units(
         }
         let result = resolve::resolve(
             &mut u.module,
-            &|c| names.iter().any(|n| n == c) && sees(lib, package, c) && !hidden(c),
-            &|c| lib_names.iter().any(|n| n == c),
+            &|c| named.contains(c) && sees(lib, package, c) && !hidden(c),
+            &|c| of_lib.contains(c),
             &|n| shared_extern(n) || locals.iter().any(|l| l == n),
-            project.is_some().then_some(names.as_slice()),
+            all_names.as_ref(),
         );
         if let Err(error) = result {
             return Err(u.err(error));
@@ -1279,6 +1299,7 @@ fn compile_units(
         packages,
         given,
         names: &names,
+        all_names: all_names.as_ref(),
         lib_names: &lib_names,
         sees: &sees,
         cache: None,
@@ -1296,6 +1317,7 @@ fn compile_units(
         return Ok(Vec::new());
     }
     // Other modules' types by their definitions.
+    times::step("find unchanged modules");
     let kept = options.cache.as_ref().filter(|_| !options.computing).map(|c| std::cell::RefCell::new(cache::Cache::open(c)));
     if let Some(c) = &kept {
         find_kept(&mut units, &whole, &mut c.borrow_mut());
@@ -1307,9 +1329,12 @@ fn compile_units(
             None => Rc::new(u.module.clone()),
         })
         .collect();
+    times::step("resolve types");
+    // (The first of each name.)
+    let by_name: HashMap<&str, &Rc<ast::Module>> = snapshot.iter().rev().filter(|m| !m.is_extern_only()).map(|m| (m.name.as_str(), m)).collect();
     for u in units.iter_mut().filter(|u| u.held.entry.is_none()) {
         let (lib, package) = (u.lib, u.package);
-        let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
+        let result = resolve::qualified_types(&mut u.module, &|n| by_name.get(n).filter(|_| sees(lib, package, n)).map(|m| Rc::clone(m)));
         if let Err(error) = result {
             return Err(u.err(error));
         }
@@ -1317,6 +1342,7 @@ fn compile_units(
     let whole = Whole { snapshot: &snapshot, cache: kept.as_ref(), ..whole };
     let outputs = finish(units, &whole)?;
     if let Some(c) = kept {
+        times::step("write the cache");
         c.into_inner().write();
     }
     Ok(outputs)
@@ -1372,7 +1398,7 @@ fn find_kept(units: &mut [Unit], whole: &Whole, cache: &mut cache::Cache) {
     }
     // The declarations of a file go together: the warnings of one look at the
     // bodies of the others. (Nobody reads the lib's.)
-    let missing: std::collections::HashSet<usize> = units.iter().filter(|u| !u.lib && u.held.entry.is_none() && !u.module.is_extern_only() && !u.module.native).map(|u| u.group).collect();
+    let missing: HashSet<usize> = units.iter().filter(|u| !u.lib && u.held.entry.is_none() && !u.module.is_extern_only() && !u.module.native).map(|u| u.group).collect();
     for u in units.iter_mut() {
         if missing.contains(&u.group) {
             u.held.entry = None;
@@ -1476,12 +1502,14 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                 }
             })
             .collect();
+        let at: HashMap<&str, usize> = units.iter().enumerate().rev().map(|(k, u)| (u.module.name.as_str(), k)).collect();
         let reach = |mut reached: Vec<String>| {
+            let mut seen: HashSet<String> = reached.iter().cloned().collect();
             let mut k = 0;
             while k < reached.len() {
-                if let Some(i) = units.iter().position(|u| u.module.name == reached[k]) {
+                if let Some(&i) = at.get(reached[k].as_str()) {
                     for name in &named[i] {
-                        if !reached.contains(name) {
+                        if seen.insert(name.clone()) {
                             reached.push(name.clone());
                         }
                     }
@@ -1503,24 +1531,26 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         }
         // (Lib's `Allow` is for the compiler: kept only if code calls it.)
         let marks = |n: &String| n == allow::MODULE && !options.all_lib && units.iter().any(|u| u.lib && u.module.name == *n);
+        let plain: HashSet<&String> = plain.iter().collect();
         on_demand = reached.iter().filter(|n| !plain.contains(n) || marks(n)).cloned().collect();
+        let reached: HashSet<&String> = reached.iter().collect();
         let mut idx = 0;
         units.retain(|u| {
             idx += 1;
             roots(idx - 1, u) || reached.contains(&u.module.name)
         });
     }
+    times::step("list what modules export");
     // Lib modules see only their own extern declarations, not the program's.
     for u in units.iter().filter(|u| !u.lib) {
         if let Err(error) = shared.check_local(&u.module) {
             return Err(u.err(error));
         }
     }
-    for (k, u) in units.iter().enumerate() {
-        if u.module.is_extern_only() {
-            continue;
-        }
-        if let Some(prev) = units[..k].iter().find(|p| p.module.name == u.module.name) {
+    let mut first: HashMap<&str, &Unit> = HashMap::new();
+    for u in &units {
+        let prev = *first.entry(&u.module.name).or_insert(u);
+        if !u.module.is_extern_only() && !std::ptr::eq(prev, u) {
             return Err(FileError {
                 path: u.path.clone(),
                 source: u.source.clone(),
@@ -1647,6 +1677,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
         Some(s) => sql::Schema::Given(s.clone()),
         None => sql::Schema::Missing,
     };
+    times::step("check types");
     // Exported functions without a return type: each round finds the types
     // that need only functions of known types, in any module.
     while units.iter().any(|u| typecheck::has_open_returns(&u.module)) {
@@ -1677,6 +1708,8 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                 }
             }
         }
+        lib_modules.settle();
+        interfaces.iter_mut().for_each(|i| i.settle());
         if !any {
             // What is left cannot be told: its own check says why.
             for u in units.iter_mut().filter(|u| typecheck::has_open_returns(&u.module)) {
@@ -1720,14 +1753,15 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             return Err(u.err(error));
         }
     }
+    times::step("other checks and warnings");
     // (Read before a default body, a value or a call changes its form.)
     if units.iter().any(|u| u.held.key.is_some() || !u.module.migrations.is_empty()) {
         for u in &mut units {
             u.held.calls = Rc::new(u.held.entry.as_ref().map_or_else(|| effects::Summary::of(&u.module), |e| e.calls.clone()));
         }
         let all: Vec<(String, Rc<effects::Summary>)> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| (u.module.name.clone(), u.held.calls.clone())).collect();
-        let by_name: std::collections::HashMap<&str, &Rc<effects::Summary>> = all.iter().map(|(n, s)| (n.as_str(), s)).collect();
-        let libs: std::collections::HashSet<&str> = units.iter().filter(|u| u.lib).map(|u| u.module.name.as_str()).collect();
+        let by_name: HashMap<&str, &Rc<effects::Summary>> = all.iter().map(|(n, s)| (n.as_str(), s)).collect();
+        let libs: HashSet<&str> = units.iter().filter(|u| u.lib).map(|u| u.module.name.as_str()).collect();
         let program = effects::Program { find: &|n| by_name.get(n).map(|s| Rc::clone(s)), all: &all, lib: &|n| libs.contains(n) };
         for u in units.iter().filter(|u| !u.module.migrations.is_empty()) {
             effects::check(&u.module, &program).map_err(|e| u.err(e))?;
@@ -1780,7 +1814,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             &|c| names.iter().any(|n| n == c),
             &|c| lib_names.iter().any(|n| n == c),
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
-            project.is_some().then_some(names),
+            whole.all_names,
         )
         .and_then(|_| {
             let load = |n: &str| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned();
@@ -1802,17 +1836,17 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     }
     share_uses(&mut units);
     let mut warnings: Vec<Vec<Warning>> = Vec::new();
-    let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
+    let mut given_once: HashSet<(usize, error::Span, String)> = HashSet::new();
+    let mut in_group: HashMap<usize, Vec<usize>> = HashMap::new();
+    units.iter().enumerate().for_each(|(k, u)| in_group.entry(u.group).or_default().push(k));
     for (k, u) in units.iter().enumerate() {
-        let mut siblings: Vec<&ast::Module> = units.iter().enumerate().filter(|(j, v)| *j != k && v.group == u.group).map(|(_, v)| &v.module).collect();
+        let mut siblings: Vec<&ast::Module> = in_group[&u.group].iter().filter(|j| **j != k).map(|&j| &units[j].module).collect();
         let absent: Vec<&ast::Module> =
             lib_mates.iter().filter(|(g, m)| *g == u.group && m.name != u.module.name && !siblings.iter().any(|s| s.name == m.name)).map(|(_, m)| m).collect();
         siblings.extend(absent);
         let mut ws = u.notes.clone();
         for w in typecheck::file_warnings(&u.module, &siblings) {
-            let key = (u.group, w.span, w.message.clone());
-            if !given_once.contains(&key) {
-                given_once.push(key);
+            if given_once.insert((u.group, w.span, w.message.clone())) {
                 ws.push(w);
             }
         }
@@ -1844,6 +1878,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     for u in &mut units {
         u.held.checked = u.held.typed.as_ref().map(|_| cache::slim(&u.module));
     }
+    times::step("prepare the code");
     // For `potion doc`: the declarations as written, inline functions too.
     let asts: Vec<Option<Box<ast::Module>>> = units.iter().map(|u| (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone()))).collect();
     // `READ/0` of each exported constant, for Erlang and Elixir.
@@ -1872,7 +1907,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     }
     // `extern rust` calls in the functions that are compiled: Rust, or the
     // function's Potion body.
-    let bodies: std::collections::HashMap<String, ast::Function> = units
+    let bodies: HashMap<String, ast::Function> = units
         .iter()
         .flat_map(|u| u.module.functions.iter().filter(|f| f.name.starts_with(ast::EXTERN_BODY_PREFIX)).map(|f| (f.name.clone(), f.clone())))
         .collect();
@@ -1914,6 +1949,7 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
                 .map_err(|e| u.err(CompileError::new(format!("{} `{}` calls Rust code of several packages: {e}", u.module.kind(), u.module.name), u.module.span)))?,
         });
     }
+    times::step("generate code");
     let mut outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
@@ -2045,15 +2081,20 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
             outputs
         })
         .collect();
+    times::step("choose what the program needs");
     // What `@Allow` and potion.toml allow of the program's own warnings,
     // those of a file (of a group) together.
     let off = project.map_or(&[][..], |p| &p.allowed);
-    let mut files: Vec<&PathBuf> = units.iter().filter(|u| u.package == 0 && !u.lib).map(|u| &u.path).collect();
-    files.sort();
-    files.dedup();
-    for path in files {
-        let allows: Vec<allow::Allow> = units.iter().filter(|u| u.package == 0 && !u.lib && u.path == *path).flat_map(|u| u.module.allows.clone()).collect();
-        let mut given: Vec<&mut Vec<Warning>> = outputs.iter_mut().filter(|o| o.package.is_none() && !o.lib && o.kind != "native" && o.path == *path).map(|o| &mut o.warnings).collect();
+    let mut files: HashMap<&Path, (Vec<allow::Allow>, Vec<&mut Vec<Warning>>)> = HashMap::new();
+    for u in units.iter().filter(|u| u.package == 0 && !u.lib) {
+        files.entry(&u.path).or_default().0.extend(u.module.allows.iter().cloned());
+    }
+    for o in outputs.iter_mut().filter(|o| o.package.is_none() && !o.lib && o.kind != "native") {
+        if let Some((_, given)) = files.get_mut(o.path.as_path()) {
+            given.push(&mut o.warnings);
+        }
+    }
+    for (allows, mut given) in files.into_values() {
         allow::apply(&mut given, &allows, off, true);
     }
     outputs.extend(migrations);
@@ -2062,21 +2103,26 @@ fn finish(mut units: Vec<Unit>, whole: &Whole) -> Result<Vec<CompileOutput>, Fil
     }
     // The run-time modules, and the lib modules only they call: kept if a
     // kept module (or a run-time module of Erlang) names them.
+    let on_demand: HashSet<&String> = on_demand.iter().collect();
     let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
     loop {
         let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), options);
         let named: Vec<bool> = outputs
             .iter()
-            .map(|o| {
+            .zip(&kept)
+            .map(|(o, k)| {
+                // (Kept already: no need to look.)
+                if *k {
+                    return true;
+                }
                 let atom = codegen::atom(&codegen::beam_module(&o.module));
                 outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(p, _)| p).chain(&runtimes).any(|p| p.forms.contains(&atom))
             })
             .collect();
-        let more: Vec<bool> = kept.iter().zip(&named).map(|(k, n)| *k || *n).collect();
-        if more == kept {
+        if named == kept {
             break;
         }
-        kept = more;
+        kept = named;
     }
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), options);
@@ -2686,7 +2732,7 @@ fn ready_declaration(
     // Its extern structs: declared once, and not named like a Potion
     // declaration or a lib module.
     // Those of the other files, `export` or not (and this file's, as they come).
-    let mut elsewhere: std::collections::HashMap<String, (ast::ExternStruct, PathBuf)> = index
+    let mut elsewhere: HashMap<String, (ast::ExternStruct, PathBuf)> = index
         .structs
         .iter()
         .filter(|(_, p)| !disk::same(p, path) && !module.parts.iter().any(|q| disk::same(p, q)))
@@ -2743,7 +2789,7 @@ fn ready_declaration(
         .map(|m| (m.name.clone(), format!("{}{}", m.name, own::LIB_MARK)))
         .collect();
     // Which full names the calls may mean, and where those modules are.
-    let mut found: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    let mut found: HashMap<String, PathBuf> = HashMap::new();
     for (name, _) in &named {
         for c in resolve::candidates(&module, name) {
             if c == module.name || found.contains_key(&c) || sibling(&c).is_some() {
@@ -2779,7 +2825,7 @@ fn ready_declaration(
         &|c| found.contains_key(c) || lib_module(c).is_some() || sibling(c).is_some(),
         &|c| lib_module(c).is_some() && sibling(c).is_none(),
         &|n| shared.modules.contains_key(n) || module_has_extern(source, n) || me.externs.iter().any(|e| e.name == n),
-        index.by_content.then_some(all.as_slice()),
+        index.by_content.then(|| resolve::Names::of(&all)).as_ref(),
     )?;
     partial::check_extern_calls(&module, &|m, f| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f)))?;
     partial::check_test_calls(&module)?;
@@ -2795,7 +2841,7 @@ fn ready_declaration(
             }
         })
     };
-    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<ast::Module>>>> = Default::default();
+    let cache: std::cell::RefCell<HashMap<String, Option<Rc<ast::Module>>>> = Default::default();
     let load = |name: &str| -> Option<Rc<ast::Module>> {
         if let Some(m) = cache.borrow().get(name) {
             return m.clone();
@@ -3879,7 +3925,7 @@ fn lower_rust_calls(
     module: &mut ast::Module,
     options: &Options,
     rusts: &[RustSetup],
-    bodies: &std::collections::HashMap<String, ast::Function>,
+    bodies: &HashMap<String, ast::Function>,
 ) -> Result<(Vec<Warning>, Vec<String>), CompileError> {
     use ast::{Expr, ExprKind, Stmt};
     struct Lower<'a> {
@@ -4072,7 +4118,7 @@ fn nif_build_error(out: &CompileOutput, stdout: &str, stderr: &str) -> String {
 fn rust_wrappers(module: &mut ast::Module) {
     use ast::{Expr, ExprKind, Stmt};
     struct Wrappers {
-        taken: std::collections::HashSet<String>,
+        taken: HashSet<String>,
         made: Vec<(usize, String, ast::ExternCall, error::Span)>,
     }
     impl Wrappers {

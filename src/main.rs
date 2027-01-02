@@ -200,7 +200,11 @@ fn command() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match run(cmd, &opts) {
+    potion::times::start();
+    potion::times::step("read the project");
+    let result = run(cmd, &opts);
+    potion::times::report();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         // Said already (`potion migrate`'s VM gave the reason).
         Err(e) if e.is_empty() => ExitCode::FAILURE,
@@ -419,6 +423,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         None if opts.files.is_empty() => potion::compile_sources_with(Vec::new(), &opts.search, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
     };
+    potion::times::step("show the results");
     kept.add_regexes(potion::regex::valid());
     let mut run_module = None;
     if cmd == "start" && project.as_ref().is_none_or(|p| p.application.is_none()) {
@@ -509,6 +514,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
 
     let fetched = project.as_ref().filter(|_| opts.locked).map(potion::deps::dir);
+    potion::times::step("compile Erlang and Rust code");
     let mut linux_nifs = Vec::new();
     let mut loaded: Vec<(String, String)> = Vec::new();
     // Every module's code, then all of them compiled at once.
@@ -595,6 +601,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     kept.write();
     if cmd == "build" && unchanged > 0 {
         println!("unchanged: {unchanged} module{}", if unchanged == 1 { "" } else { "s" });
+    }
+    // (What comes next may be the program, which runs as long as it likes.)
+    if cmd == "release" {
+        potion::times::step("put the release together");
+    } else {
+        potion::times::report();
     }
     // The Hex packages' own application names, from their `.app` files.
     let mut apps: Vec<String> = Vec::new();

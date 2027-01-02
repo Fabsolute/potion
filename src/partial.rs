@@ -47,11 +47,14 @@ pub fn main_file(path: &Path) -> PathBuf {
 
 /// Whether two paths are in the same group (same folder, same main stem).
 pub fn same_group(a: &Path, b: &Path) -> bool {
-    let dir = |p: &Path| {
-        let d = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        crate::disk::real(d).map_or_else(|| d.to_path_buf(), |d| d.to_path_buf())
-    };
-    main_stem(a) == main_stem(b) && dir(a) == dir(b)
+    group_of(a) == group_of(b)
+}
+
+/// What the files of `path`'s group have in common: their main stem and
+/// folder.
+pub fn group_of(path: &Path) -> (String, PathBuf) {
+    let d = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    (main_stem(path), crate::disk::real(d).map_or_else(|| d.to_path_buf(), |d| d.to_path_buf()))
 }
 
 /// The declarations of `path`'s group on disk, parts merged: what another

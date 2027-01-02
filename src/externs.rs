@@ -205,22 +205,35 @@ impl ExternIndex {
 
     /// This index with `path`'s declarations taken from `module` instead of disk.
     pub fn with_file(&self, path: &Path, module: &Module) -> ExternIndex {
-        let mut out = self.clone();
-        out.files.retain(|(p, _)| !same(p, path));
-        out.skipped.retain(|(p, _)| !same(p, path));
-        out.structs.retain(|(_, p)| !same(p, path));
-        out.structs.extend(module.externs.iter().filter_map(|e| e.structure.clone()).map(|st| (st, path.to_path_buf())));
-        out.files.push((path.to_path_buf(), exported_only(module)));
-        if out.by_content {
-            out.modules.retain(|(_, p)| !same(p, path));
-            if !module.is_extern_only() {
-                out.modules.push((module.name.clone(), path.to_path_buf()));
-            }
-            for s in &module.structs {
-                out.modules.push((s.name.clone(), path.to_path_buf()));
+        self.clone().with_files(&[(path, module)])
+    }
+
+    /// [`ExternIndex::with_file`] for each of `given` in turn: of two for one
+    /// file, the last counts.
+    pub fn with_files(mut self, given: &[(&Path, &Module)]) -> ExternIndex {
+        // (By where they really are, as `disk::same` compares them.)
+        let at = |p: &Path| crate::disk::real(p).map_or_else(|| p.to_path_buf(), |r| r.to_path_buf());
+        let last: HashMap<PathBuf, usize> = given.iter().enumerate().map(|(k, (p, _))| (at(p), k)).collect();
+        let other = |p: &Path| !last.contains_key(&at(p));
+        self.files.retain(|(p, _)| other(p));
+        self.skipped.retain(|(p, _)| other(p));
+        self.structs.retain(|(_, p)| other(p));
+        if self.by_content {
+            self.modules.retain(|(_, p)| other(p));
+        }
+        for (_, (path, module)) in given.iter().enumerate().filter(|(k, (p, _))| last[&at(p)] == *k) {
+            self.structs.extend(module.externs.iter().filter_map(|e| e.structure.clone()).map(|st| (st, path.to_path_buf())));
+            self.files.push((path.to_path_buf(), exported_only(module)));
+            if self.by_content {
+                if !module.is_extern_only() {
+                    self.modules.push((module.name.clone(), path.to_path_buf()));
+                }
+                for s in &module.structs {
+                    self.modules.push((s.name.clone(), path.to_path_buf()));
+                }
             }
         }
-        out
+        self
     }
 
     /// Merges the declarations by module name, collecting collisions.

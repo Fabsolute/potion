@@ -14,6 +14,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Span};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// The full names `reference` may mean in `module`, most specific first,
@@ -66,6 +67,19 @@ fn written_candidates(module: &Module, reference: &str, file: Option<u32>) -> Ve
     out
 }
 
+/// The names of a program's modules, and the namespaces they are in (`Shop`
+/// and `Shop.Web` for `Shop.Web.Cart`).
+pub struct Names<'a> {
+    modules: HashSet<&'a str>,
+    namespaces: HashSet<&'a str>,
+}
+
+impl<'a> Names<'a> {
+    pub fn of(all: &'a [String]) -> Names<'a> {
+        Names { modules: all.iter().map(|n| n.as_str()).collect(), namespaces: all.iter().flat_map(|n| n.match_indices('.').map(|(k, _)| &n[..k])).collect() }
+    }
+}
+
 /// Rewrites the module of every remote call to its full name and marks the
 /// `use` lines that were needed. `is_module` says whether a full name is a
 /// known Potion module (the module itself counts), `is_lib` whether it is a
@@ -78,7 +92,7 @@ pub fn resolve(
     is_module: &dyn Fn(&str) -> bool,
     is_lib: &dyn Fn(&str) -> bool,
     is_extern: &dyn Fn(&str) -> bool,
-    all_modules: Option<&[String]>,
+    all_modules: Option<&Names>,
 ) -> Result<(), CompileError> {
     let me = module.clone();
     let own = me.name.clone();
@@ -235,14 +249,12 @@ pub fn resolve(
         u.used = used;
         if u.rename.is_some() {
             if let Some(all) = all_modules {
-                let prefix = format!("{}.", u.path);
-                u.known = all.iter().any(|m| *m == u.path || m.starts_with(&prefix)) || is_module(&u.path);
+                u.known = all.modules.contains(u.path.as_str()) || all.namespaces.contains(u.path.as_str()) || is_module(&u.path);
             }
             continue;
         }
         if let Some(all) = all_modules {
-            let prefix = format!("{}.", u.path);
-            u.known = all.iter().any(|m| m.starts_with(&prefix));
+            u.known = all.namespaces.contains(u.path.as_str());
         }
     }
     Ok(())

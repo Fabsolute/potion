@@ -104,35 +104,79 @@ pub struct Part {
 }
 
 /// The key of each part: of all that it reaches.
+///
+/// Parts that reach each other (a loop) have one digest: of themselves and of
+/// the digests of what they reach outside the loop. Each is made once, however
+/// many parts reach it.
 pub fn keys(parts: &[Part], common: Key) -> Vec<Option<Key>> {
     let at: HashMap<&str, usize> = parts.iter().enumerate().map(|(k, p)| (p.name.as_str(), k)).rev().collect();
+    let mut next: Vec<Vec<usize>> = parts.iter().map(|p| p.names.iter().filter_map(|n| at.get(n.as_str()).copied()).collect()).collect();
+    // A group's parts reach each other: each the next one, the last the first.
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
     parts.iter().enumerate().for_each(|(k, p)| groups.entry(p.group).or_default().push(k));
-    let next: Vec<Vec<usize>> = parts
-        .iter()
-        .map(|p| p.names.iter().filter_map(|n| at.get(n.as_str()).copied()).chain(groups[&p.group].iter().copied()).collect::<BTreeSet<_>>().into_iter().collect())
-        .collect();
-    (0..parts.len())
-        .map(|k| {
-            let mut seen = vec![false; parts.len()];
-            seen[k] = true;
-            let mut todo = vec![k];
-            while let Some(i) = todo.pop() {
-                if parts[i].never {
-                    return None;
-                }
-                for &j in &next[i] {
-                    if !seen[j] {
-                        seen[j] = true;
-                        todo.push(j);
-                    }
-                }
+    for g in groups.values() {
+        g.iter().zip(g.iter().cycle().skip(1)).for_each(|(&a, &b)| next[a].push(b));
+    }
+    let loops = loops(&next);
+    let mut of = vec![0; parts.len()];
+    loops.iter().enumerate().for_each(|(l, all)| all.iter().for_each(|&k| of[k] = l));
+    // (`None`: a part that is never found again is among what they reach.)
+    let mut digests: Vec<Option<Key>> = Vec::with_capacity(loops.len());
+    for (l, all) in loops.iter().enumerate() {
+        let out: BTreeSet<usize> = all.iter().flat_map(|&k| &next[k]).map(|&j| of[j]).filter(|&o| o != l).collect();
+        let below: Option<Vec<Key>> = out.into_iter().map(|o| digests[o]).collect();
+        digests.push(below.filter(|_| !all.iter().any(|&k| parts[k].never)).map(|mut below| {
+            below.sort();
+            let mut own: Vec<(&str, Key)> = all.iter().map(|&k| (parts[k].name.as_str(), parts[k].hash)).collect();
+            own.sort();
+            hash(&(own, below))
+        }));
+    }
+    parts.iter().zip(of).map(|(p, l)| digests[l].map(|d| hash(&(common, &p.name, d)))).collect()
+}
+
+/// The parts that reach each other, together; each after all that it reaches
+/// (Tarjan's strongly connected components, without recursion: a chain of
+/// modules may be long).
+fn loops(next: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    const NEW: usize = usize::MAX;
+    let (mut order, mut low, mut open) = (vec![NEW; next.len()], vec![0; next.len()], vec![false; next.len()]);
+    let (mut out, mut stack, mut seen) = (Vec::new(), Vec::new(), 0);
+    for start in 0..next.len() {
+        if order[start] != NEW {
+            continue;
+        }
+        // Each part on the way, and how many of its `next` are done.
+        let mut way = vec![(start, 0)];
+        while let Some((k, done)) = way.last_mut() {
+            let k = *k;
+            if *done == 0 && order[k] == NEW {
+                (order[k], low[k], open[k]) = (seen, seen, true);
+                seen += 1;
+                stack.push(k);
             }
-            let mut all: Vec<(&str, Key)> = (0..parts.len()).filter(|i| seen[*i]).map(|i| (parts[i].name.as_str(), parts[i].hash)).collect();
-            all.sort();
-            Some(hash(&(common, &parts[k].name, all)))
-        })
-        .collect()
+            if let Some(&j) = next[k].get(*done) {
+                *done += 1;
+                if order[j] == NEW {
+                    way.push((j, 0));
+                } else if open[j] {
+                    low[k] = low[k].min(order[j]);
+                }
+                continue;
+            }
+            way.pop();
+            if let Some((above, _)) = way.last() {
+                low[*above] = low[*above].min(low[k]);
+            }
+            if low[k] == order[k] {
+                let from = stack.iter().rposition(|&j| j == k).expect("it is open");
+                let all = stack.split_off(from);
+                all.iter().for_each(|&j| open[j] = false);
+                out.push(all);
+            }
+        }
+    }
+    out
 }
 
 /// `m` without the bodies that only its own code needs.
@@ -257,6 +301,120 @@ mod tests {
             export function read(text: string): Result<Tea, string> -> Json.decode<Tea>(text);
         }";
     const MAIN: &str = "module Main { export function main(): int { const unused = 1; return List.sum([t in Teas.all() -> t.twice() + t.cost(2)]); } }";
+
+    /// Each kind of change in one module, seen by the modules that use it,
+    /// with a cache that goes from build to build as without one.
+    #[test]
+    fn a_change_reaches_who_uses_it() {
+        let dir = std::env::temp_dir().join(format!("potion-cache-changes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        let first = [
+            ("main.potion", "module Main { export function main(): string -> \"${Shop.total(Item(\"a\", 2))} ${Shop.even(4)} ${Alone.one()}\"; }"),
+            // `Shop` and `Rules` call each other.
+            ("Shop.potion", "module Shop {
+                export function total(i: Item): int -> Rules.twice(i.price) + Rules.LEAST + Rules.fee(i.price);
+                export function even(n: int): bool -> n == 0 ? true : Rules.odd(n - 1);
+                export function sum(n: int) -> n + 1;
+            }"),
+            ("Rules.potion", "module Rules {
+                export const LEAST = 3;
+                export inline function twice(n: int): int -> n * 2;
+                export pure function fee(n: int): int -> part(n);
+                pure function part(n: int): int -> n + 10;
+                export function odd(n: int): bool -> n == 0 ? false : Shop.even(n - 1);
+                @annotation<Field>
+                export function hours(from: int, to: int): Hours -> Hours(from, to);
+                @validates(hours)
+                pure function in_order(from: int, to: int): Result<void, string> -> late(from, to) ? Error(\"wrong order\") : Ok();
+                pure function late(from: int, to: int): bool -> from > to;
+            }"),
+            ("Hours.potion", "struct Hours(from: int, to: int);"),
+            ("Item.potion", "struct Item(name: string, @Rules.hours(1, 5) price: int);"),
+            ("Alone.potion", "module Alone { export function one(): int -> 1; }"),
+        ];
+        let build = |sources: &[(&str, String)], cached: bool| {
+            let cache = cached.then(|| Setup { file: file.clone(), mode: Mode::Last, also: String::new() });
+            let sources = sources.iter().map(|(f, t)| (PathBuf::from(f), t.clone())).collect();
+            compile_sources_with(sources, &[], &Options { beam_fallback: true, cache, ..Default::default() })
+        };
+        let sources = first.map(|(f, t)| (f, t.to_string()));
+        build(&sources, false).unwrap_or_else(|e| panic!("{}", e.render()));
+        for (from, to, fails) in [
+            ("n * 2;", "n * 20;", false),
+            ("LEAST = 3", "LEAST = 30", false),
+            ("n + 10;", "n + 11;", false),
+            ("from > to;", "from < to;", true),
+            ("sum(n: int) -> n + 1", "sum(n: int) -> \"${n}\"", false),
+            ("odd(n: int): bool", "odd(n: int | string): bool", true),
+            ("twice(n: int): int -> n * 2", "twice(n: int): string -> \"${n}\"", true),
+            ("(from: int, to: int);", "(from: int, to: int, step: int = 1);", false),
+            ("price: int);", "price: int, old: int = 0);", false),
+            ("one(): int -> 1", "one(): string -> \"1\"", false),
+        ] {
+            let changed = sources.clone().map(|(f, t)| (f, t.replacen(from, to, 1)));
+            assert!(changed != sources, "{from}");
+            for now in [&sources, &changed, &sources] {
+                let clean = build(now, false);
+                assert_eq!(clean.is_err(), fails && now == &changed, "{from}: {}", shown(clean));
+                assert_eq!(shown(build(now, true)), shown(build(now, false)), "{from}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn parts(all: &[(&str, usize, Key, &[&str], bool)]) -> Vec<Part> {
+        all.iter().map(|(name, group, hash, names, never)| Part { name: name.to_string(), group: *group, hash: *hash, names: names.iter().map(|n| n.to_string()).collect(), never: *never }).collect()
+    }
+
+    /// A change is in the keys of the parts that reach it, and of no others.
+    #[test]
+    fn keys_follow_what_is_reached() {
+        // A and B call each other, C and D are in one file, X depends on more.
+        let all: Vec<(&str, usize, Key, &[&str], bool)> = vec![
+            ("Top", 0, 1, &["A", "Gone"], false),
+            ("A", 1, 2, &["B"], false),
+            ("B", 2, 3, &["A", "C"], false),
+            ("C", 3, 4, &[], false),
+            ("D", 3, 5, &["E"], false),
+            ("E", 4, 6, &[], false),
+            ("Alone", 5, 7, &[], false),
+            ("X", 6, 8, &["E"], true),
+            ("AboveX", 7, 9, &["X", "A"], false),
+        ];
+        let first = keys(&parts(&all), 0);
+        let none: Vec<&str> = all.iter().zip(&first).filter(|(_, k)| k.is_none()).map(|(p, _)| p.0).collect();
+        assert_eq!(none, ["X", "AboveX"]);
+        let found: BTreeSet<Key> = first.iter().flatten().copied().collect();
+        assert_eq!(found.len(), 7);
+        for (changed, reach) in [(0, "Top"), (1, "Top A B"), (2, "Top A B"), (3, "Top A B C D"), (4, "Top A B C D"), (5, "Top A B C D E"), (6, "Alone"), (7, "")] {
+            let mut new = all.clone();
+            new[changed].2 = 100;
+            let other: Vec<&str> = all.iter().zip(first.iter().zip(keys(&parts(&new), 0))).filter(|(_, (a, b))| *a != b).map(|(p, _)| p.0).collect();
+            assert_eq!(other.join(" "), reach);
+        }
+        // A name that is found now.
+        let mut new = all.clone();
+        new.push(("Gone", 8, 10, &[], false));
+        let second = keys(&parts(&new), 0);
+        assert!(first[0] != second[0] && first[1..] == second[1..all.len()]);
+        // The order of the files says nothing.
+        let mut back = all.clone();
+        back.reverse();
+        let mut again = keys(&parts(&back), 0);
+        again.reverse();
+        assert_eq!(first, again);
+        assert!(keys(&parts(&all), 1).iter().zip(&first).all(|(a, b)| a.is_none() || a != b));
+    }
+
+    /// Nothing here goes as deep as the chain is long.
+    #[test]
+    fn keys_of_a_long_chain() {
+        let names: Vec<String> = (0..100_000).map(|k| format!("M{k}")).collect();
+        let chain = |first: Key| -> Vec<Part> { (0..names.len()).map(|k| Part { name: names[k].clone(), group: k, hash: if k == 0 { first } else { k as Key }, names: k.checked_sub(1).map(|j| names[j].clone()).into_iter().collect(), never: false }).collect() };
+        let (a, b) = (keys(&chain(0), 0), keys(&chain(7), 0));
+        assert!(a.iter().zip(&b).all(|(a, b)| a.is_some() && a != b));
+    }
 
     /// Whatever the cache has seen, the compiler gives what it gives without.
     #[test]

@@ -11,7 +11,8 @@ front end (`src/main.rs`).
 | File | Job |
 |---|---|
 | `kept.rs` | what a build keeps for the next one (`_build/.built`): unchanged modules, valid regexes |
-| `cache.rs` | the checks and the generated code of unchanged modules, kept for the next build (`_build/.modules`): a module is found again when all that it reaches is the same |
+| `cache.rs` | the checks and the generated code of unchanged modules, kept for the next build (`_build/.modules`): a module is found again when all that it reaches is the same. Modules that reach each other share one digest, so each is hashed once however many use it |
+| `times.rs` | `POTION_TIMES=1 potion build` writes how long each step took |
 | `lexer.rs` | source text to tokens |
 | `parser.rs` | recursive-descent parser; the grammar is in the file's header comment |
 | `ast.rs` | the syntax tree |
@@ -34,6 +35,13 @@ front end (`src/main.rs`).
 | `disk.rs` | where paths lead and what files declare, asked once while a program is compiled |
 | `foreign.rs` | a project's `.erl` and `.ex` files, bridges, cleaning stale output |
 | `error.rs` | errors and warnings with source positions |
+
+Programs have thousands of modules, and each is checked against all others.
+So what is done for every module goes over no list of all modules: names are
+looked up in maps (`Names` in `resolve.rs`, `Interfaces` in `typecheck.rs`),
+and of the other modules a check goes over only the special ones
+(`Interfaces::specials`). `POTION_TIMES=1` shows which step grows faster than
+the program.
 
 ## From source to modules
 
