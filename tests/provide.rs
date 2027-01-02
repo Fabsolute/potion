@@ -1,13 +1,14 @@
 //! `provide { ... }`, `= provided` and what is marked `provide`: run through
 //! the `potion` command, and the compile errors.
-//! The running parts are skipped (with a message) without Erlang/OTP.
+//! The running parts are skipped (with a message) without Erlang/OTP, unless
+//! `POTION_TEST_NO_SKIP=1` (see `common/mod.rs`).
 
+#[allow(dead_code)]
+mod common;
+
+use common::have_erlang;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn have_erlang() -> bool {
-    Command::new("erl").args(["-noshell", "-eval", "halt()."]).output().is_ok()
-}
 
 /// A project of its own in a temporary folder, removed at the end.
 struct Project(PathBuf);

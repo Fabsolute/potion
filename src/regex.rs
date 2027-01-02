@@ -296,13 +296,10 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_needs::have_erlang;
 
     fn lit(pattern: &str, flags: &str) -> Literal {
         Literal { pattern: pattern.to_string(), flags: flags.to_string(), span: Span::default() }
-    }
-
-    fn have_erlang() -> bool {
-        Command::new("erl").arg("-version").output().is_ok()
     }
 
     /// Its own checker, kept running (the tests share the program's).

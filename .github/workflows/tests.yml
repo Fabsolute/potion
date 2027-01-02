@@ -1,0 +1,158 @@
+# Runs the tests, with Erlang/OTP and Elixir: nothing is skipped here.
+# Publishes nothing.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a branch ends the run of the one before, except on main,
+# where every push is tested.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  LC_ALL: C.UTF-8
+  CARGO_TERM_COLOR: never
+  # A missing or old Erlang, or a missing Elixir, is a failure (tests/common/mod.rs).
+  POTION_TEST_NO_SKIP: "1"
+  OTP: "29"
+  ELIXIR_VERSION: "1.20"
+
+jobs:
+  compiler:
+    # A pull request from this repository is tested by its push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # What `bin/<name> update` says while a system goes from one version
+      # to another and back.
+      POTION_TEST_LOGS: ${{ github.workspace }}/test-logs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - name: Erlang/OTP and Elixir are here
+        run: |
+          mkdir -p test-logs
+          {
+            echo "commit $GITHUB_SHA"
+            erl -noshell -eval 'io:format("Erlang/OTP ~s, erts ~s~n", [erlang:system_info(otp_release), erlang:system_info(version)]), halt().'
+            elixir --version | tail -1
+            rustc --version
+          } | tee test-logs/versions.txt
+      - name: Build
+        run: cargo test --locked --no-run
+      - name: Test
+        run: cargo test --locked --no-fail-fast 2>&1 | tee test-logs/compiler.log
+      - name: Count
+        if: ${{ !cancelled() }}
+        run: |
+          .github/test-counts.sh test-logs/compiler.log | tee test-logs/counts.md
+      - name: The update between two versions ran
+        if: ${{ !cancelled() }}
+        run: |
+          grep -x 'test release_update ... ok' test-logs/compiler.log
+          grep -E 'is now 0\.[12]\.0' test-logs/release_update.log
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            cat test-logs/counts.md
+            echo; echo '```'; cat test-logs/versions.txt; echo '```'
+            echo '<details><summary>Updates of a running system (release_update)</summary>'
+            echo; echo '```'; cat test-logs/release_update.log; echo '```'; echo '</details>'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: compiler-tests
+          path: test-logs
+          if-no-files-found: error
+
+  editors:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - run: mkdir -p test-logs
+      - name: potion-fmt
+        run: cargo test --locked 2>&1 | tee ../../test-logs/potion-fmt.log
+        working-directory: editors/potion-fmt
+      - name: potion-lsp
+        if: ${{ !cancelled() }}
+        run: cargo test --locked 2>&1 | tee ../../test-logs/potion-lsp.log
+        working-directory: editors/potion-lsp
+      - name: Count
+        if: ${{ !cancelled() }}
+        run: |
+          .github/test-counts.sh test-logs/potion-fmt.log test-logs/potion-lsp.log | tee test-logs/counts.md
+      - if: ${{ !cancelled() }}
+        run: cat test-logs/counts.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: editor-tests
+          path: test-logs
+          if-no-files-found: error
+
+  # The packages' own tests, as they are on their main, with this compiler.
+  # After a change that breaks the language: red until the package follows.
+  packages:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [web, postgres]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: potion
+      - uses: actions/checkout@v7
+        with:
+          repository: potion-lang/${{ matrix.package }}
+          path: ${{ matrix.package }}
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - run: cargo build --locked
+        working-directory: potion
+      - name: Test
+        run: |
+          mkdir -p ../test-logs
+          git log -1 --format='${{ matrix.package }} %H'
+          ../potion/target/debug/potion test 2>&1 | tee ../test-logs/${{ matrix.package }}.log
+        working-directory: ${{ matrix.package }}
+      - name: Count
+        if: ${{ !cancelled() }}
+        run: |
+          potion/.github/test-counts.sh test-logs/${{ matrix.package }}.log | tee test-logs/counts.md
+      - if: ${{ !cancelled() }}
+        run: cat test-logs/counts.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.package }}-tests
+          path: test-logs
+          if-no-files-found: error

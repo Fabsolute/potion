@@ -250,4 +250,14 @@ cargo test
 
 This runs unit tests, end-to-end tests that build `.beam` files and run them
 with `erl`, and a test that compiles every code sample in this README and in
-`docs/`. The Elixir parts are skipped when Elixir is not installed.
+`docs/`. Without Erlang/OTP or Elixir the parts that need them are skipped. With
+`POTION_TEST_NO_SKIP=1` a missing one, or an OTP older than 29, is a failure
+instead. `POTION_TEST_LOGS=<folder>` keeps what `bin/<name> update` said when the
+tests update a running system from one version to another and back.
+
+GitHub runs all of this, the editor tools' tests, and the tests of
+[web](https://github.com/potion-lang/web) and
+[postgres](https://github.com/potion-lang/postgres) with this compiler, on each
+push ([.github/workflows/tests.yml](.github/workflows/tests.yml)). Nothing is
+skipped there. Each run keeps the number of tests, their full output and the
+output of the updates.

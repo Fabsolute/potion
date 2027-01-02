@@ -47,6 +47,12 @@ pub mod own;
 pub mod package;
 pub mod repl;
 
+/// Shared with the tests in `tests/`.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/mod.rs"]
+mod test_needs;
+
 use allow::Kind as Lint;
 use std::path::{Path, PathBuf};
 use std::process::Command;

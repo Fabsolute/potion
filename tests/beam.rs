@@ -1,6 +1,10 @@
 //! End-to-end: compile the examples to .beam with erlc and call them from Erlang.
-//! Skipped (with a message) when Erlang/OTP is not installed.
+//! Skipped (with a message) when Erlang/OTP is not installed, unless
+//! `POTION_TEST_NO_SKIP=1` (see `common/mod.rs`).
 
+mod common;
+
+use common::have_erlang;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -38,10 +42,6 @@ impl std::ops::DerefMut for Running {
     fn deref_mut(&mut self) -> &mut std::process::Child {
         &mut self.0
     }
-}
-
-fn have_erlang() -> bool {
-    Command::new("erl").args(["-noshell", "-eval", "halt()."]).output().is_ok()
 }
 
 fn build(example: &str, out_dir: &Path) {
@@ -2540,7 +2540,7 @@ fn potion_toml_projects() {
 #[test]
 fn elixir_extern_calls() {
     let elixir = potion::deps::elixir_paths();
-    if !have_erlang() || elixir.is_empty() {
+    if !have_erlang() || !common::have_elixir() {
         eprintln!("skipping: erl or elixir not found");
         return;
     }
@@ -2818,7 +2818,7 @@ fn elixir_structs() {
         let path = root.join(f);
         potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap_or_else(|e| panic!("{f}: {}", e.message));
     }
-    if elixir.is_empty() {
+    if !common::have_elixir() {
         eprintln!("skipping the run: elixir not found");
         return;
     }
@@ -2990,7 +2990,7 @@ fn erlang_and_elixir_files_in_projects() {
         eprintln!("skipping: erl not found");
         return;
     }
-    let with_elixir = !potion::deps::elixir_paths().is_empty();
+    let with_elixir = common::have_elixir();
     let dir = out_dir("foreign");
     let root = dir.join("proj");
     let _ = std::fs::remove_dir_all(&root);
@@ -7366,8 +7366,7 @@ module Shop {
 
 #[test]
 fn structs_from_elixir() {
-    let elixir = potion::deps::elixir_paths();
-    if !have_erlang() || elixir.is_empty() {
+    if !have_erlang() || !common::have_elixir() {
         eprintln!("skipping: erl or elixir not found");
         return;
     }
@@ -7614,8 +7613,7 @@ fn supervisors() {
 
 #[test]
 fn servers_in_elixir_supervisors() {
-    let elixir = potion::deps::elixir_paths();
-    if !have_erlang() || elixir.is_empty() {
+    if !have_erlang() || !common::have_elixir() {
         eprintln!("skipping: erl or elixir not found");
         return;
     }
@@ -16860,8 +16858,7 @@ module Logs {
 
 #[test]
 fn interfaces_from_elixir() {
-    let elixir = potion::deps::elixir_paths();
-    if !have_erlang() || elixir.is_empty() {
+    if !have_erlang() || !common::have_elixir() {
         eprintln!("skipping: erl or elixir not found");
         return;
     }
@@ -17674,13 +17671,20 @@ fn release_update() {
             .stderr(std::process::Stdio::from(std::fs::OpenOptions::new().append(true).open(&log).unwrap()))
             .spawn()
             .unwrap());
+        // What each update said: CI keeps it.
+        let keep = |ended: &str| {
+            let said = std::fs::read_to_string(&log).unwrap().replace(root.to_str().unwrap(), "");
+            common::keep_log("release_update.log", &format!("$ {name} update {}\n{said}({ended})\n\n", args.join(" ").replace(root.to_str().unwrap(), "")));
+        };
         for _ in 0..1200 {
             if let Some(status) = child.try_wait().unwrap() {
+                keep(&status.to_string());
                 return (status.success(), std::fs::read_to_string(&log).unwrap());
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let _ = child.kill();
+        keep("did not finish");
         panic!("`update {args:?}` did not finish: {}", std::fs::read_to_string(&log).unwrap());
     };
     let update = |args: &[&str]| update_with(args, &[]);
@@ -17694,15 +17698,19 @@ fn release_update() {
             .spawn()
             .unwrap()
     };
-    // Stopped however the test ends.
-    struct Stop(std::process::Child);
+    // Stopped however the test ends. What the system said is kept too.
+    struct Stop(std::process::Child, PathBuf);
     impl Drop for Stop {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+            for file in ["start.log", "start.err"] {
+                let said = std::fs::read_to_string(self.1.join(file)).unwrap_or_default();
+                common::keep_log("release_update.system.log", &format!("== {file}\n{said}\n"));
+            }
         }
     }
-    let node = Stop(start());
+    let node = Stop(start(), root.clone());
     let var = pkg.join("var");
     // An Erlang call in the running system, from a hidden node with its cookie.
     let call = |expr: &str| -> String {
@@ -17864,7 +17872,7 @@ fn release_update() {
     drop(node);
     std::thread::sleep(std::time::Duration::from_millis(500));
     std::fs::write(pkg.join(".env.v2"), "UPD_SETTING=two\n").unwrap();
-    let _node = Stop(start());
+    let _node = Stop(start(), root.clone());
     wait_up();
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
     // 0.2's potion.toml, with its `[env]`.
@@ -18384,7 +18392,7 @@ fn potion_publish() {
     assert!(stderr.contains("error: `publish` takes `--lib` and `--dry-run`, not `--wat`"), "{stderr}");
 
     // With Elixir's own Mix (offline): the tarball holds what was shown.
-    if Command::new("mix").arg("--version").output().is_err() {
+    if !common::have_elixir() {
         eprintln!("skipping the tarball: mix not found");
         return;
     }

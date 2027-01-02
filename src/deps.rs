@@ -279,10 +279,10 @@ mod tests {
     fn elixir_paths_have_eex() {
         // Plug's application lists `eex`: without it on the path, a project
         // on Bandit or Plug does not start.
-        let paths = elixir_paths();
-        if paths.is_empty() {
-            return; // no Elixir here
+        if !crate::test_needs::have_elixir() {
+            return;
         }
+        let paths = elixir_paths();
         let names: Vec<String> = paths.iter().map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["elixir", "logger", "eex"]);
     }
