@@ -41,6 +41,70 @@ cargo install --path .
 This puts the compiler, `potion`, into `~/.cargo/bin`, which Rust's installer
 adds to your `PATH`. (With Homebrew's Rust, add it yourself.)
 
+### A web program, from an empty folder
+
+Potion and its packages have no releases yet and the packages are not on Hex,
+so a commit says which version is meant. These were tested together on
+2 January 2027:
+
+| | Version | Commit |
+|---|---|---|
+| Erlang/OTP | 29 | |
+| Elixir | 1.20 | |
+| Potion | 0.1.0 | `c3df3c0` |
+| [potion_web](https://github.com/potion-lang/web) | 0.1.0 | `a8eae8e` |
+| [potion_postgres](https://github.com/potion-lang/postgres) | 0.1.0 | `61c8613` |
+
+With Rust, Erlang and Elixir installed, this makes a program in the folder
+`start-here/hello` and starts it:
+
+```bash
+mkdir start-here && cd start-here
+git clone https://github.com/potion-lang/web
+git -C web checkout a8eae8e357841415948503a9d7d50f239c5d8fee
+
+# The compiler that this version of the package was tested with.
+cargo install --locked --git https://github.com/potion-lang/potion --rev "$(cat web/potion-commit)" potion
+
+mkdir -p hello/src
+cat >hello/potion.toml <<'END'
+[project]
+name = "hello"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_web = { path = "../web" }
+END
+cat >hello/src/App.potion <<'END'
+use Web;
+
+struct Hello(): Controller {
+    export function show(c: Hello, name: string, req: Request): Http.Reply -> Http.text("Hello ${name}\n");
+}
+
+supervisor App {
+    WebServer(port: 4000, handler: Router.routes({"hello": Hello()})) as Web;
+}
+END
+cd hello && potion start
+```
+
+In another terminal, `curl localhost:4000/hello/Ada` prints `Hello Ada`.
+
+The first start downloads the Hex packages and writes their exact versions to
+`hello/potion.lock`. Keep that file in the project's repository, and note the
+commits of `web` and of the compiler there too.
+
+For a database, clone `postgres` beside `web` in the same way, at
+`61c86139ea096e268acd2b6ac6abdc6fda8f4377`, and go on with
+[its README](https://github.com/potion-lang/postgres#install). Use packages
+whose `potion-commit` files name the same compiler. For newer versions, take
+the newest commit of each package and install the compiler its `potion-commit`
+names.
+
 ## Quick start
 
 ```bash
@@ -93,7 +157,7 @@ Clone the ones you work on next to this one, in one folder: they find it as `../
 | [web](https://github.com/potion-lang/web) | the package `potion_web`: JSON APIs, HTML pages, forms, logins, WebSockets |
 | [postgres](https://github.com/potion-lang/postgres) | the package `potion_postgres`: a Postgres database for `sql"..."` queries |
 | [tour](https://github.com/potion-lang/tour) | the language tour, a website |
-| [website](https://github.com/potion-lang/website) | potion-lang.org; its `publish.sh` puts changes to this documentation online |
+| [website](https://github.com/potion-lang/website) | potion-lang.org; its workflow "Publish" puts changes to this documentation online, within three hours or [at once](https://github.com/potion-lang/website#publishing), and its `check.sh` runs the front page's programs |
 | [tree-sitter-potion](https://github.com/potion-lang/tree-sitter-potion) | the grammar, for editors |
 | [zed-potion](https://github.com/potion-lang/zed-potion) | the extensions for the Zed editor |
 
@@ -150,6 +214,7 @@ repository that they were last tested with.
 | [examples/Constraints.potion](examples/Constraints.potion) | Constraints on type parameters: `<T: number>` arithmetic and casts, `<T: Money>` with `T.empty()` and `m.add(x)`, `<T: Money & Named>` |
 | [examples/ServerInterfaces.potion](examples/ServerInterfaces.potion) | Interfaces and servers: `interface Store for server { call ...; cast ...; }`, a server implementing an ordinary interface, `list<Describe>` of structs and servers |
 | [examples/GenericServers.potion](examples/GenericServers.potion) | Servers with type parameters: `server Cache<K, V>(...)`, `Cache<int, User>() as Users;` in a supervisor, a `Queue<T>` that lets callers wait, and a struct whose functions know its `T` |
+| [examples/Timeouts.potion](examples/Timeouts.potion) | A `call` that timed out may still have changed the state: two tries that add twice, and two tries with one request id that add once and give the same answer |
 | [examples/DelayedReplies.potion](examples/DelayedReplies.potion) | A server's `call` that answers later: `call enter(state: Gate, caller: Caller<int>): Gate`, callers waiting in line, `caller.reply(n)` |
 | [examples/JsonData.potion](examples/JsonData.potion) | JSON: `Json.decode<list<Customer>>(text)` with errors naming the place, `Json.encode(value)`, free-form `Json`; explicit type arguments `f<T>(...)` |
 | [examples/JsonNames.potion](examples/JsonNames.potion) | JSON keys other than the field names: `@Json.name("full_name")` on a field (or `@name(...)` after `use Json.name;`), read in a pure function, written back, and an error naming `address.zip_code` |
@@ -251,3 +316,30 @@ cargo test
 This runs unit tests, end-to-end tests that build `.beam` files and run them
 with `erl`, and a test that compiles every code sample in this README and in
 `docs/`. The Elixir parts are skipped when Elixir is not installed.
+
+## License
+
+What each part says today. Where no license is stated, none is given yet.
+
+| Part | License |
+|---|---|
+| [lib/](lib): the built-in modules, and the package `potion_lib` on Hex | Apache-2.0, [lib/LICENSE](lib/LICENSE) |
+| `src/runtime/erlang.erl`, the run-time module that `potion_lib` holds | Apache-2.0, [src/runtime/LICENSE](src/runtime/LICENSE) |
+| the rest of this repository: the compiler (`src/`), the formatter and the language server (`editors/`), `docs/`, `examples/` and the tests | none stated |
+| [web](https://github.com/potion-lang/web), [postgres](https://github.com/potion-lang/postgres) | Apache-2.0, `LICENSE` in each |
+| [tree-sitter-potion](https://github.com/potion-lang/tree-sitter-potion) | MIT in its `package.json` and `tree-sitter.json`, no license file |
+| [zed-potion](https://github.com/potion-lang/zed-potion) | none stated; its `potion/languages/sql` comes from Zed's SQL extension, MIT |
+| [tour](https://github.com/potion-lang/tour) | none stated |
+| [website](https://github.com/potion-lang/website) | none stated; the typeface Fredoka in it is under the SIL Open Font License |
+
+A compiled program carries some of these parts with it:
+
+- the modules of `lib/` and the run-time modules that it uses (Apache-2.0);
+- with pure functions in Rust: the crate `rustler` (MIT or Apache-2.0), the
+  crates it needs, and those of `[rust-dependencies]`, each under its own
+  license;
+- in a package of `potion release`, also: the start script `bin/<name>`, the
+  modules `potion_env` and `potion_update` (from `src/release/`) and
+  `Potion.watch@` (from `src/runtime/`), for which no license is stated;
+  Erlang/OTP, Elixir when the program needs it (both Apache-2.0), and the
+  Hex packages of the program, each under its own license.

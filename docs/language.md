@@ -4219,7 +4219,8 @@ module Shop {
   that must not be lost. A server with `terminate` traps exits; this does
   not change links: a linked process that crashes still ends it.
 - A `call` waits for the reply, `timeout` milliseconds at most (5000 without
-  it); running out raises in the caller, as in Elixir. It gives a new state
+  it); running out raises in the caller, as in Elixir, and does not stop the
+  work (see [when a call times out](#when-a-call-times-out)). It gives a new state
   when its return type is `(Reply, State)`, decided by the declared type:
   a reply that is itself such a tuple is written `((a, Cache), Cache)`. A
   `call` that gives no reply (`void`) does not compile: a `cast` is for what
@@ -4299,6 +4300,74 @@ server Peer(n: int = 0) {
     }
 }
 ```
+
+### When a call times out
+
+A `timeout` ends the waiting, not the work. The server is not told that the
+caller gave up: it runs the `call` to its end and keeps the new state. A
+`call` that is still waiting for its turn runs later too. So after a
+timeout the caller does not know whether the state has changed, and a
+second try can change it again.
+
+Where that matters, give each request an id, and let the server remember
+what it answered:
+
+```potion
+server Account(balance: int = 0, done: map<string, int> = {}) {
+    export call deposit(state: Account, amount: int): (int, Account) timeout 100 {
+        sleep(300);                         // slow work, longer than the caller waits
+        state.balance += amount;
+        return (state.balance, state);
+    }
+
+    export call deposit_once(state: Account, id: string, amount: int): (int, Account) timeout 100 {
+        if (const Ok(before) = Map.get(state.done, id)) {
+            return (before, state);         // done already: the same answer again
+        }
+        sleep(300);
+        state.balance += amount;
+        state.done[id] = state.balance;
+        return (state.balance, state);
+    }
+
+    export call balance(state: Account): int -> state.balance;
+}
+
+module Payments {
+    export function twice(): int {
+        const account = Account.start();
+        const _ = try account.deposit(10);              // times out
+        sleep(400);
+        const _ = try account.deposit(10);              // times out
+        sleep(400);
+        return account.balance();                       // 20
+    }
+
+    export function once(): int {
+        const account = Account.start();
+        const _ = try account.deposit_once("a1", 10);   // times out
+        sleep(400);
+        const _ = try account.deposit_once("a1", 10);   // Ok(10)
+        return account.balance();                       // 10
+    }
+}
+```
+
+- The caller makes the id once for each request, before the first try, and
+  sends the same one with every try. Another deposit gets another id.
+- A server handles one message at a time, so a second try that comes while
+  the first still runs waits for it, and then finds its id. That try can time
+  out as well; the next one gets the answer.
+- The new balance and the id are in one new state: either both are kept or
+  neither is.
+- `done` grows with every request. A server that runs for long drops old
+  ids, after a time in which nobody tries again.
+- The ids last as long as the state: a server that crashed and was started
+  again knows none of them. For work that must not be done twice even then,
+  keep the id where the result is kept, as in a table with a `unique` column
+  for it, written in the same [transaction](sql.md#transactions).
+
+Example: [examples/Timeouts.potion](../examples/Timeouts.potion).
 
 ### Replies that come later
 

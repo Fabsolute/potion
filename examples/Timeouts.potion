@@ -1,0 +1,64 @@
+// A `call` that ran out of time may still have done its work: the caller
+// stops waiting, the server goes on. Trying again can then do it twice.
+// A request id, made once and sent with every try, makes the server do it
+// once and give the same answer again.
+// Run: potion run examples/Timeouts.potion demo
+
+/// `done` has the answer given to each request id. It grows with every
+/// request: a real server would also drop the old ones.
+server Account(balance: int = 0, done: map<string, int> = {}) {
+    /// Adds the amount each time it is called.
+    export call deposit(state: Account, amount: int): (int, Account) timeout 100 {
+        sleep(300);     // slow work, longer than the caller waits
+        state.balance += amount;
+        return (state.balance, state);
+    }
+
+    /// Adds the amount once for each `id`. The new balance and the id are
+    /// in one new state, so there is never one without the other.
+    export call deposit_once(state: Account, id: string, amount: int): (int, Account) timeout 100 {
+        if (const Ok(before) = Map.get(state.done, id)) {
+            return (before, state);
+        }
+        sleep(300);
+        state.balance += amount;
+        state.done[id] = state.balance;
+        return (state.balance, state);
+    }
+
+    export call balance(state: Account): int -> state.balance;
+}
+
+module Timeouts {
+    /// What a call gave, or `"timeout"`.
+    function shown(result: Result<int, Failure>): string {
+        return match (result) {
+            Ok(n) -> "${n}",
+            Error(f) -> f.text(),
+        };
+    }
+
+    /// Both tries time out, and both add 10.
+    export function twice(): (string, string, int) {
+        const account = Account.start();
+        const first = shown(try account.deposit(10));
+        sleep(400);
+        const second = shown(try account.deposit(10));
+        sleep(400);
+        return (first, second, account.balance());
+    }
+
+    /// The second try has the id of the first: it gets that one's answer.
+    export function once(): (string, string, int) {
+        const account = Account.start();
+        const id = "deposit-1";         // one id for the request, not for the try
+        const first = shown(try account.deposit_once(id, 10));
+        sleep(400);
+        const second = shown(try account.deposit_once(id, 10));
+        return (first, second, account.balance());
+    }
+
+    export function demo(): ((string, string, int), (string, string, int)) {
+        return (twice(), once());
+    }
+}

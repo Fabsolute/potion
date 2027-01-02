@@ -408,6 +408,8 @@ bin/settings run Settings show         # calls a function, prints the result
   (`crypto`, or `httpc` of `inets`) are packed too, with what they call. They
   are not started: as in `potion run`, the program does that
   (`application.ensure_all_started(#inets)`).
+- What the package holds of Potion, Erlang and others, and under which
+  license: see [License](../README.md#license).
 
 ### Updating a running system
 

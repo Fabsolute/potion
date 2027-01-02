@@ -8889,6 +8889,24 @@ module Main {
 }
 
 #[test]
+fn a_call_that_timed_out_still_runs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("call_timed_out");
+    let outs = build_bodies(&[("Timeouts.potion", &read_example("Timeouts.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Timeouts':twice() =:= {<<\"timeout\">>, <<\"timeout\">>, 20}",
+            "'Potion.Timeouts':once() =:= {<<\"timeout\">>, <<\"10\">>, 10}",
+        ],
+    );
+}
+
+#[test]
 fn servers_take_calls_of_another_build() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
