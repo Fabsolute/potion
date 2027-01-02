@@ -2,17 +2,24 @@
 
 ```text
 potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback] [--clean]
-potion check [<file.potion>...] [-I <dir>]
-potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
-potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
+potion check [<file.potion>...] [-o <dir>] [-I <dir>] [--no-nif] [--beam-fallback]
+potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>] [--name <node>]
+potion test  [<file.potion>[:<line>]...] [--require-tests] [-o <dir>] [-I <dir>]
 potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
 potion repl  [<file.potion>...] [--no-start] [-I <dir>]
 potion migrate
 potion start [--watch] [--name <node>]
+potion release [--target linux-x64|linux-arm64] [--clean]
 potion package [--lib] [-o <dir>]
 potion publish [--lib] [--dry-run]
 potion deps  [update]
+potion --version
+potion help
 ```
+
+A command refuses an option it does not take, and a word it has no use for
+(`potion check --nonsense`): it says which options it takes, does nothing,
+and exits with 1.
 
 ## Commands
 
@@ -44,6 +51,9 @@ potion deps  [update]
   cd examples/namespaces && potion run System.Math square 5
   ```
 
+  Options are taken before and after the arguments. After `--`, everything
+  goes to the function: `potion run examples/Math.potion fact -- 5`.
+
   In a project the first argument is a module name, full name for modules in
   a namespace. Outside a project it is a file, and the file's module runs.
   In a project, the [`config` function](projects.md#settings-of-applications)
@@ -73,6 +83,19 @@ potion deps  [update]
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.
+- `--version` (or `-V`) shows the compiler's version and the commit it was
+  built from, the system it was built for, and the Erlang it runs. Add it to
+  a bug report:
+
+  ```text
+  potion 0.1.0 (c3df3c0f6aae)
+  target: x86_64-unknown-linux-gnu
+  Erlang/OTP: 29.2.1
+  ```
+
+  A compiler built from changed sources says `with local changes`, one built
+  outside the git repository `commit unknown`; both add `sources` and a
+  number that is the same for the same sources.
 
 ## Tests
 
@@ -84,6 +107,7 @@ potion test                          # all of them
 potion test src/bank.test.potion     # one test file
 potion test src/bank.potion          # the tests in src/bank.test.potion
 potion test src/bank.test.potion:12  # the test at line 12 (or last before it)
+potion test --require-tests          # all of them; an error when there are none
 ```
 
 ```text
@@ -110,7 +134,9 @@ FAIL  Bank: takes the fee too
   for a linked crash or a test still running after 60 seconds (it is
   stopped). What the tests print appears as they run.
 - The exit code is 1 when a test fails or a file does not compile. With no
-  tests to run, it says so and exits with 0.
+  tests to run, it says so and exits with 0, or with 1 when
+  `--require-tests` is given: use that in CI, where finding no tests is
+  most likely a mistake.
 
 ## Documentation
 
@@ -216,6 +242,13 @@ keeps no history: `potion repl < session.txt`.
 | `--emit-erl` | also write the generated code as readable Erlang (`Potion.<Module>.erl`) |
 | `--keep-abstr` | keep the Erlang abstract format file that Erlang compiled (`Potion.<Module>.abstr`) |
 | `--clean` | delete what earlier builds made first (`build`, `test`, `release`) |
+| `--require-tests` | fail when there is no test to run (`test`) |
+| `--name <node>` | start the VM as a node of that name (`run`, `start`) |
+| `--watch` | load each saved change into the running program (`start`) |
+| `--target <target>` | package for `linux-x64` or `linux-arm64` (`release`) |
+| `--no-start` | do not start the project's `[application]` (`repl`) |
+| `--lib` | the package is `potion_lib` (`package`, `publish`) |
+| `--dry-run` | build the Hex tarball, send nothing (`publish`) |
 | `--no-nif` | build no Rust; pure functions run as BEAM code |
 | `--beam-fallback` | also compile pure functions to BEAM code, used when the native code cannot produce a result |
 

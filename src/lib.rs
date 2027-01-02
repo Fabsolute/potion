@@ -3154,6 +3154,19 @@ pub fn otp_version_ok() -> Result<(), String> {
         .clone()
 }
 
+/// The exact version of the Erlang that `erl` (or `$ERL`) runs, such as
+/// `29.2.1`; `None` when it cannot be run.
+pub fn otp_version() -> Option<String> {
+    if let Some(files) = kept::erlang_files() {
+        return files.version.split(' ').next_back().map(str::to_string);
+    }
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let ask = "R = erlang:system_info(otp_release), \
+               io:put_chars(case file:read_file(filename:join([code:root_dir(), \"releases\", R, \"OTP_VERSION\"])) of {ok, V} -> V; _ -> R end), halt().";
+    let out = Command::new(&erl).args(["-noinput", "-eval", ask]).output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
 /// Compiles one `.abstr` file: [`erlc_all`] of it alone.
 pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     erlc_all(&[forms_path.to_path_buf()], out_dir)?;

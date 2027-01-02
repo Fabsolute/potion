@@ -11,10 +11,11 @@ USAGE:
                               write HTML pages of the exported declarations and
                               their `///` documentation (default: doc/)
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>] [--name <node>]
-    potion test  [<file.potion>[:<line>]...]
+    potion test  [<file.potion>[:<line>]...] [--require-tests]
                               build the tests into <output>/test and run them
                               (a file: its tests, or its test file's; `:12`:
-                              the test at line 12)
+                              the test at line 12);
+                              --require-tests: fail when there is no test to run
     potion start [--watch] [--name <node>]
                               build an [application] project and run it until stopped;
                               --name shop@10.0.0.5 makes it a node other nodes reach
@@ -43,6 +44,8 @@ USAGE:
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
+    potion --version          the compiler's version and commit, the system it was
+                              built for, and the Erlang it runs
 
 In a project (a potion.toml in the current directory or above it), `build` and
 `check` without files take every .potion file of the project's source
@@ -54,6 +57,9 @@ in potion.lock. `build` and `run` fetch missing ones first. With
 `[application] supervisor = \"App\"` the project is an OTP application: `run`
 starts it (its dependencies, then `App`) before calling the function, and
 `start` starts it and keeps running.
+
+`run` passes what follows the function's name to it, except the options below;
+after `--` it passes everything (`potion run Main f -- 1 2`).
 
 Without a potion.toml, modules called as `Other.f()` are found as Other.potion
 (System.Math as System/Math.potion or Math.potion) next to the calling file,
@@ -93,6 +99,14 @@ struct Opts {
     beam_fallback: bool,
     target: Option<String>,
     watch: bool,
+    /// `--require-tests` (`test`): no test to run is an error.
+    require_tests: bool,
+    /// `--lib` (`package`, `publish`): the package is `potion_lib`.
+    lib: bool,
+    /// `--dry-run` (`publish`).
+    dry_run: bool,
+    /// `--no-start` (`repl`).
+    no_start: bool,
     /// `--clean`: nothing of earlier builds is used.
     clean: bool,
     /// `--name shop@10.0.0.5` (`start`, `run`): a node of that name.
@@ -120,53 +134,173 @@ fn dist_args(name: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-fn parse_opts(args: &[String]) -> Result<Opts, String> {
-    let mut files = Vec::new();
-    let mut search = Vec::new();
-    let mut out_dir = None;
-    let mut emit_erl = false;
-    let mut keep_abstr = false;
-    let mut no_nif = false;
-    let mut beam_fallback = false;
-    let mut rest = Vec::new();
-    let mut target = None;
-    let mut watch = false;
-    let mut clean = false;
-    let mut name = None;
-    let mut lines = Vec::new();
+const COMMANDS: &[&str] = &["build", "check", "doc", "run", "test", "start", "release", "repl", "package", "publish", "migrate", "deps"];
+
+/// Every option, with what its value is (if it takes one) and the commands
+/// that take it. Any other use is an error: an option passed over in silence
+/// (`potion check --nonsense`) would look like it was obeyed.
+const OPTIONS: &[(&str, Option<&str>, &[&str])] = &[
+    ("-o", Some("<dir>"), &["build", "check", "doc", "run", "test", "start", "release", "repl", "package", "migrate"]),
+    ("-I", Some("<dir>"), &["build", "check", "doc", "run", "test", "repl"]),
+    ("--emit-erl", None, &["build", "run", "test", "start", "release", "repl", "migrate"]),
+    ("--keep-abstr", None, &["build", "run", "test", "start", "release", "repl", "migrate"]),
+    // (`check` and `doc`: whether a Rust function needs a Potion body.)
+    ("--no-nif", None, &["build", "check", "doc", "run", "test", "start", "release", "repl", "migrate"]),
+    ("--beam-fallback", None, &["build", "check", "doc", "run", "test", "start", "release", "repl", "migrate"]),
+    ("--clean", None, &["build", "test", "release"]),
+    ("--require-tests", None, &["test"]),
+    ("--name", Some("<node>"), &["run", "start"]),
+    ("--watch", None, &["start"]),
+    ("--target", Some("<target>"), &["release"]),
+    ("--no-start", None, &["repl"]),
+    ("--lib", None, &["package", "publish"]),
+    ("--dry-run", None, &["publish"]),
+];
+
+/// `a`, `b` and `c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Why `cmd` does not take the option `given`.
+fn no_such_option(cmd: &str, given: &str) -> String {
+    if let Some((name, _, commands)) = OPTIONS.iter().find(|(name, ..)| *name == given) {
+        let of: Vec<String> = commands.iter().map(|c| format!("`potion {c}`")).collect();
+        return format!("`{name}` is an option of {}; `potion {cmd}` does not take it", listed(&of));
+    }
+    let takes: Vec<String> = OPTIONS
+        .iter()
+        .filter(|(_, _, commands)| commands.contains(&cmd))
+        .map(|(name, value, _)| value.map_or_else(|| format!("`{name}`"), |v| format!("`{name} {v}`")))
+        .collect();
+    if takes.is_empty() {
+        return format!("`{cmd}` takes no options, not `{given}`");
+    }
+    format!("`{cmd}` takes {}, not `{given}`", listed(&takes))
+}
+
+fn parse_opts(cmd: &str, args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts {
+        files: Vec::new(),
+        search: Vec::new(),
+        out_dir: None,
+        emit_erl: false,
+        keep_abstr: false,
+        no_nif: false,
+        beam_fallback: false,
+        target: None,
+        watch: false,
+        require_tests: false,
+        lib: false,
+        dry_run: false,
+        no_start: false,
+        clean: false,
+        name: None,
+        rest: Vec::new(),
+        lines: Vec::new(),
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "-o" => out_dir = Some(PathBuf::from(it.next().ok_or("-o needs a directory")?)),
-            "-I" => search.push(PathBuf::from(it.next().ok_or("-I needs a directory")?)),
-            "--emit-erl" => emit_erl = true,
-            "--keep-abstr" => keep_abstr = true,
-            "--emit-core" | "--keep-core" => {
-                return Err(format!(
-                    "`{a}` was removed: Potion now generates Erlang abstract format, not Core Erlang \
-                     (use `--emit-erl` for a readable .erl, `--keep-abstr` to keep the .abstr file)"
-                ))
+        // `run Main f -5`: once the function is named, `-5` is an argument
+        // for it. No Erlang term starts with `--`.
+        let arguments = cmd == "run" && o.files.len() + o.rest.len() >= 2;
+        if cmd == "run" && a == "--" {
+            o.rest.extend(it.cloned());
+            break;
+        }
+        if matches!(a.as_str(), "--emit-core" | "--keep-core") {
+            return Err(format!(
+                "`{a}` was removed: Potion now generates Erlang abstract format, not Core Erlang \
+                 (use `--emit-erl` for a readable .erl, `--keep-abstr` to keep the .abstr file)"
+            ));
+        }
+        let known = OPTIONS.iter().find(|(name, ..)| name == a);
+        if a.starts_with("--") || known.is_some() || (a.starts_with('-') && !arguments) {
+            let Some((name, value, _)) = known.filter(|(_, _, commands)| commands.contains(&cmd)) else {
+                return Err(no_such_option(cmd, a));
+            };
+            let value = match value {
+                None => String::new(),
+                // (`-o --clean`: the value was forgotten.)
+                Some(_) => match it.next().filter(|v| !v.starts_with('-')) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return Err(match *name {
+                            "--target" => "--target needs a target (linux-x64, linux-arm64)".into(),
+                            "--name" => "--name needs the node's name, as in `--name shop@10.0.0.5`".into(),
+                            _ => format!("{name} needs a directory"),
+                        })
+                    }
+                },
+            };
+            match *name {
+                "-o" => o.out_dir = Some(PathBuf::from(value)),
+                "-I" => o.search.push(PathBuf::from(value)),
+                "--emit-erl" => o.emit_erl = true,
+                "--keep-abstr" => o.keep_abstr = true,
+                "--no-nif" => o.no_nif = true,
+                "--beam-fallback" => o.beam_fallback = true,
+                "--clean" => o.clean = true,
+                "--require-tests" => o.require_tests = true,
+                "--name" => o.name = Some(value),
+                "--watch" => o.watch = true,
+                "--target" => o.target = Some(value),
+                "--no-start" => o.no_start = true,
+                "--lib" => o.lib = true,
+                "--dry-run" => o.dry_run = true,
+                other => unreachable!("the option {other}"),
             }
-            "--no-nif" => no_nif = true,
-            "--beam-fallback" => beam_fallback = true,
-            "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
-            "--watch" => watch = true,
-            "--clean" => clean = true,
-            "--name" => name = Some(it.next().ok_or("--name needs the node's name, as in `--name shop@10.0.0.5`")?.clone()),
+            continue;
+        }
+        match a.rsplit_once(':') {
             _ if a.ends_with(".potion") => {
-                files.push(PathBuf::from(a));
-                lines.push(None);
+                o.files.push(PathBuf::from(a));
+                o.lines.push(None);
             }
             // `src/bank.test.potion:12`
-            _ if a.rsplit_once(':').is_some_and(|(f, n)| f.ends_with(".potion") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {
-                let (f, n) = a.rsplit_once(':').unwrap();
-                files.push(PathBuf::from(f));
-                lines.push(Some(n.parse().map_err(|_| format!("`{a}`: the line is too big"))?));
+            Some((f, n)) if f.ends_with(".potion") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                o.files.push(PathBuf::from(f));
+                o.lines.push(Some(n.parse().map_err(|_| format!("`{a}`: the line is too big"))?));
             }
-            _ => rest.push(a.clone()),
+            _ => o.rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, clean, name, rest, lines })
+    // What is left are `run`'s names and arguments, and `deps update`.
+    let extra = match cmd {
+        "run" => None,
+        "deps" => o.rest.get(1),
+        _ => o.rest.first(),
+    };
+    if let Some(extra) = extra {
+        return Err(match cmd {
+            "build" | "check" | "doc" | "test" | "repl" => format!("`{cmd}` takes .potion files, not `{extra}`"),
+            _ => format!("`{cmd}` does not take `{extra}`"),
+        });
+    }
+    if let (Some(f), "package" | "publish" | "deps") = (o.files.first(), cmd) {
+        return Err(format!("`{cmd}` is for a whole project: it takes no file, not `{}`", f.display()));
+    }
+    Ok(o)
+}
+
+/// `potion --version`: enough to find the same compiler again.
+fn version() -> String {
+    let sources = env!("POTION_SOURCES");
+    let built_from = match (env!("POTION_COMMIT"), env!("POTION_CHANGED")) {
+        ("", _) => format!("commit unknown, sources {sources}"),
+        (commit, "") => commit.to_string(),
+        (commit, _) => format!("{commit} with local changes, sources {sources}"),
+    };
+    format!(
+        "potion {} ({built_from})\ntarget: {}\nErlang/OTP: {}",
+        potion::project::POTION_VERSION,
+        env!("POTION_TARGET"),
+        potion::otp_version().unwrap_or_else(|| "not found".into())
+    )
 }
 
 fn main() -> ExitCode {
@@ -186,10 +320,27 @@ fn command() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let opts = match parse_opts(&args[1..]) {
+    if matches!(cmd.as_str(), "-V" | "--version") {
+        if let Some(extra) = args.get(1) {
+            eprintln!("error: `{cmd}` stands alone: it does not take `{extra}`");
+            return ExitCode::FAILURE;
+        }
+        println!("{}", version());
+        return ExitCode::SUCCESS;
+    }
+    if !COMMANDS.contains(&cmd.as_str()) {
+        eprint!("error: unknown command `{cmd}`\n\n{USAGE}");
+        return ExitCode::FAILURE;
+    }
+    // `potion check --help` (after a `--`, it is an argument of `run`'s).
+    if args[1..].iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let opts = match parse_opts(cmd, &args[1..]) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\n\n{USAGE}");
+            eprintln!("error: {e}\n(`potion help` shows the commands and their options)");
             return ExitCode::FAILURE;
         }
     };
@@ -217,18 +368,8 @@ fn show_package(built: &potion::package::Built) {
 
 /// `potion package` and `potion publish`: the package of the project here,
 /// or `potion_lib` (`--lib`).
-fn build_package(cmd: &str, opts: &Opts, flags: &[&str]) -> Result<potion::package::Built, String> {
-    if let Some(other) = opts.rest.iter().find(|a| !flags.contains(&a.as_str())) {
-        let mut takes: Vec<String> = flags.iter().map(|f| format!("`{f}`")).collect();
-        if cmd == "package" {
-            takes.push("`-o <dir>`".into());
-        }
-        return Err(format!("error: `{cmd}` takes {}, not `{other}`", takes.join(" and ")));
-    }
-    if cmd == "publish" && opts.out_dir.is_some() {
-        return Err("error: `publish` builds the package in _build/package: it takes no `-o`".into());
-    }
-    if opts.rest.iter().any(|a| a == "--lib") {
+fn build_package(cmd: &str, opts: &Opts) -> Result<potion::package::Built, String> {
+    if opts.lib {
         let dir = opts.out_dir.clone().unwrap_or_else(|| PathBuf::from("_build/package").join(format!("{}-{}", potion::deps::POTION_LIB, potion::project::POTION_VERSION)));
         return potion::package::build_lib(&dir).map_err(|e| format!("error: {e}"));
     }
@@ -240,15 +381,12 @@ fn build_package(cmd: &str, opts: &Opts, flags: &[&str]) -> Result<potion::packa
 }
 
 fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
-    if opts.name.is_some() && cmd != "start" && cmd != "run" {
-        return Err(format!("error: `--name` is for `potion start` and `potion run`, which start a node of that name; `potion {cmd}` does not take it\n"));
-    }
     if cmd == "package" {
-        show_package(&build_package(cmd, opts, &["--lib"])?);
+        show_package(&build_package(cmd, opts)?);
         return Ok(());
     }
     if cmd == "publish" {
-        let built = build_package(cmd, opts, &["--lib", "--dry-run"])?;
+        let built = build_package(cmd, opts)?;
         show_package(&built);
         let meta = &built.meta;
         println!("  description: {}", meta.description);
@@ -262,7 +400,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         if built.docs.is_some() {
             println!("  documentation: from `potion doc`");
         }
-        if opts.rest.iter().any(|a| a == "--dry-run") {
+        if opts.dry_run {
             let tar = potion::package::dry_run(&built).map_err(|e| format!("error: {e}"))?;
             println!("dry run: built {}; nothing was sent to Hex", tar.display());
             return Ok(());
@@ -314,9 +452,6 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc" | "repl" | "migrate") {
-        return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
-    }
     if cmd != "test" && opts.lines.iter().any(Option::is_some) {
         return Err("error: `file.potion:<line>` names a test: it is for `potion test`".into());
     }
@@ -335,23 +470,14 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         _ => None,
     };
     let target = match &opts.target {
-        Some(t) if cmd == "release" => Some(potion::release::Target::parse(t).map_err(|e| format!("error: {e}"))?),
-        Some(_) => return Err("error: `--target` is an option of `potion release`".into()),
+        Some(t) => Some(potion::release::Target::parse(t).map_err(|e| format!("error: {e}"))?),
         None => None,
     };
-    if opts.watch && cmd != "start" {
-        return Err("error: `--watch` is an option of `potion start`".into());
-    }
     if cmd == "migrate" && (project.as_ref().is_none_or(|p| p.sql.is_none()) || !opts.files.is_empty()) {
         return Err(format!("error: `migrate` applies the schema of a {} with [sql] to its database", potion::project::FILE));
     }
     if cmd == "release" && (project.is_none() || !opts.files.is_empty()) {
         return Err(format!("error: `release` packages a project: run it in a folder with a {}", potion::project::FILE));
-    }
-    if cmd == "repl" {
-        if let Some(other) = opts.rest.iter().find(|a| a.as_str() != "--no-start") {
-            return Err(format!("error: `repl` takes files and `--no-start`, not `{other}`"));
-        }
     }
     if project.is_none() && opts.files.is_empty() && cmd != "repl" {
         return Err(format!("error: missing input file (or a {} in this directory or above)\n\n{USAGE}", potion::project::FILE));
@@ -371,9 +497,6 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     let opts = &Opts { out_dir: Some(out_dir), no_nif, ..opts.clone() };
     let out_dir = opts.out_dir.as_ref().unwrap();
     if opts.clean {
-        if !matches!(cmd, "build" | "test" | "release") {
-            return Err("error: `--clean` is an option of `potion build`, `potion test` and `potion release`".into());
-        }
         // Everything in a project's own output directory is a build's; where
         // `-o` says, or next to the project's files, may be other files.
         let own = !given_out && project.as_ref().is_some_and(|p| !p.root.starts_with(&p.output));
@@ -429,7 +552,11 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
                 eprint!("{w}");
             }
         }
-        println!("no tests found{}", if opts.files.is_empty() { "" } else { " in the given files" });
+        let none = format!("no tests found{}", if opts.files.is_empty() { "" } else { " in the given files" });
+        if opts.require_tests {
+            return Err(format!("error: {none}"));
+        }
+        println!("{none}");
         return Ok(());
     }
     if let Some(p) = project.as_ref().filter(|_| cmd != "test") {
@@ -688,7 +815,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let own = out_dir.join(".repl").join(std::process::id().to_string());
         let mut session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
         session.native = (options.no_nif, options.beam_fallback);
-        let start = if opts.rest.iter().any(|a| a == "--no-start") { format!("{config}{own_settings}") } else { start_app.unwrap_or_default() };
+        let start = if opts.no_start { format!("{config}{own_settings}") } else { start_app.unwrap_or_default() };
         let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, boot, start, options, session });
         let _ = std::fs::remove_dir_all(&own);
         return result;

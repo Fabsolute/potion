@@ -39,7 +39,8 @@ cargo install --path .
 ```
 
 This puts the compiler, `potion`, into `~/.cargo/bin`, which Rust's installer
-adds to your `PATH`. (With Homebrew's Rust, add it yourself.)
+adds to your `PATH`. (With Homebrew's Rust, add it yourself.) `potion --version`
+shows its version and commit, and the Erlang it finds.
 
 ## Quick start
 

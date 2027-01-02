@@ -2609,6 +2609,76 @@ fn builds_only_what_changed() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// An option or a word that a command does not know is an error, never
+/// passed over; `run` still gives its function what follows the name.
+#[test]
+fn unknown_options_are_errors() {
+    let root = out_dir("unknown-options");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Cases.potion"), "module Cases { export function f(n: int): int -> n; }\n").unwrap();
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    for cmd in ["build", "check", "doc", "run", "test", "start", "release", "repl", "package", "publish", "migrate", "deps"] {
+        for args in [[cmd, "Cases.potion", "--nonsense"], [cmd, "--nonsense", "Cases.potion"]] {
+            let (code, stdout, stderr) = potion(&args);
+            assert!(code == Some(1) && stderr.contains("not `--nonsense`"), "{args:?}: {code:?} {stdout}{stderr}");
+        }
+    }
+    for (args, error) in [
+        (&["check", "--warnings-as-errors", "Cases.potion"][..], "error: `check` takes `-o <dir>`, `-I <dir>`, `--no-nif` and `--beam-fallback`, not `--warnings-as-errors`"),
+        (&["check", "--clean", "Cases.potion"], "`--clean` is an option of `potion build`, `potion test` and `potion release`; `potion check` does not take it"),
+        (&["check", "Cases.potion", "Case.potoin"], "`check` takes .potion files, not `Case.potoin`"),
+        (&["build", "Cases.potion", "-x"], "not `-x`"),
+        (&["build", "-o", "--clean", "Cases.potion"], "-o needs a directory"),
+        (&["run", "-5", "Cases.potion", "f"], "not `-5`"),
+        (&["run", "Cases.potion", "f", "1", "--no-nfi"], "not `--no-nfi`"),
+        (&["deps", "update", "jason"], "`deps` does not take `jason`"),
+        (&["package", "Cases.potion"], "`package` is for a whole project: it takes no file, not `Cases.potion`"),
+        (&["--version", "--nonsense"], "`--version` stands alone"),
+    ] {
+        let (code, _, stderr) = potion(args);
+        assert!(code == Some(1) && stderr.contains(error), "{args:?}: {code:?} {stderr}");
+    }
+    assert!(!root.join("_build").exists() && !root.join("--clean").exists());
+    let (code, stdout, _) = potion(&["check", "--help"]);
+    assert!(code == Some(0) && stdout.contains("USAGE:"), "{stdout}");
+
+    // The version names the commit, when there is one, and the system.
+    let (code, stdout, stderr) = potion(&["--version"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.starts_with(&format!("potion {} (", env!("CARGO_PKG_VERSION"))) && stdout.contains("\ntarget: ") && stdout.contains("\nErlang/OTP: "), "{stdout}");
+    let git = Command::new("git").args(["rev-parse", "--show-toplevel", "HEAD"]).output();
+    if let Some((top, head)) = git.ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.trim().split_once('\n').map(|(t, h)| (t.to_string(), h.to_string()))) {
+        if Path::new(&top).canonicalize().unwrap() == Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap() {
+            assert!(stdout.contains(&head[..12]), "{head}: {stdout}");
+        }
+    }
+
+    if !have_erlang() {
+        eprintln!("skipping the runs: Erlang not found");
+        return;
+    }
+    for (args, want) in [
+        (&["run", "Cases.potion", "f", "-5"][..], "-5\n"),
+        (&["run", "Cases.potion", "f", "-5", "--no-nif"], "-5\n"),
+        (&["run", "--no-nif", "Cases.potion", "f", "--", "-5"], "-5\n"),
+    ] {
+        let (code, stdout, stderr) = potion(args);
+        assert!(code == Some(0) && stdout == want, "{args:?}: {stdout}{stderr}");
+    }
+    // No tests: said, and an error only when asked for.
+    let (code, stdout, _) = potion(&["test", "Cases.potion"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "no tests found in the given files\n"));
+    let (code, _, stderr) = potion(&["test", "--require-tests", "Cases.potion"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), "error: no tests found in the given files\n"));
+    std::fs::write(root.join("Cases.test.potion"), "partial module Cases {\n    test \"f\" {\n        assert f(1) == 1;\n    }\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&["test", "--require-tests", "Cases.potion"]);
+    assert!(code == Some(0) && stdout.ends_with("\n1 test, all passed\n"), "{stdout}{stderr}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// `_build/.modules`: what a build knows of a module is used again only while
 /// nothing changes that the module uses.
 #[test]
@@ -8031,7 +8101,7 @@ module Use {
     let o = potion(&["run", "--name", "nohost", "Use", "serve"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("a node's name is `name@host`"), "{}", String::from_utf8_lossy(&o.stderr));
     let o = potion(&["build", "--name", &a]).output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stderr).contains("`--name` is for `potion start` and `potion run`"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`--name` is an option of `potion run` and `potion start`; `potion build` does not take it"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
