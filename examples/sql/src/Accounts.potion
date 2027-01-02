@@ -56,7 +56,7 @@ extern server Canned(): SqlDatabase {
         IO.println("  begin");
         const result = work(connection);
         IO.println(match (result) {
-            (#ok, _) -> "  commit",
+            Ok(_) -> "  commit",
             _ -> "  rollback",
         });
         return result;

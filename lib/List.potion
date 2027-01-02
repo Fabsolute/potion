@@ -116,17 +116,12 @@ module List {
 
     /// The first element for which `test` is true, or `#none`.
     export portable function find<T>(xs: list<T>, test: Fn<T, bool>): Option<T> {
-        match (xs) {
-            [] -> {
-                return #none;
-            }
-            [x, ...rest] -> {
-                if (test(x)) {
-                    return Ok(x);
-                }
-                return find(rest, test);
+        for (const x in xs) {
+            if (test(x)) {
+                return Ok(x);
             }
         }
+        return #none;
     }
 
     /// The elements in increasing order (the BEAM's term order: numbers,
@@ -139,10 +134,7 @@ module List {
     /// keep their order: `sort_by(words, String.length)`.
     export portable function sort_by<T, K>(xs: list<T>, key: Fn<T, K>): list<T> {
         const keyed = lists.keysort(1, lists.map((x) -> (key(x), x), xs));
-        return lists.map((pair: (K, T)) -> {
-            const (_, x) = pair;
-            return x;
-        }, keyed);
+        return [(_, x) in keyed -> x];
     }
 
     /// The elements in the order `compare` gives, the smallest first; equal

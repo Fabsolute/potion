@@ -19,8 +19,8 @@ module JsonBodies {
     // The request's body as a `T`, or a 400 that says what is wrong.
     export function body<T: json>(req: Request): Result<T, HttpError> {
         return match (Json.decode<T>(req.body)) {
-            (#ok, value) -> Ok(value),
-            (#error, why) -> Error(HttpError(400, "${req.path}: ${why}")),
+            Ok(value) -> Ok(value),
+            Error(why) -> Error(HttpError(400, "${req.path}: ${why}")),
         };
     }
 
@@ -41,8 +41,8 @@ module JsonBodies {
 
     export function signup(req: Request): Response {
         return match (body<Signup>(req)) {
-            (#ok, s) -> json(s, 201),
-            (#error, e) -> json(e, e.status),
+            Ok(s) -> json(s, 201),
+            Error(e) -> json(e, e.status),
         };
     }
 

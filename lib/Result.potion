@@ -18,9 +18,6 @@ module Result {
 
     /// The value, or `default` for an error.
     export portable function unwrap_or<T, E>(r: Result<T, E>, default: T): T {
-        return match (r) {
-            Ok(value) -> value,
-            Error(_) -> default,
-        };
+        return r ?? default;
     }
 }

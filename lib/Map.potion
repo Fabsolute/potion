@@ -37,10 +37,7 @@ module Map {
 
     /// The value for `key`, or `default` if the map has no such key.
     export function get_or<K, V>(m: map<K, V>, key: K, default: V): V {
-        const {[key]: value} = m else {
-            return default;
-        };
-        return value;
+        return get(m, key) ?? default;
     }
 
     /// The keys, sorted (in Erlang's term order: numbers, atoms, tuples,
@@ -51,14 +48,7 @@ module Map {
 
     /// The values, in the order of `keys`.
     export function values<K, V>(m: map<K, V>): list<V> {
-        return values_of(m, keys(m));
-    }
-
-    function values_of<K, V>(m: map<K, V>, ks: list<K>): list<V> {
-        return match (ks) {
-            [] -> [],
-            [k, ...rest] -> [unchecked m[k], ...values_of(m, rest)],
-        };
+        return [k in keys(m) -> unchecked m[k]];
     }
 
     /// The map without `key` (the same map if it has no such key).
