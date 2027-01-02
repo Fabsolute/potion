@@ -533,6 +533,73 @@ fn pure_text_native_and_beam_agree() {
     }
 }
 
+/// Searches in native code find what `binary:split` finds, and a process that
+/// searches in a loop leaves time for the others, on one scheduler.
+#[test]
+fn native_text_search() {
+    if !have_erlang() {
+        eprintln!("skipped: Erlang/OTP not installed");
+        return;
+    }
+    let source = r#"
+module Search {
+    export pure function has(s: string, word: string): bool -> String.contains(s, word);
+    export pure function parts(s: string, by: string): list<string> -> String.split(s, by);
+    export pure function length(s: string): int -> String.length(s);
+}
+"#;
+    // Short alphabets, so that there are many near matches; then the texts
+    // that are slowest to search, which `find_linear` takes over.
+    let agree = r#"
+        rand:seed(exsss, {1, 2, 3}),
+        Text = fun(K, L) -> << <<($a + rand:uniform(K) - 1)>> || _ <- lists:seq(1, L) >> end,
+        Same = fun(T, P) ->
+            {T, P, binary:split(T, P, [global])} =:= {T, P, 'Potion.Search':parts(T, P)}
+                andalso (binary:match(T, P) =/= nomatch) =:= 'Potion.Search':has(T, P)
+        end,
+        Random = fun(I) ->
+            K = 1 + rand:uniform(2),
+            T = Text(K, rand:uniform(300)),
+            Same(T, Text(K, rand:uniform(case I rem 2 of 0 -> 6; 1 -> 80 end)))
+                andalso Same(T, binary:part(T, I rem byte_size(T), 1 + rand:uniform(byte_size(T) - I rem byte_size(T)) - 1))
+        end,
+        As = fun(N) -> binary:copy(<<"a">>, N) end,
+        Slow = [Same(T, P) || T <- [As(50000), <<(As(49999))/binary, "b">>, binary:copy(<<"ab">>, 25000)],
+            P <- [<<(As(300))/binary, "b", (As(300))/binary>>, <<(As(500))/binary, "b">>, <<"b", (As(500))/binary>>, binary:copy(<<"ab">>, 200)]],
+        lists:all(Random, lists:seq(1, 3000)) andalso lists:all(fun(X) -> X end, Slow)"#;
+    // How often a process that waits 1 ms each time gets to run meanwhile
+    // (once in all, when a call costs the caller nothing).
+    let others_run = r#"
+        S = binary:copy(<<"a">>, 524288),
+        Beats = fun(Call) ->
+            Me = self(),
+            Beat = fun Beat(N) -> receive stop -> Me ! {beats, N} after 1 -> Beat(N + 1) end end,
+            P = spawn_link(fun() -> Beat(0) end),
+            End = erlang:monotonic_time(millisecond) + 400,
+            Loop = fun Loop() -> Call(), case erlang:monotonic_time(millisecond) < End of true -> Loop(); false -> ok end end,
+            Loop(),
+            P ! stop,
+            receive {beats, N} -> N end
+        end,
+        Ns = [Beats(F) || F <- [
+            fun() -> 'Potion.Search':has(S, <<"potion">>) end,
+            fun() -> 'Potion.Search':parts(S, <<",">>) end,
+            fun() -> 'Potion.Search':has(binary:part(S, 0, 1000), <<"potion">>) end,
+            fun() -> 'Potion.Search':length(S) end]],
+        io:format("beats: ~p~n", [Ns]),
+        lists:min(Ns) >= 20"#;
+    for mode in [Mode::Native, Mode::NativeWithFallback] {
+        let dir = out_dir(&format!("native-text-search-{mode:?}"));
+        build_with("Search.potion", source, &dir, mode);
+        for check in [agree, others_run] {
+            let script = format!("true = {}, io:format(\"~p~n\", [begin {check} end]), halt().", mode.probe("Search"));
+            let out = Command::new("erl").args(["+S", "1:1", "-noshell", "-pa"]).arg(&dir).args(["-eval", &script]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.ends_with("true\n"), "{mode:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
 #[test]
 fn pure_json_native_and_beam_agree() {
     if !have_erlang() {

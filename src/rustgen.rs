@@ -545,6 +545,7 @@ pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, plan:
     let graph = call_graph(module, program);
     let recursive = graph.recursive();
     let limited = graph.limited();
+    let rust = rust_functions(module, program);
     let needed = graph.nodes.clone();
     crate::rusttypes::reset(program);
     let _ = crate::rustjson::take();
@@ -585,6 +586,9 @@ const FUEL: u64 = {FUEL};
 const DIRTY_MAX_DEPTH: u32 = {DIRTY_MAX_DEPTH};
 const DIRTY_STACK_BYTES: usize = {DIRTY_STACK_BYTES};
 
+/// What a part of a split text costs, in bytes looked at.
+const PART: usize = 32;
+
 /// Rounds between two looks at whether the calling process still lives.
 const STOP_CHECK: u64 = 4096;
 
@@ -621,7 +625,7 @@ impl Cx {{
         Ok(())
     }}
 
-    /// Work on `n` elements at once (a list's length, sort, ...).
+    /// Work on `n` bytes or elements at once (a list's length, sort, ...).
     #[inline(always)]
     fn charge(&mut self, n: usize) -> R<()> {{
         let n = n as u64 / 8;
@@ -631,6 +635,42 @@ impl Cx {{
             Some(stop) if stop.load(std::sync::atomic::Ordering::Relaxed) => Err(Fb::Stopped),
             Some(_) => Ok(()),
         }}
+    }}
+}}
+
+thread_local! {{
+    /// Time native calls took on this scheduler that no process has paid for
+    /// yet: less than one percent of a time slice.
+    static UNPAID: std::cell::Cell<u32> = const {{ std::cell::Cell::new(0) }};
+}}
+
+/// One percent of a process's time slice (about 1 ms), in nanoseconds.
+const SLICE_PERCENT: u32 = 10_000;
+
+/// The time of a call on a normal scheduler, from here to the end of the
+/// scope. The calling process pays for it out of its time slice, so a process
+/// that makes many native calls in a row makes room for the others as one
+/// that runs BEAM code does (`FUEL` only limits a single call).
+struct Turn<'a> {{
+    env: Env<'a>,
+    start: std::time::Instant,
+}}
+impl<'a> Turn<'a> {{
+    #[inline(always)]
+    fn start(env: Env<'a>) -> Turn<'a> {{ Turn {{ env, start: std::time::Instant::now() }} }}
+}}
+impl Drop for Turn<'_> {{
+    fn drop(&mut self) {{
+        // (A whole slice at most: the process then stops after this call.)
+        let took = self.start.elapsed().as_nanos().min(100 * SLICE_PERCENT as u128) as u32;
+        UNPAID.with(|unpaid| {{
+            let due = unpaid.get() + took;
+            let percent = (due / SLICE_PERCENT).min(100);
+            unpaid.set(due % SLICE_PERCENT);
+            if percent > 0 {{
+                rustler::schedule::consume_timeslice(self.env, percent as i32);
+            }}
+        }});
     }}
 }}
 
@@ -1375,10 +1415,67 @@ fn float_text(s: &[u8]) -> Option<f64> {{
     text.parse::<f64>().ok().filter(|x| x.is_finite())
 }}
 
-/// Where `part` first occurs in `s` (`part` is not empty).
-fn find_bytes(s: &[u8], part: &[u8]) -> Option<usize> {{
-    if part.len() > s.len() {{ return None; }}
-    s.windows(part.len()).position(|w| w == part)
+/// Where `part` first occurs in `s` (`part` is not empty), in time that
+/// grows with `s.len() + part.len()` only.
+///
+/// It looks for places with the first and the last byte of `part`, 32 at a
+/// time, and compares there. Where too many of those places turn out wrong
+/// (`"aaa...ab"` in a long `"aaa..."`), `find_linear` goes on.
+fn find_bytes(cx: &mut Cx, s: &[u8], part: &[u8]) -> R<Option<usize>> {{
+    const BLOCK: usize = 32;
+    let m = part.len();
+    if m > s.len() {{ return Ok(None); }}
+    let (first, last) = (part[0], part[m - 1]);
+    // (`heads[i]` and `tails[i]`: the first and last byte of the place `i`.)
+    let (heads, tails) = (&s[..s.len() - m + 1], &s[m - 1..]);
+    let mut wasted = 0;
+    let mut at = 0;
+    while at < heads.len() {{
+        let end = (at + BLOCK).min(heads.len());
+        let (h, t) = (&heads[at..end], &tails[at..end]);
+        let hit = if let (Ok(h), Ok(t)) = (<&[u8; BLOCK]>::try_from(h), <&[u8; BLOCK]>::try_from(t)) {{
+            let mut hit = 0u8;
+            for i in 0..BLOCK {{ hit |= (h[i] == first) as u8 & (t[i] == last) as u8; }}
+            hit != 0
+        }} else {{
+            true
+        }};
+        if hit {{
+            for i in 0..h.len() {{
+                if h[i] != first || t[i] != last {{ continue; }}
+                let same = s[at + i..at + i + m].iter().zip(part).take_while(|(a, b)| a == b).count();
+                if same == m {{ return Ok(Some(at + i)); }}
+                wasted += same;
+                if wasted > 1024 + 2 * (at + i) {{
+                    let rest = &s[at + i..];
+                    // (A few times slower for each byte.)
+                    cx.charge(rest.len().saturating_mul(4))?;
+                    return Ok(find_linear(rest, part).map(|k| at + i + k));
+                }}
+            }}
+        }}
+        at = end;
+    }}
+    Ok(None)
+}}
+
+/// `find_bytes` that never goes back in `s` (Knuth, Morris and Pratt).
+fn find_linear(s: &[u8], part: &[u8]) -> Option<usize> {{
+    // `back[i]`: how many bytes at the start of `part` also end `part[..=i]`.
+    let mut back = vec![0usize; part.len()];
+    let mut k = 0;
+    for i in 1..part.len() {{
+        while k > 0 && part[i] != part[k] {{ k = back[k - 1]; }}
+        if part[i] == part[k] {{ k += 1; }}
+        back[i] = k;
+    }}
+    let mut k = 0;
+    for (i, &c) in s.iter().enumerate() {{
+        while k > 0 && c != part[k] {{ k = back[k - 1]; }}
+        if c == part[k] {{ k += 1; }}
+        if k == part.len() {{ return Some(i + 1 - k); }}
+    }}
+    None
 }}
 
 /// The values `extern rust` functions take and give: `Vec`s for lists.
@@ -1630,12 +1727,13 @@ fn potion_native() -> bool {{
             }
             out.push('\n');
             let wide = plan.wide.contains(&f.name);
+            let timed = limited.contains(&key(m, f)) || rust.contains(&f.name) || grows(&f.ret) || f.params.iter().any(|p| grows(&p.ty));
             if beam_fallback && plan.strict.contains(&f.name) {
-                out.push_str(&nif_entries(&m.name, f, true, wide, resumes));
+                out.push_str(&nif_entries(&m.name, f, true, true, wide, resumes));
             } else if beam_fallback {
-                out.push_str(&nif_entry_fallback(&m.name, f, resumes));
+                out.push_str(&nif_entry_fallback(&m.name, f, timed, resumes));
             } else {
-                out.push_str(&nif_entries(&m.name, f, limited.contains(&key(m, f)), wide, resumes));
+                out.push_str(&nif_entries(&m.name, f, limited.contains(&key(m, f)), timed, wide, resumes));
             }
         }
     }
@@ -1659,6 +1757,7 @@ fn potion_native() -> bool {{
         let call = if has_float(&ret) { format!("{call}.and_then(finite)") } else { call };
         writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(c)).unwrap();
         writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(c), params.concat()).unwrap();
+        out.push_str(TURN);
         writeln!(out, "    match {call} {{").unwrap();
         writeln!(out, "        Ok(r) => Ok(r.encode(env)),").unwrap();
         writeln!(out, "        Err(e) => Err(raise(e)),").unwrap();
@@ -1709,17 +1808,32 @@ fn ident(name: &str) -> String {
     name.replace('@', "__").replace(crate::arity::MARK, "__of")
 }
 
+/// The first line of a NIF on a normal scheduler whose calls can take a while.
+const TURN: &str = "    let _turn = Turn::start(env);\n";
+
+/// Can values of this type be big? Reading and writing those takes time.
+fn grows(t: &Type) -> bool {
+    match t {
+        Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) => false,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(grows),
+        _ => true,
+    }
+}
+
 fn ok_expr(f: &Function) -> &'static str {
     if f.ret == Type::Void { "atoms::ok().encode(env)" } else { "r.encode(env)" }
 }
 
 /// With `beam_fallback`: decode, run, encode; anything else answers
 /// `'$potion_fallback'` (or `{'$potion_resume', ...}` from a loop's round).
-fn nif_entry_fallback(module: &str, f: &Function, resumes: Option<&Rounds>) -> String {
+fn nif_entry_fallback(module: &str, f: &Function, timed: bool, resumes: Option<&Rounds>) -> String {
     let mut s = String::new();
     let params: Vec<String> = (0..f.params.len()).map(|i| format!(", a{i}: Term<'a>")).collect();
     writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
     writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> Term<'a> {{", ident(&f.name), params.concat()).unwrap();
+    if timed {
+        s.push_str(TURN);
+    }
     for (i, p) in f.params.iter().enumerate() {
         writeln!(s, "    let Ok({}) = a{i}.decode::<{}>() else {{ return fallback(env) }};", var(&p.name), rust_type(&p.ty))
             .unwrap();
@@ -1802,6 +1916,8 @@ fn round_struct(module: &str, f: &Function, loops: &[LoopRound]) -> String {
 /// Without `beam_fallback`: `f$nif` runs on the calling scheduler with the
 /// normal limits; on `Limit` it answers `'$potion_retry'` and the wrapper calls
 /// `f$nif_dirty`, which runs on a dirty CPU scheduler with a big stack.
+/// Where a call can take a while (`timed`), the one on the calling scheduler
+/// is paid for out of the process's time slice (`Turn`).
 ///
 /// A function that cannot reach recursion (`limited` false) can never hit the
 /// limits: it gets a single NIF named `f` itself, with no wrapper and no retry.
@@ -1810,7 +1926,7 @@ fn round_struct(module: &str, f: &Function, loops: &[LoopRound]) -> String {
 /// number does not fit in 64 bits (an argument, or a result on the way), and
 /// the wrapper runs its BEAM copy; one that `resumes` answers
 /// `{'$potion_resume', ...}` with the parameters of the loop's round instead.
-fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: Option<&Rounds>) -> String {
+fn nif_entries(module: &str, f: &Function, limited: bool, timed: bool, wide: bool, resumes: Option<&Rounds>) -> String {
     let mut s = String::new();
     let params: Vec<String> = (0..f.params.len()).map(|i| format!(", a{i}: Term<'a>")).collect();
     let decode: String = f
@@ -1850,6 +1966,9 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
         };
         writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
         writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
+        if timed {
+            s.push_str(TURN);
+        }
         s.push_str(&decode);
         writeln!(s, "    {state}").unwrap();
         writeln!(s, "    let mut cx = Cx::normal();").unwrap();
@@ -1884,6 +2003,9 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
     if !limited {
         writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&f.name)).unwrap();
         writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
+        if timed {
+            s.push_str(TURN);
+        }
         s.push_str(&decode);
         writeln!(s, "    let mut cx = Cx::normal();").unwrap();
         writeln!(s, "    match {call} {{").unwrap();
@@ -1894,6 +2016,9 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
     }
     writeln!(s, "#[rustler::nif(name = \"{}\")]", beam(&nif_name(&f.name))).unwrap();
     writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", ident(&f.name), params.concat()).unwrap();
+    if timed {
+        s.push_str(TURN);
+    }
     s.push_str(&decode);
     writeln!(s, "    let mut cx = Cx::normal();").unwrap();
     writeln!(s, "    match {call} {{").unwrap();
@@ -3608,7 +3733,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     let global = matches!(&c.args[2].kind, ExprKind::List(items) if items.iter().any(|x| matches!(&x.kind, ExprKind::Atom(a) if a == "global")));
                     format!(
                         "{{ let s = {}; let p = {}; if p.len() == 0 {{ return Err(Fb::BadArg); }} cx.charge(s.len())?; let mut parts = Vec::new(); let mut at = 0; \
-                         while let Some(k) = find_bytes(&s.bytes()[at..], p.bytes()) {{ parts.push(Str(s.bin().part(at, k))); at += k + p.len(); if !{global} {{ break; }} }} \
+                         while let Some(k) = find_bytes(cx, &s.bytes()[at..], p.bytes())? {{ parts.push(Str(s.bin().part(at, k))); at += k + p.len(); if !{global} {{ break; }} cx.charge(PART)?; }} \
                          parts.push(Str(s.bin().part(at, s.len() - at))); List::from_vec(parts) }}",
                         a[0], a[1]
                     )

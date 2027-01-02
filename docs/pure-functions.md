@@ -119,6 +119,8 @@ module Impure {
 - `String.split` and `String.contains` find the separator byte by byte, in
   pure functions and elsewhere: `"\n"` also splits `"\r\n"`, and `"e"`
   is found in `"é"` written as `e` and a combining accent.
+  Searching takes time that grows with the length of the text only, also
+  where the text holds many near matches.
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
@@ -396,6 +398,13 @@ The first build downloads rustler from crates.io.
   normal schedulers. Non-tail recursion deeper than 100,000 levels raises
   `recursion_limit` instead of crashing the VM. Functions that cannot reach a
   recursive function or a loop never hit the limits and are plain NIFs.
+- The time a call takes on a normal scheduler comes out of the calling
+  process's time slice (`enif_consume_timeslice`), so a process that calls
+  native code in a loop makes room for the others, as one that runs BEAM
+  code does. Very short times add up until they make one percent of a slice
+  (10 µs). Calls that are always short (no loop, no recursion, no Rust
+  function, only numbers, booleans and atoms in and out) are not timed.
+  Timing costs about 50 ns a call.
 - On the dirty scheduler the call checks every few thousand rounds whether
   the calling process is still alive. When it has died (killed, or its
   linked process crashed), the call stops instead of running on.
