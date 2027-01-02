@@ -966,6 +966,11 @@ bin/shop migrate               # in a release (`potion release`)
   applied: a migration stays as it ran, so the change goes in a new file
   (or is undone). A file applied before and no longer in the folder is
   noted and left alone.
+- **With `POTION_MIGRATE_STRICT=true`** in the environment, a file applied
+  before and no longer in the folder is an error, and nothing is applied:
+  for CI, where a schema made anew must be the one that grew. `1` is the
+  same as `true`; not set, empty, `false` and `0` leave it off, and anything
+  else is an error.
 - **Two runs at once** (two machines deploying) do not apply a file twice:
   each file's transaction first locks `potion_migrations`, so the second
   run waits, then finds the file applied and goes on.

@@ -378,6 +378,7 @@ module "Potion.dbmigrate@" {
     }
 
     function apply(supervisor: atom, child: atom, prefix: string, db: atom, name: atom, label: string, files: list<(string, string, list<(int, string)>)>): Result<int, string> {
+        const refuse_gone = strict()?;
         // Only the entry starts, under the name it has in the program.
         const started = erlang.call_start(supervisor, #"start_child@", [child, prefix]);
         const (#ok, _) = started else {
@@ -394,6 +395,10 @@ module "Potion.dbmigrate@" {
         if (changed != []) {
             return Error("${String.join(changed, ", ")} ${List.length(changed) == 1 ? "was" : "were"} applied to `${label}` and changed since. A migration stays as it was applied: undo the change, and put it in a new file");
         }
+        const gone = List.sort([n in Map.keys(applied) if !List.any(files, (f) -> name_of(f) == n) -> n]);
+        if (gone != [] && refuse_gone) {
+            return Error("${String.join(gone, ", ")} ${List.length(gone) == 1 ? "was" : "were"} applied to `${label}` and ${List.length(gone) == 1 ? "is" : "are"} no longer in the schema, which POTION_MIGRATE_STRICT refuses. Nothing was applied: put the ${List.length(gone) == 1 ? "file" : "files"} back");
+        }
         let count = 0;
         for (const file in files) {
             if (Map.has_key(applied, name_of(file))) {
@@ -405,13 +410,20 @@ module "Potion.dbmigrate@" {
                 count += 1;
             }
         }
-        for (const gone in Map.keys(applied)) {
-            if (!List.any(files, (f) -> name_of(f) == gone)) {
-                IO.println("note: ${gone} was applied to `${label}` and is no longer in the schema");
-            }
+        for (const n in gone) {
+            IO.println("note: ${n} was applied to `${label}` and is no longer in the schema");
         }
         IO.println(count == 0 ? "`${label}` is up to date" : "`${label}` is up to date (${count} ${count == 1 ? "file" : "files"} applied)");
         return Ok(count);
+    }
+
+    // Whether an applied file that is gone is an error (for CI), not a note.
+    function strict(): Result<bool, string> {
+        return match (Env.get("POTION_MIGRATE_STRICT") ?? "") {
+            "true" | "1" -> Ok(true),
+            "" | "false" | "0" -> Ok(false),
+            other -> Error("POTION_MIGRATE_STRICT is `${other}`: write `true` or `false`"),
+        };
     }
 
     // One file in a transaction: the table locked (another run waits, then

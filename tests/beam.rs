@@ -4489,6 +4489,29 @@ $$ language plpgsql;
     assert_eq!((code, stdout.as_str()), (Some(0), "applied 005_long.sql\n`App.Db` is up to date (1 file applied)\n"), "{stderr}");
     assert!(log().ends_with("select name, checksum from potion_migrations\n---\nno time limit\n---\nbegin\n---\nlock table potion_migrations in exclusive mode\n---\nselect checksum from potion_migrations where name = $1\n---\ncreate table long (id int)\n---\ninsert into potion_migrations (name, checksum) values ($1, $2)\n---\ncommit\n---\n"), "{}", log());
 
+    // A file that was applied and is gone: a note, and an error that applies
+    // nothing with POTION_MIGRATE_STRICT.
+    std::fs::remove_file(dir.join("migrations/003_more.sql")).unwrap();
+    let (code, stdout, stderr) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(0), "note: 003_more.sql was applied to `App.Db` and is no longer in the schema\n`App.Db` is up to date\n"), "{stderr}");
+    std::fs::write(dir.join("migrations/006_new.sql"), "create table new (id int);\n").unwrap();
+    let rows = applied();
+    let strict = |value: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("migrate").current_dir(&dir).env("FAKE_DB", &db).env("POTION_MIGRATE_STRICT", value).stdin(std::process::Stdio::null()).output().unwrap();
+        let _ = std::fs::remove_file(dir.join("erl_crash.dump"));
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (code, stdout, stderr) = strict("true");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert_eq!(stderr, "error: 003_more.sql was applied to `App.Db` and is no longer in the schema, which POTION_MIGRATE_STRICT refuses. Nothing was applied: put the file back\n");
+    assert_eq!(applied(), rows);
+    let (code, _, stderr) = strict("yes");
+    assert_eq!((code, stderr.as_str()), (Some(1), "error: POTION_MIGRATE_STRICT is `yes`: write `true` or `false`\n"));
+    // Back again, the strict run goes through.
+    std::fs::write(dir.join("migrations/003_more.sql"), "create table more (id int);\n").unwrap();
+    let (code, stdout, stderr) = strict("true");
+    assert_eq!((code, stdout.as_str()), (Some(0), "applied 006_new.sql\n`App.Db` is up to date (1 file applied)\n"), "{stderr}");
+
     // The program's `extern sql` types, for a database package.
     std::fs::write(dir.join("src/Types.potion"), "extern sql {\n    type geometry;\n    type inet as string;\n}\n\nmodule Types {\n    export function all(): list<(string, atom)> -> Sql.declared_types();\n}\n").unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Types", "all"]).current_dir(&dir).env("FAKE_DB", &db).stdin(std::process::Stdio::null()).output().unwrap();
