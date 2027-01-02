@@ -8,6 +8,7 @@
 
 mod project;
 mod resolve;
+mod schemas;
 mod sqlnav;
 
 use std::collections::HashMap;
@@ -67,10 +68,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         "capabilities": capabilities,
         "serverInfo": { "name": "potion-lsp", "version": env!("CARGO_PKG_VERSION") },
     });
-    let id = {
-        let (id, _params) = connection.initialize_start()?;
-        id
-    };
+    let (id, params) = connection.initialize_start()?;
     connection.initialize_finish(id, init)?;
     // Hear about potion.toml edits and .potion files changed outside the editor.
     let watch = RegistrationParams {
@@ -97,6 +95,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     // Another runs the code that `@validates` and `@embed` need.
     potion::runner::keep_running();
     let mut docs: Docs = HashMap::new();
+    // The schema files that the open files' queries are checked against.
+    let mut schemas = schemas::Schemas::new(&params);
     for msg in &connection.receiver {
         match msg {
             Message::Request(req) => {
@@ -115,6 +115,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                     || note.method == "workspace/didChangeWatchedFiles" =>
             {
                 project::invalidate();
+                // (potion.toml may name another schema now)
+                watch_schemas(&connection, &mut schemas, &docs)?;
                 for (uri, text) in &docs {
                     if let Ok(uri) = Uri::from_str(uri) {
                         publish(&connection, uri, Some(text))?;
@@ -122,8 +124,12 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                 }
             }
             Message::Notification(note) => {
+                let typed = note.method == DidChangeTextDocument::METHOD;
                 if let Some((uri, text)) = handle_notification(&mut docs, note) {
                     set_open(&docs);
+                    if !typed {
+                        watch_schemas(&connection, &mut schemas, &docs)?;
+                    }
                     // The other open parts of its partial declarations see
                     // the change too.
                     let path = uri_to_path(&uri);
@@ -147,6 +153,15 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     // Close our channel ends so the writer thread can finish.
     drop(connection);
     io_threads.join()?;
+    Ok(())
+}
+
+/// Has the editor watch the SQL schemas of the open files' projects.
+fn watch_schemas(connection: &Connection, schemas: &mut schemas::Schemas, docs: &Docs) -> Result<(), Box<dyn Error + Sync + Send>> {
+    let open: Vec<PathBuf> = docs.keys().filter_map(|u| uri_to_path(&Uri::from_str(u).ok()?)).collect();
+    for request in schemas.update(&open) {
+        connection.sender.send(request)?;
+    }
     Ok(())
 }
 
@@ -1352,9 +1367,8 @@ fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
-fn path_to_uri(path: &Path) -> Option<Uri> {
-    // `geo_app/../geo_tools/src/area.potion` (a package's path): one URI for
-    // a file, so the editor opens it once.
+/// `path` without its `.` and `..`.
+fn clean_path(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for c in path.components() {
         match c {
@@ -1365,6 +1379,13 @@ fn path_to_uri(path: &Path) -> Option<Uri> {
             c => clean.push(c),
         }
     }
+    clean
+}
+
+fn path_to_uri(path: &Path) -> Option<Uri> {
+    // `geo_app/../geo_tools/src/area.potion` (a package's path): one URI for
+    // a file, so the editor opens it once.
+    let clean = clean_path(path);
     let mut s = String::from("file://");
     for b in clean.to_str()?.bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {

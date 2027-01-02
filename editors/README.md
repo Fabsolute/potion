@@ -54,7 +54,7 @@ On the command line, `potion-fmt` formats stdin to stdout. `potion-fmt --check F
 
 A folder with a `potion.toml` is a project. The server finds modules by their contents in the project's source directories and shares `export` extern declarations between files. Without a `potion.toml`, the project is the file's folder and its subfolders, and modules are found as `Name.potion` or `Namespace/Name.potion`.
 
-The server reloads the project when a `.potion` file is saved or a `potion.toml` changes.
+The server reloads the project when a `.potion` file is saved or a `potion.toml` changes. It also asks the editor to watch the schema that the project's `[sql]` section names, so the errors of an open file follow a change to a `.sql` file.
 
 ## Development
 
